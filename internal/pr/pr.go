@@ -94,10 +94,19 @@ type Publisher struct {
 func (p *Publisher) gitIO(dir string, env []string, stdin io.Reader, args ...string) (string, error) {
 	// 取り込んだ内容に由来する hooks は実行しない (bare repo にも念のため無効化)
 	// 不正・破損した Git オブジェクトの取り込みを防ぐため transfer.fsckObjects を有効化する
-	pre := []string{"-c", "core.hooksPath=/dev/null", "-c", "transfer.fsckObjects=true"}
+	pre := []string{}
 	for _, c := range p.GitConfig {
 		pre = append(pre, "-c", c)
 	}
+	// git 2.54 以降は fetch などの後に detach した git maintenance を起動し、
+	// objects/pack を書き換える。run の作業リポジトリは終了時に捨てるので
+	// maintenance は要らず、書かれると push や掃除と競合する。
+	// 呼び出し側の GitConfig で上書きされないよう、安全側の設定はその後ろに置く。
+	pre = append(pre,
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "transfer.fsckObjects=true",
+		"-c", "maintenance.auto=false",
+	)
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
 	argv := append([]string{"git"}, append(pre, args...)...)

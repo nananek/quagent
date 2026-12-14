@@ -71,7 +71,10 @@ func newFixture(t *testing.T) fixture {
 	keygen(t, f.markKey)
 	cfg := filepath.Join(dir, "gitconfig")
 	content := "[user]\n\tname = Host User\n\temail = host@example.com\n\tsigningkey = " + f.hostKey + ".pub\n" +
-		"[gpg]\n\tformat = ssh\n[commit]\n\tgpgsign = true\n[init]\n\tdefaultBranch = main\n"
+		"[gpg]\n\tformat = ssh\n[commit]\n\tgpgsign = true\n[init]\n\tdefaultBranch = main\n" +
+		// git 2.54 以降は fetch / commit / merge の後に detach した maintenance が
+		// objects/pack を書き、t.TempDir の掃除と競合して稀に失敗する。止めておく。
+		"[maintenance]\n\tauto = false\n"
 	if err := os.WriteFile(cfg, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -631,5 +634,35 @@ func TestGitIOTransferFsckObjects(t *testing.T) {
 	}
 	if out != "true" {
 		t.Fatalf("transfer.fsckObjects = %q, want true", out)
+	}
+}
+
+// GitConfig に同じキーがあっても、安全側の設定 (hooks 無効・fsck・maintenance 無効) が勝つ。
+func TestGitIOSafetyConfigWinsOverGitConfig(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "gitconfig")
+	if err := os.WriteFile(cfg, []byte("[maintenance]\n\tauto = true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", cfg)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	p := &Publisher{GitConfig: []string{
+		"maintenance.auto=true",
+		"core.hooksPath=/tmp/evil-hooks",
+		"transfer.fsckObjects=false",
+	}}
+	for key, want := range map[string]string{
+		"maintenance.auto":     "false",
+		"core.hooksPath":       "/dev/null",
+		"transfer.fsckObjects": "true",
+	} {
+		got, err := p.git(dir, "config", "--get", key)
+		if err != nil {
+			t.Fatalf("git config %s: %v", key, err)
+		}
+		if got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
 	}
 }
