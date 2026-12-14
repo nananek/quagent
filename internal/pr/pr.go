@@ -100,7 +100,10 @@ func (p *Publisher) gitIO(dir string, env []string, stdin io.Reader, args ...str
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
-	argv := append([]string{"git"}, append(pre, args...)...)
+	// git 2.54 以降は fetch などの後に detach した git maintenance を起動し、
+	// objects/pack を書き換える。run の作業リポジトリは終了時に捨てるので
+	// maintenance は要らず、書かれると push や掃除と競合する。
+	argv := append([]string{"git", "-c", "maintenance.auto=false"}, append(pre, args...)...)
 	if len(args) > 0 && args[0] == "fetch" {
 		// guest から取り込むときは書けるファイルの大きさを制限する (host のディスクを守る)
 		argv = append([]string{"prlimit", fmt.Sprintf("--fsize=%d", maxFetchFile), "--"}, argv...)

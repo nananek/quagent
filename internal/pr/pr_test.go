@@ -71,7 +71,10 @@ func newFixture(t *testing.T) fixture {
 	keygen(t, f.markKey)
 	cfg := filepath.Join(dir, "gitconfig")
 	content := "[user]\n\tname = Host User\n\temail = host@example.com\n\tsigningkey = " + f.hostKey + ".pub\n" +
-		"[gpg]\n\tformat = ssh\n[commit]\n\tgpgsign = true\n[init]\n\tdefaultBranch = main\n"
+		"[gpg]\n\tformat = ssh\n[commit]\n\tgpgsign = true\n[init]\n\tdefaultBranch = main\n" +
+		// git 2.54 以降は fetch / commit / merge の後に detach した maintenance が
+		// objects/pack を書き、t.TempDir の掃除と競合して稀に失敗する。止めておく。
+		"[maintenance]\n\tauto = false\n"
 	if err := os.WriteFile(cfg, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
