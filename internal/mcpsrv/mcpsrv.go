@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/nananek/quagent/internal/access"
+	"github.com/nananek/quagent/internal/exttool"
 	"github.com/nananek/quagent/internal/pr"
 )
 
@@ -39,6 +40,10 @@ call release_network_access for it, even if the run continues. Session-long and
 previously trusted approvals never expire on their own, so they stay open until
 you release them. Already-open connections keep working after release or expiry;
 only new connections stop.
+
+Additional tools whose names contain "__" are external tools (OpenAPI or MCP
+servers) that the human chose to pass to this session. They run on the host;
+use them when they fit the task.
 
 Environment: you work as an unprivileged user in /work and there is no sudo, so
 system packages cannot be installed. Rootless Docker is normally available
@@ -161,13 +166,14 @@ type PRPublisher interface {
 	Publish(pr.Request) (pr.Result, error)
 }
 
-// Handler は MCP サーバーの HTTP ハンドラを返す。extra は組み込みのツールに加えて
-// 登録するツール (OpenAPI のツールサーバーなど)。
-func Handler(m *access.Manager, pub PRPublisher, logf func(string), extra ...func(*mcp.Server)) http.Handler {
+// Handler は MCP サーバーの HTTP ハンドラを返す。tools は組み込みのツールに
+// 加えて公開する外部ツール (OpenAPI / MCP サーバー)。セッションごとの
+// 選択で中身が差し替わるため、レジストリ経由で登録する。
+func Handler(m *access.Manager, pub PRPublisher, logf func(string), tools *exttool.Registry) http.Handler {
 	s := mcp.NewServer(&mcp.Implementation{Name: "quagent", Version: "0.1.0"},
 		&mcp.ServerOptions{Instructions: instructions})
-	for _, register := range extra {
-		register(s)
+	if tools != nil {
+		tools.Attach(s)
 	}
 
 	mcp.AddTool(s, &mcp.Tool{

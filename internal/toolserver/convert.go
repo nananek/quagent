@@ -37,7 +37,13 @@ func convert(server string, spec map[string]any) (map[string]*operation, error) 
 			if o == nil {
 				continue
 			}
+			if len(ops) >= maxOperations {
+				return nil, fmt.Errorf("operation が多すぎる (上限 %d 個)", maxOperations)
+			}
 			op := buildOperation(spec, server, p, m, o, shared)
+			if len(op.params) > maxParamsPerOperation {
+				return nil, fmt.Errorf("operation %s %s のパラメータが多すぎる (上限 %d 個)", op.method, p, maxParamsPerOperation)
+			}
 			op.toolName = uniqueName(ops, op.toolName)
 			ops[op.toolName] = op
 		}
@@ -71,6 +77,7 @@ func buildOperation(spec map[string]any, server, path, method string, o map[stri
 
 	props := map[string]any{}
 	var required []string
+	resolver := &schemaResolver{spec: spec, budget: maxExpandedSchemaNodes}
 
 	// path レベルの parameters は operation 側の同名のもので上書きされる
 	merged := map[string]map[string]any{}
@@ -103,7 +110,7 @@ func buildOperation(spec map[string]any, server, path, method string, o map[stri
 		op.params = append(op.params, param{name: name, in: in, required: req, explode: explode})
 
 		var schema map[string]any
-		if sc, ok := resolve(spec, pm["schema"], nil, 0).(map[string]any); ok {
+		if sc, ok := resolver.resolve(pm["schema"], nil, 0).(map[string]any); ok {
 			schema = sc
 		} else {
 			schema = map[string]any{}
@@ -128,7 +135,7 @@ func buildOperation(spec map[string]any, server, path, method string, o map[stri
 			if _, taken := props[op.bodyKey]; taken {
 				op.bodyKey = "request_body"
 			}
-			schema, _ := resolve(spec, media["schema"], nil, 0).(map[string]any)
+			schema, _ := resolver.resolve(media["schema"], nil, 0).(map[string]any)
 			if schema == nil {
 				schema = map[string]any{}
 			}
@@ -241,12 +248,20 @@ func lookup(spec map[string]any, ref string) (any, bool) {
 	return cur, true
 }
 
-// resolve は schema の $ref を展開して返す (元の仕様は書き換えない)。循環参照は
-// 空のオブジェクトにして打ち切る。
-func resolve(spec map[string]any, v any, stack []string, depth int) any {
-	if depth > maxSchemaDepth {
+// schemaResolver は $ref 展開の作業量に上限を持たせる。分岐する参照を
+// 繰り返す仕様で指数的に膨らまないよう、展開ノード数で打ち切る。
+type schemaResolver struct {
+	spec   map[string]any
+	budget int
+}
+
+// resolve は schema の $ref を展開して返す (元の仕様は書き換えない)。循環参照と
+// 予算超過は空のオブジェクトにして打ち切る。
+func (r *schemaResolver) resolve(v any, stack []string, depth int) any {
+	if depth > maxSchemaDepth || r.budget <= 0 {
 		return map[string]any{}
 	}
+	r.budget--
 	switch x := v.(type) {
 	case map[string]any:
 		if ref, ok := x["$ref"].(string); ok {
@@ -255,21 +270,21 @@ func resolve(spec map[string]any, v any, stack []string, depth int) any {
 					return map[string]any{"type": "object"}
 				}
 			}
-			target, ok := lookup(spec, ref)
+			target, ok := lookup(r.spec, ref)
 			if !ok {
 				return map[string]any{}
 			}
-			return resolve(spec, target, append(stack[:len(stack):len(stack)], ref), depth+1)
+			return r.resolve(target, append(stack[:len(stack):len(stack)], ref), depth+1)
 		}
 		out := make(map[string]any, len(x))
 		for k, e := range x {
-			out[k] = resolve(spec, e, stack, depth+1)
+			out[k] = r.resolve(e, stack, depth+1)
 		}
 		return out
 	case []any:
 		out := make([]any, len(x))
 		for i, e := range x {
-			out[i] = resolve(spec, e, stack, depth+1)
+			out[i] = r.resolve(e, stack, depth+1)
 		}
 		return out
 	default:

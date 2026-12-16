@@ -48,6 +48,23 @@ HTTPS のヘッダ制限やメソッド制限で通らない API があるとき
 - 不要になった緩和は release する。待ち直しは quagent header wait <request_id>。
 - 主なコマンドは net と同じく --json に対応する。
 
+### 外部ツールの呼び出し
+人間がこのセッションへ渡した外部ツール (OpenAPI / MCP サーバー) を呼べる。
+接続と認証はホスト側で行われる。どのツールを渡すかは人間がセッションごとに
+決めるため、まず一覧を確認する。
+
+  quagent tool list
+  quagent tool list --json
+  quagent tool call --args '{"query":"..."}' docs__search
+  quagent tool call --args-file /work/args.json --json docs__search
+
+- ツール名は `<サーバー名>__<ツール名>`。引数は JSON オブジェクトで渡す
+  (省略時は空)。入力スキーマは `quagent tool list --json` で確認できる。
+- 一覧に無いツールはこのセッションには渡されていない。必要なら人間に
+  伝える (自分では増やせない)。
+- ツールがエラーを返すと終了コードが非 0 になる。`--json` では結果の
+  JSON (content / structuredContent / isError) がそのまま出る。
+
 ### PR の作成・更新
 /work の非保護ブランチにコミットし、ホストに PR 作成を依頼する。
 ホストが VM からブランチを取り込み、正規の鍵で再署名して push する。

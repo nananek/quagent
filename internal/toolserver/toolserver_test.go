@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -62,15 +65,14 @@ const testSpec = `{
 }`
 
 type seen struct {
-	method, path, query, ctype, body string
-	header                           http.Header
+	method, path, query, ctype, body, host string
+	header                                 http.Header
 }
 
-func newToolServer(t *testing.T, wantAuth string) (*httptest.Server, func() seen) {
-	t.Helper()
+func newToolHandler(wantAuth string) (http.Handler, func() seen) {
 	var mu sync.Mutex
 	var last seen
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if wantAuth != "" && r.Header.Get("Authorization") != wantAuth {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
@@ -81,7 +83,7 @@ func newToolServer(t *testing.T, wantAuth string) (*httptest.Server, func() seen
 		}
 		b, _ := io.ReadAll(r.Body)
 		mu.Lock()
-		last = seen{r.Method, r.URL.EscapedPath(), r.URL.RawQuery, r.Header.Get("Content-Type"), string(b), r.Header.Clone()}
+		last = seen{r.Method, r.URL.EscapedPath(), r.URL.RawQuery, r.Header.Get("Content-Type"), string(b), r.Host, r.Header.Clone()}
 		mu.Unlock()
 		switch r.URL.Path {
 		case "/blob":
@@ -93,9 +95,16 @@ func newToolServer(t *testing.T, wantAuth string) (*httptest.Server, func() seen
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{"ok":true}`)
 		}
-	}))
+	})
+	return handler, func() seen { mu.Lock(); defer mu.Unlock(); return last }
+}
+
+func newToolServer(t *testing.T, wantAuth string) (*httptest.Server, func() seen) {
+	t.Helper()
+	handler, last := newToolHandler(wantAuth)
+	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	return srv, func() seen { mu.Lock(); defer mu.Unlock(); return last }
+	return srv, last
 }
 
 func text(t *testing.T, r *mcp.CallToolResult) string {
@@ -156,6 +165,50 @@ func TestAuth(t *testing.T) {
 	empty := ""
 	if _, err := Load(context.Background(), "tools", config.ToolServer{URL: ts.URL, Header: "X-Key", Prefix: &empty, SecretEnv: "TOOL_KEY"}, nil); err == nil {
 		t.Error("別ヘッダで認証が通ってしまった")
+	}
+}
+
+func TestLoadUnixSocketWithAuthAndBasePath(t *testing.T) {
+	t.Setenv("TOOL_KEY", "s3cret")
+	// socket 接続では環境変数のプロキシを経由しないことも確かめる。
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	handler, last := newToolHandler("Bearer s3cret")
+	var mu sync.Mutex
+	var rawPaths []string
+	wrapped := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		rawPaths = append(rawPaths, r.URL.Path)
+		mu.Unlock()
+		http.StripPrefix("/api", handler).ServeHTTP(w, r)
+	})
+	socket := filepath.Join(t.TempDir(), "api.sock")
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	srvHTTP := &http.Server{Handler: wrapped}
+	go srvHTTP.Serve(ln)
+	defer srvHTTP.Close()
+
+	s, err := Load(context.Background(), "tools", config.ToolServer{
+		Socket: socket, Path: "/api/", SecretEnv: "TOOL_KEY",
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := call(s, "tools__get_item", `{"item_id":"1"}`)
+	if r.IsError || text(t, r) != `{"ok":true}` {
+		t.Fatalf("結果: %+v", r)
+	}
+	got := last()
+	if got.path != "/items/1" || got.host != "localhost" || got.header.Get("Authorization") != "Bearer s3cret" {
+		t.Fatalf("転送先: %+v header=%v", got, got.header)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(rawPaths) != 2 || rawPaths[0] != "/api/openapi.json" || rawPaths[1] != "/api/items/1" {
+		t.Fatalf("rawPaths = %v", rawPaths)
 	}
 }
 
@@ -239,7 +292,13 @@ func TestLoadErrors(t *testing.T) {
 		cfg  config.ToolServer
 	}{
 		{"bad__name", config.ToolServer{URL: ts.URL}},
+		{"x", config.ToolServer{}},
+		{"x", config.ToolServer{URL: ts.URL, Socket: "/run/api.sock"}},
 		{"x", config.ToolServer{URL: "ftp://example.com"}},
+		{"x", config.ToolServer{URL: "https://user" + ":pass@example.com"}},
+		{"x", config.ToolServer{URL: ts.URL, Path: "/api"}},
+		{"x", config.ToolServer{Socket: "relative.sock"}},
+		{"x", config.ToolServer{Socket: "/run/api.sock", Path: "/api?x=1"}},
 		{"x", config.ToolServer{URL: ts.URL, OpenAPIPath: "/missing.json"}},
 	} {
 		if _, err := Load(context.Background(), c.name, c.cfg, nil); err == nil {
@@ -334,5 +393,123 @@ func TestUserAgentOverride(t *testing.T) {
 	_ = call(s, "tools__blob", "")
 	if got := last().header.Get("User-Agent"); got != "custom-agent/1.0" {
 		t.Errorf("User-Agent = %q, want custom-agent/1.0", got)
+	}
+}
+
+func TestPathParamDotSegmentsAreEncoded(t *testing.T) {
+	ts, last := newToolServer(t, "")
+	s, err := Load(context.Background(), "tools", config.ToolServer{URL: ts.URL}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ arg, want string }{
+		{".", "/items/%2E"},
+		{"..", "/items/%2E%2E"},
+	} {
+		if r := call(s, "tools__get_item", `{"item_id":"`+tc.arg+`"}`); r.IsError {
+			t.Fatalf("%q: %s", tc.arg, text(t, r))
+		}
+		if got := last().path; got != tc.want {
+			t.Errorf("%q の転送先 = %q、want %q", tc.arg, got, tc.want)
+		}
+	}
+}
+
+func TestSecretCommandRunsOnceAtLoad(t *testing.T) {
+	counter := filepath.Join(t.TempDir(), "count")
+	script := filepath.Join(t.TempDir(), "secret.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho x >> \"$1\"\necho s3cret\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ts, _ := newToolServer(t, "Bearer s3cret")
+	s, err := Load(context.Background(), "tools", config.ToolServer{
+		URL: ts.URL, SecretCommand: []string{script, counter},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if r := call(s, "tools__get_item", `{"item_id":"1"}`); r.IsError {
+			t.Fatalf("call: %s", text(t, r))
+		}
+	}
+	b, err := os.ReadFile(counter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(b), "x"); got != 1 {
+		t.Fatalf("secret_command 実行回数 = %d、want 1", got)
+	}
+}
+
+func TestConvertCapsOperationsAndRefExpansion(t *testing.T) {
+	paths := map[string]any{}
+	for i := range maxOperations + 1 {
+		paths["/p"+strings.Repeat("x", i+1)] = map[string]any{
+			"get": map[string]any{"operationId": "op"},
+		}
+	}
+	if _, err := convert("srv", map[string]any{"paths": paths}); err == nil {
+		t.Fatal("operation 数の上限を超えた仕様が通った")
+	}
+
+	schemas := map[string]any{
+		"S0": map[string]any{"type": "string", "description": "leaf"},
+	}
+	for i := 1; i <= 12; i++ {
+		prev := "S" + string(rune('0'+i-1))
+		if i-1 >= 10 {
+			prev = "S1" + string(rune('0'+i-11))
+		}
+		name := "S" + string(rune('0'+i))
+		if i >= 10 {
+			name = "S1" + string(rune('0'+i-10))
+		}
+		schemas[name] = map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"a": map[string]any{"$ref": "#/components/schemas/" + prev},
+				"b": map[string]any{"$ref": "#/components/schemas/" + prev},
+			},
+		}
+	}
+	spec := map[string]any{
+		"paths": map[string]any{
+			"/x": map[string]any{"post": map[string]any{
+				"operationId": "x",
+				"requestBody": map[string]any{"content": map[string]any{
+					"application/json": map[string]any{
+						"schema": map[string]any{"$ref": "#/components/schemas/S12"},
+					},
+				}},
+			}},
+		},
+		"components": map[string]any{"schemas": schemas},
+	}
+	ops, err := convert("srv", spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count func(any) int
+	count = func(v any) int {
+		switch x := v.(type) {
+		case map[string]any:
+			n := 1
+			for _, e := range x {
+				n += count(e)
+			}
+			return n
+		case []any:
+			n := 1
+			for _, e := range x {
+				n += count(e)
+			}
+			return n
+		default:
+			return 1
+		}
+	}
+	if got := count(ops["srv__x"].schema); got > 20000 {
+		t.Fatalf("展開後ノード数 = %d", got)
 	}
 }

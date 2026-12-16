@@ -12,6 +12,7 @@ import (
 
 	"github.com/nananek/quagent/internal/access"
 	"github.com/nananek/quagent/internal/control"
+	"github.com/nananek/quagent/internal/exttool"
 	"github.com/nananek/quagent/internal/pr"
 )
 
@@ -225,5 +226,64 @@ func TestUnknownCommand(t *testing.T) {
 	o := Options{Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{}}
 	if err := Run([]string{"bogus"}, o); err == nil {
 		t.Fatal("unknown subcommand should fail")
+	}
+}
+
+func TestToolListAndCall(t *testing.T) {
+	var gotCall control.ToolCallRequest
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case control.Prefix + "/tool/list":
+			_ = json.NewEncoder(w).Encode(control.ToolListResult{Tools: []exttool.Info{
+				{Name: "srv__echo", Description: "echo back\nsecond line", InputSchema: json.RawMessage(`{"type":"object"}`)},
+			}})
+		case control.Prefix + "/tool/call":
+			_ = json.NewDecoder(r.Body).Decode(&gotCall)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content": []map[string]any{{"type": "text", "text": "hello"}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	o := setupCLI(t, h)
+	var out bytes.Buffer
+	o.Stdout = &out
+	o.Stderr = &bytes.Buffer{}
+	if err := Run([]string{"tool", "list"}, o); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "srv__echo\techo back") || strings.Contains(out.String(), "second line") {
+		t.Fatalf("list output = %q", out.String())
+	}
+	out.Reset()
+	if err := Run([]string{"tool", "call", "--args", `{"text":"hi"}`, "srv__echo"}, o); err != nil {
+		t.Fatal(err)
+	}
+	if gotCall.Name != "srv__echo" || string(gotCall.Arguments) != `{"text":"hi"}` {
+		t.Fatalf("call request = %+v", gotCall)
+	}
+	if !strings.Contains(out.String(), "hello") {
+		t.Fatalf("call output = %q", out.String())
+	}
+	if err := Run([]string{"tool", "call", "--args", `not json`, "srv__echo"}, o); err == nil {
+		t.Fatal("不正な引数 JSON が通った")
+	}
+}
+
+func TestToolCallErrorResult(t *testing.T) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"content": []map[string]any{{"type": "text", "text": "upstream failed"}},
+			"isError": true,
+		})
+	})
+	o := setupCLI(t, h)
+	var out bytes.Buffer
+	o.Stdout = &out
+	o.Stderr = &bytes.Buffer{}
+	err := Run([]string{"tool", "call", "srv__echo"}, o)
+	if err == nil || !strings.Contains(out.String(), "upstream failed") {
+		t.Fatalf("err=%v out=%q", err, out.String())
 	}
 }

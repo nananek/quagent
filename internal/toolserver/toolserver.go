@@ -1,9 +1,10 @@
 // Package toolserver は OpenAPI で公開された外部のツールサーバー (Open WebUI の
 // ツールサーバーなど) を MCP のツールに変換し、guest のエージェントに使わせる。
 //
-// OpenAPI 仕様の取得も、ツールの呼び出しの転送も host が行う。guest はツールサーバー
-// へ直接つながず (egress は塞いだまま)、認証の秘密も guest には渡らない。認証が
-// 要らないサーバーは秘密の設定を省略すればそのまま使える。
+// OpenAPI 仕様の取得も、ツールの呼び出しの転送も host が行う。接続先は
+// HTTP(S) URL か host 上の Unix domain socket。guest はツールサーバーへ
+// 直接つながず (egress は塞いだまま)、認証の秘密も guest には渡らない。
+// 認証が要らないサーバーは秘密の設定を省略すればそのまま使える。
 package toolserver
 
 import (
@@ -22,6 +23,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/nananek/quagent/internal/config"
+	"github.com/nananek/quagent/internal/exttool"
 )
 
 const (
@@ -35,6 +37,12 @@ const (
 	maxToolName = 64
 	// maxSchemaDepth は $ref を展開するときの深さの上限 (循環参照の保険)。
 	maxSchemaDepth = 12
+	// maxOperations は 1 台から受け付ける operation 数の上限。
+	maxOperations = 256
+	// maxParamsPerOperation は 1 operation のパラメータ数の上限。
+	maxParamsPerOperation = 256
+	// maxExpandedSchemaNodes は 1 operation で $ref 展開に使うノード数の上限。
+	maxExpandedSchemaNodes = 10000
 
 	specTimeout = 15 * time.Second
 	callTimeout = 60 * time.Second
@@ -58,8 +66,10 @@ func (t uaTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // guest が指定しても付けないヘッダ (認証や接続まわりは host が決める)。
 var forbiddenHeaders = map[string]bool{
 	"host": true, "cookie": true, "content-length": true, "content-type": true,
-	"authorization": true, "proxy-authorization": true, "connection": true,
-	"transfer-encoding": true, "accept-encoding": true,
+	"content-encoding": true, "authorization": true, "proxy-authorization": true,
+	"proxy-authenticate": true, "www-authenticate": true, "connection": true,
+	"transfer-encoding": true, "accept-encoding": true, "expect": true,
+	"te": true, "trailer": true, "upgrade": true,
 }
 
 // param は OpenAPI の parameter 1 つ。
@@ -86,12 +96,14 @@ type operation struct {
 
 // Server は 1 台のツールサーバー (変換済み)。
 type Server struct {
-	name   string
-	cfg    config.ToolServer
-	base   string // 末尾の / を除いた base URL
-	ops    map[string]*operation
-	client *http.Client
-	logf   func(string)
+	name       string
+	cfg        config.ToolServer
+	base       string // 末尾の / を除いた base URL
+	ops        map[string]*operation
+	client     *http.Client
+	logf       func(string)
+	authHeader string
+	authValue  string
 }
 
 // Load は cfg の OpenAPI 仕様を取得して MCP のツールに変換する。logf は承認コンソール向けの記録。
@@ -99,16 +111,46 @@ func Load(ctx context.Context, name string, cfg config.ToolServer, logf func(str
 	if name == "" || strings.Contains(name, NameSep) || !validName(name) {
 		return nil, fmt.Errorf("tool_servers の名前は英数字・- ・_ だけ ('__' を含まない): %q", name)
 	}
-	u, err := url.Parse(strings.TrimSpace(cfg.URL))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, fmt.Errorf("tool_servers.%s: url は http(s) の URL にする: %q", name, cfg.URL)
+	hasURL := strings.TrimSpace(cfg.URL) != ""
+	hasSocket := cfg.UsesSocket()
+	if hasURL == hasSocket {
+		return nil, fmt.Errorf("tool_servers.%s: url か socket のどちらか一方を指定する", name)
 	}
-	u.RawQuery, u.Fragment = "", ""
+
+	var base string
+	var next http.RoundTripper
+	if hasSocket {
+		socket := cfg.SocketPath()
+		if !exttool.ValidUnixSocketPath(socket) {
+			return nil, fmt.Errorf("tool_servers.%s: socket は絶対パス、~/...、@名前 の抽象ソケットのどれかにする: %q", name, cfg.Socket)
+		}
+		path, err := exttool.HTTPPath(cfg.Path)
+		if err != nil {
+			return nil, fmt.Errorf("tool_servers.%s: %w", name, err)
+		}
+		// socket が実際の接続先で、localhost は Host ヘッダーとしてだけ使う。
+		base = "http://localhost" + strings.TrimRight(path, "/")
+		next = exttool.UnixHTTPTransport(socket)
+	} else {
+		if strings.TrimSpace(cfg.Path) != "" {
+			return nil, fmt.Errorf("tool_servers.%s: path は socket 接続のときだけ指定する (url 接続では url にパスを書く)", name)
+		}
+		u, err := url.Parse(strings.TrimSpace(cfg.URL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return nil, fmt.Errorf("tool_servers.%s: url は http(s) の URL にする: %q", name, cfg.URL)
+		}
+		if u.User != nil {
+			return nil, fmt.Errorf("tool_servers.%s: url に認証情報を埋め込まない (secret_* を使う)", name)
+		}
+		u.RawQuery, u.Fragment = "", ""
+		base = strings.TrimRight(u.String(), "/")
+		next = http.DefaultTransport
+	}
 	s := &Server{
-		name: name, cfg: cfg, base: strings.TrimRight(u.String(), "/"),
+		name: name, cfg: cfg, base: base,
 		client: &http.Client{
 			Timeout:   callTimeout,
-			Transport: uaTransport{next: http.DefaultTransport},
+			Transport: uaTransport{next: next},
 			// 転送先を勝手に変えさせない (リダイレクト先に認証ヘッダを送らない)
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
@@ -116,6 +158,16 @@ func Load(ctx context.Context, name string, cfg config.ToolServer, logf func(str
 	}
 	if s.logf == nil {
 		s.logf = func(string) {}
+	}
+	// 秘密は読み込み時に 1 回だけ取り出す。guest の呼び出しごとに
+	// secret_command を実行させないため (選び直しで読み込み直す)。
+	if cfg.NeedsAuth() {
+		v, err := cfg.AuthValue()
+		if err != nil {
+			return nil, fmt.Errorf("tool_servers.%s: 秘密を取り出せない: %w", name, err)
+		}
+		s.authHeader = cfg.HeaderName()
+		s.authValue = v
 	}
 	specPath := cfg.OpenAPIPath
 	if specPath == "" {
@@ -143,12 +195,8 @@ func validName(s string) bool {
 	return true
 }
 
-func (s *Server) auth() (header, value string, err error) {
-	v, err := s.cfg.AuthValue()
-	if err != nil || v == "" {
-		return "", "", err
-	}
-	return s.cfg.HeaderName(), v, nil
+func (s *Server) auth() (header, value string) {
+	return s.authHeader, s.authValue
 }
 
 func (s *Server) fetchSpec(ctx context.Context, specURL string) (map[string]any, error) {
@@ -159,20 +207,17 @@ func (s *Server) fetchSpec(ctx context.Context, specURL string) (map[string]any,
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	h, v, err := s.auth()
-	if err != nil {
-		return nil, fmt.Errorf("秘密を取り出せない: %w", err)
-	}
+	h, v := s.auth()
 	if h != "" {
 		req.Header.Set(h, v)
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, scrub(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("HTTP %d (%s)", resp.StatusCode, specURL)
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxSpec+1))
 	if err != nil {
@@ -198,13 +243,34 @@ func (s *Server) ToolNames() []string {
 	return names
 }
 
-// Register は変換したツールを MCP サーバーに登録する。
-func (s *Server) Register(srv *mcp.Server) {
+// Tools は変換したツールを外部ツールとして返す。
+func (s *Server) Tools() []exttool.Tool {
+	var tools []exttool.Tool
 	for _, n := range s.ToolNames() {
 		op := s.ops[n]
-		srv.AddTool(&mcp.Tool{Name: op.toolName, Description: op.description, InputSchema: op.schema},
+		schema, err := json.Marshal(op.schema)
+		if err != nil {
+			continue
+		}
+		tools = append(tools, exttool.Tool{
+			Name:        op.toolName,
+			Description: op.description,
+			InputSchema: schema,
+			Call: func(ctx context.Context, args json.RawMessage) (*mcp.CallToolResult, error) {
+				return s.call(ctx, op, args), nil
+			},
+		})
+	}
+	return tools
+}
+
+// Register は変換したツールを MCP サーバーに登録する。
+func (s *Server) Register(srv *mcp.Server) {
+	for _, tool := range s.Tools() {
+		call := tool.Call
+		srv.AddTool(&mcp.Tool{Name: tool.Name, Description: tool.Description, InputSchema: tool.InputSchema},
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-				return s.call(ctx, op, req.Params.Arguments), nil
+				return call(ctx, req.Params.Arguments)
 			})
 	}
 }
@@ -235,7 +301,7 @@ func (s *Server) call(ctx context.Context, op *operation, raw json.RawMessage) *
 		vals := stringify(v)
 		switch p.in {
 		case "path":
-			path = strings.ReplaceAll(path, "{"+p.name+"}", url.PathEscape(strings.Join(vals, ",")))
+			path = strings.ReplaceAll(path, "{"+p.name+"}", escapePathParam(strings.Join(vals, ",")))
 		case "query":
 			if p.explode {
 				for _, x := range vals {
@@ -277,11 +343,7 @@ func (s *Server) call(ctx context.Context, op *operation, raw json.RawMessage) *
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
-	hdr, val, err := s.auth()
-	if err != nil {
-		s.logf(fmt.Sprintf("ツールサーバー %s の秘密を取り出せない: %v", s.name, err))
-		return errResult("tool server credentials are unavailable on the host")
-	}
+	hdr, val := s.auth()
 
 	// 認証ヘッダはエージェントに見せない (付けるのは転送の直前だけ)
 	var rd io.Reader
@@ -290,7 +352,7 @@ func (s *Server) call(ctx context.Context, op *operation, raw json.RawMessage) *
 	}
 	req, err := http.NewRequestWithContext(ctx, op.method, target, rd)
 	if err != nil {
-		return errResult("could not build the request: %v", err)
+		return errResult("could not build the request: %v", scrub(err))
 	}
 	for k, vs := range header {
 		for _, v := range vs {
@@ -304,7 +366,7 @@ func (s *Server) call(ctx context.Context, op *operation, raw json.RawMessage) *
 	start := time.Now()
 	resp, err := s.client.Do(req)
 	if err != nil {
-		s.logf(fmt.Sprintf("ツール %s の呼び出しに失敗: %v", op.toolName, scrub(err)))
+		s.logf(exttool.SanitizeLogText(fmt.Sprintf("ツール %s の呼び出しに失敗: %v", op.toolName, scrub(err))))
 		return errResult("request to the tool server failed: %v", scrub(err))
 	}
 	defer resp.Body.Close()
@@ -316,8 +378,8 @@ func (s *Server) call(ctx context.Context, op *operation, raw json.RawMessage) *
 	if truncated {
 		b = b[:maxResponse]
 	}
-	s.logf(fmt.Sprintf("ツール %s: %s %s -> %d (%d bytes, %s)", op.toolName, op.method, path,
-		resp.StatusCode, len(b), time.Since(start).Round(time.Millisecond)))
+	s.logf(exttool.SanitizeLogText(fmt.Sprintf("ツール %s: %s %s -> %d (%d bytes, %s)", op.toolName, op.method, path,
+		resp.StatusCode, len(b), time.Since(start).Round(time.Millisecond))))
 
 	var text string
 	if !isText(resp.Header.Get("Content-Type"), b) {
@@ -332,6 +394,19 @@ func (s *Server) call(ctx context.Context, op *operation, raw json.RawMessage) *
 		return errResult("HTTP %d\n%s", resp.StatusCode, text)
 	}
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}
+}
+
+// escapePathParam はパスパラメータ値を 1 セグメントとして逃がす。
+// "." / ".." はそのままだと正規化で別エンドポイントへ寄るため符号化する。
+func escapePathParam(v string) string {
+	switch v {
+	case ".":
+		return "%2E"
+	case "..":
+		return "%2E%2E"
+	default:
+		return url.PathEscape(v)
+	}
 }
 
 // scrub はエラーから URL (クエリに入った値など) を落として返す。

@@ -74,12 +74,12 @@ func TestPkgCacheWriteFiles(t *testing.T) {
 	}
 }
 
-func TestToolServerToolsEmptyConfig(t *testing.T) {
+func TestLoadExternalToolsEmptyConfig(t *testing.T) {
 	cfg := &config.Config{}
 	var logs []string
-	regs := toolServerTools(cfg, func(s string) { logs = append(logs, s) })
-	if len(regs) != 0 {
-		t.Fatalf("ツールサーバー未設定で %d 個の登録が返った", len(regs))
+	set := loadExternalTools(cfg, nil, func(s string) { logs = append(logs, s) })
+	if len(set.Tools) != 0 {
+		t.Fatalf("外部ツール未設定で %d 個のツールが返った", len(set.Tools))
 	}
 	if len(logs) != 0 {
 		t.Fatalf("ログが出た: %v", logs)

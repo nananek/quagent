@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nananek/quagent/internal/config"
 	"github.com/nananek/quagent/internal/paths"
 )
 
@@ -251,5 +252,27 @@ func TestAgentLabelRemote(t *testing.T) {
 	opts := agentRestartOptions([]string{"opencode", "remote"})
 	if opts[0].label != "opencode" || opts[1].label != "remote agent" || opts[1].value != "remote" {
 		t.Fatalf("opts = %+v", opts)
+	}
+}
+
+func TestInitialToolSelection(t *testing.T) {
+	tools := []config.ExternalTool{
+		{Name: "a", Kind: config.ExternalToolMCP, Enabled: true},
+		{Name: "b", Kind: config.ExternalToolOpenAPI, Enabled: false},
+		{Name: "c", Kind: config.ExternalToolMCP, Enabled: true},
+	}
+	if got := initialToolSelection(tools, nil, false); strings.Join(got, ",") != "a,c" {
+		t.Fatalf("default = %v", got)
+	}
+	// 前回の選択があればそれを使い、設定から消えた名前は落とす。
+	if got := initialToolSelection(tools, []string{"b", "gone"}, true); strings.Join(got, ",") != "b" {
+		t.Fatalf("saved = %v", got)
+	}
+	if got := initialToolSelection(tools, []string{}, true); len(got) != 0 {
+		t.Fatalf("saved none = %v", got)
+	}
+	opts := toolOptions(tools)
+	if len(opts) != 3 || opts[0].label != "a (MCP)" || opts[1].label != "b (OpenAPI)" {
+		t.Fatalf("options = %+v", opts)
 	}
 }

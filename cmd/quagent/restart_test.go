@@ -6,13 +6,14 @@ import (
 
 	"github.com/nananek/quagent/internal/antigravity"
 	"github.com/nananek/quagent/internal/codex"
+	"github.com/nananek/quagent/internal/config"
 )
 
 func TestAskRestartQuit(t *testing.T) {
-	o := runOpts{AfterSession: func(cur string, choices []string) (string, bool) {
-		return "", true
+	o := runOpts{AfterSession: func(cur string, choices []string, tools []config.ExternalTool, selected []string) (string, []string, bool) {
+		return "", nil, true
 	}}
-	next, discard := askRestart(o, "opencode", true, antigravity.RefreshSource{}, true, codex.RefreshSource{})
+	next, _, discard := askRestart(o, "opencode", &config.Config{}, nil, true, antigravity.RefreshSource{}, true, codex.RefreshSource{})
 	if next != "" || !discard {
 		t.Fatalf("終了のはず: %q %v", next, discard)
 	}
@@ -29,10 +30,10 @@ func TestAskRestartNonSubscription(t *testing.T) {
 	codexWarmup = func(codex.RefreshSource) error { callsCodex++; return nil }
 	defer func() { codexWarmup = oldCodex }()
 
-	o := runOpts{AfterSession: func(cur string, choices []string) (string, bool) {
-		return "opencode", false
+	o := runOpts{AfterSession: func(cur string, choices []string, tools []config.ExternalTool, selected []string) (string, []string, bool) {
+		return "opencode", nil, false
 	}}
-	next, _ := askRestart(o, "opencode", true, antigravity.RefreshSource{}, true, codex.RefreshSource{})
+	next, _, _ := askRestart(o, "opencode", &config.Config{}, nil, true, antigravity.RefreshSource{}, true, codex.RefreshSource{})
 	if next != "opencode" {
 		t.Fatalf("next=%q", next)
 	}
@@ -53,12 +54,12 @@ func TestAskRestartAgyWarmupFailThenReselect(t *testing.T) {
 	}
 	defer func() { agyWarmup = old }()
 	answers := []string{"agy", "opencode"}
-	o := runOpts{AfterSession: func(cur string, choices []string) (string, bool) {
+	o := runOpts{AfterSession: func(cur string, choices []string, tools []config.ExternalTool, selected []string) (string, []string, bool) {
 		a := answers[0]
 		answers = answers[1:]
-		return a, false
+		return a, nil, false
 	}}
-	next, _ := askRestart(o, "opencode", true, antigravity.RefreshSource{}, false, codex.RefreshSource{})
+	next, _, _ := askRestart(o, "opencode", &config.Config{}, nil, true, antigravity.RefreshSource{}, false, codex.RefreshSource{})
 	if next != "opencode" {
 		t.Fatalf("選び直しのはず: %q", next)
 	}
@@ -72,10 +73,10 @@ func TestAskRestartAgyWarmupOK(t *testing.T) {
 	old := agyWarmup
 	agyWarmup = func(antigravity.RefreshSource) error { calls++; return nil }
 	defer func() { agyWarmup = old }()
-	o := runOpts{AfterSession: func(cur string, choices []string) (string, bool) {
-		return "agy", false
+	o := runOpts{AfterSession: func(cur string, choices []string, tools []config.ExternalTool, selected []string) (string, []string, bool) {
+		return "agy", nil, false
 	}}
-	next, _ := askRestart(o, "opencode", true, antigravity.RefreshSource{}, false, codex.RefreshSource{})
+	next, _, _ := askRestart(o, "opencode", &config.Config{}, nil, true, antigravity.RefreshSource{}, false, codex.RefreshSource{})
 	if next != "agy" || calls != 1 {
 		t.Fatalf("next=%q calls=%d", next, calls)
 	}
@@ -86,10 +87,10 @@ func TestAskRestartAgyNoSubscription(t *testing.T) {
 	old := agyWarmup
 	agyWarmup = func(antigravity.RefreshSource) error { calls++; return nil }
 	defer func() { agyWarmup = old }()
-	o := runOpts{AfterSession: func(cur string, choices []string) (string, bool) {
-		return "agy", false
+	o := runOpts{AfterSession: func(cur string, choices []string, tools []config.ExternalTool, selected []string) (string, []string, bool) {
+		return "agy", nil, false
 	}}
-	next, _ := askRestart(o, "opencode", false, antigravity.RefreshSource{}, false, codex.RefreshSource{})
+	next, _, _ := askRestart(o, "opencode", &config.Config{}, nil, false, antigravity.RefreshSource{}, false, codex.RefreshSource{})
 	if next != "agy" || calls != 0 {
 		t.Fatalf("サブスク無しで warmup した: %q %d", next, calls)
 	}
@@ -107,12 +108,12 @@ func TestAskRestartCodexWarmupFailThenReselect(t *testing.T) {
 	}
 	defer func() { codexWarmup = old }()
 	answers := []string{"codex", "claude"}
-	o := runOpts{AfterSession: func(cur string, choices []string) (string, bool) {
+	o := runOpts{AfterSession: func(cur string, choices []string, tools []config.ExternalTool, selected []string) (string, []string, bool) {
 		a := answers[0]
 		answers = answers[1:]
-		return a, false
+		return a, nil, false
 	}}
-	next, _ := askRestart(o, "opencode", false, antigravity.RefreshSource{}, true, codex.RefreshSource{})
+	next, _, _ := askRestart(o, "opencode", &config.Config{}, nil, false, antigravity.RefreshSource{}, true, codex.RefreshSource{})
 	if next != "claude" {
 		t.Fatalf("選び直しのはず: %q", next)
 	}
@@ -126,10 +127,10 @@ func TestAskRestartCodexWarmupOK(t *testing.T) {
 	old := codexWarmup
 	codexWarmup = func(codex.RefreshSource) error { calls++; return nil }
 	defer func() { codexWarmup = old }()
-	o := runOpts{AfterSession: func(cur string, choices []string) (string, bool) {
-		return "codex", false
+	o := runOpts{AfterSession: func(cur string, choices []string, tools []config.ExternalTool, selected []string) (string, []string, bool) {
+		return "codex", nil, false
 	}}
-	next, _ := askRestart(o, "opencode", false, antigravity.RefreshSource{}, true, codex.RefreshSource{})
+	next, _, _ := askRestart(o, "opencode", &config.Config{}, nil, false, antigravity.RefreshSource{}, true, codex.RefreshSource{})
 	if next != "codex" || calls != 1 {
 		t.Fatalf("next=%q calls=%d", next, calls)
 	}
@@ -140,10 +141,10 @@ func TestAskRestartCodexNoSubscription(t *testing.T) {
 	old := codexWarmup
 	codexWarmup = func(codex.RefreshSource) error { calls++; return nil }
 	defer func() { codexWarmup = old }()
-	o := runOpts{AfterSession: func(cur string, choices []string) (string, bool) {
-		return "codex", false
+	o := runOpts{AfterSession: func(cur string, choices []string, tools []config.ExternalTool, selected []string) (string, []string, bool) {
+		return "codex", nil, false
 	}}
-	next, _ := askRestart(o, "opencode", false, antigravity.RefreshSource{}, false, codex.RefreshSource{})
+	next, _, _ := askRestart(o, "opencode", &config.Config{}, nil, false, antigravity.RefreshSource{}, false, codex.RefreshSource{})
 	if next != "codex" || calls != 0 {
 		t.Fatalf("サブスク無しで warmup した: %q %d", next, calls)
 	}

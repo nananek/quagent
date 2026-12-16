@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/nananek/quagent/internal/access"
+	"github.com/nananek/quagent/internal/config"
 	"github.com/nananek/quagent/internal/console"
 	"github.com/nananek/quagent/internal/guest"
 	"github.com/nananek/quagent/internal/guestcli"
@@ -35,7 +36,7 @@ const usage = `usage:
   quagent ctl list | watch | decide             承認の流れを読む・判断する (外部プロセス向け)
   quagent cache ls | clean [docker|go|cargo|npm|pypi|all]  ローカルキャッシュの一覧・削除
   quagent hub                                    Web 遠隔操作モードを起動 (Tailscale 越しにブラウザから操作)
-  quagent run [--repo DIR] [--copy] [--work-size SIZE] [--image RECIPE] [--cpus N] [--mem MiB] [--agent opencode|claude|agy|codex|remote] [--allow "d1 d2"] [--mount-tmp] [--nested-virt] [--local-head] [--pr-approval[=false]] [--hub]
+  quagent run [--repo DIR] [--copy] [--work-size SIZE] [--image RECIPE] [--cpus N] [--mem MiB] [--agent opencode|claude|agy|codex|remote] [--allow "d1 d2"] [--tools "a,b"|all|none] [--with-tool NAME] [--without-tool NAME] [--mount-tmp] [--nested-virt] [--local-head] [--pr-approval[=false]] [--hub]
                                                VM を起動し、tmux でエージェントと承認コンソールを開く
 `
 
@@ -57,7 +58,15 @@ func dispatch(args []string) error {
 			fmt.Fprint(os.Stderr, usage)
 			os.Exit(2)
 		}
-		l, err := tui.Run(agentNames())
+		cfg, err := config.Load()
+		if err != nil {
+			return err
+		}
+		tools, err := cfg.ExternalTools()
+		if err != nil {
+			return err
+		}
+		l, err := tui.Run(agentNames(), tools)
 		if errors.Is(err, tui.ErrQuit) {
 			return nil
 		}
@@ -67,6 +76,7 @@ func dispatch(args []string) error {
 		return run(runOpts{Repo: l.Repo, Recipe: l.Recipe, CPUs: l.CPUs, MemMiB: l.MemMiB,
 			MountTmp: l.MountTmp, Copy: l.Copy, WorkSize: l.WorkSize,
 			NestedVirt: l.NestedVirt, LocalHead: l.LocalHead, Agent: l.Agent, PRApproval: l.PRApproval, Interactive: true, Hub: l.Hub,
+			Tools: l.Tools, ToolsSet: l.ToolsSet,
 			AfterSession: afterSession})
 	}
 	switch args[0] {
@@ -202,6 +212,15 @@ func cmdImage(args []string) error {
 	}
 }
 
+// stringListFlag は繰り返し指定できる文字列フラグ。
+type stringListFlag []string
+
+func (f *stringListFlag) String() string { return strings.Join(*f, ",") }
+func (f *stringListFlag) Set(v string) error {
+	*f = append(*f, v)
+	return nil
+}
+
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	repo := fs.String("repo", "", "VM に渡すディレクトリ (既定: cwd。git repo なら履歴ごと、--copy ならそのまま)")
@@ -216,26 +235,67 @@ func cmdRun(args []string) error {
 	nested := fs.Bool("nested-virt", false, "VM の中で KVM を使えるようにする (VM の中で VM を動かすとき)")
 	prApproval := fs.Bool("pr-approval", true, "PR の作成を承認コンソールで確認してから push する (既定: true)")
 	allow := fs.String("allow", "", "egress を許すドメイン (空白区切り)。LLM API は認証プロキシ経由なので不要")
+	tools := fs.String("tools", "", "このセッションへ渡す外部ツール (tool_servers / mcp_servers の名前をカンマ区切り、all で全部、none で無し)。未指定なら設定の enabled")
+	var withTools, withoutTools stringListFlag
+	fs.Var(&withTools, "with-tool", "既定に加えてこのセッションへ渡す外部ツール (繰り返し指定可)")
+	fs.Var(&withoutTools, "without-tool", "既定から外してこのセッションへ渡さない外部ツール (繰り返し指定可)")
 	hubReg := fs.Bool("hub", false, "Web 遠隔操作 (quagent hub) にこのセッションを登録する")
 	termTheme := fs.String("term-theme", "auto", "端末の配色 (auto / light / dark)。auto は起動した端末の背景色から判定し、エージェントの色問い合わせに直接答える")
 	_ = fs.Parse(args)
+	toolsSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "tools" {
+			toolsSet = true
+		}
+	})
+	if toolsSet && (len(withTools) > 0 || len(withoutTools) > 0) {
+		return fmt.Errorf("--tools と --with-tool / --without-tool は同時に指定できない")
+	}
+	// all は設定にある全部を明示選択として扱うため、名前の一覧へ展開する。
+	var toolSelection []string
+	if toolsSet {
+		switch strings.TrimSpace(*tools) {
+		case "all":
+			cfg, err := config.Load()
+			if err != nil {
+				return err
+			}
+			configured, err := cfg.ExternalTools()
+			if err != nil {
+				return err
+			}
+			for _, tool := range configured {
+				toolSelection = append(toolSelection, tool.Name)
+			}
+		case "none", "":
+			toolSelection = []string{}
+		default:
+			for _, name := range strings.FieldsFunc(*tools, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+				toolSelection = append(toolSelection, name)
+			}
+		}
+	}
 	interactive := isTerminal(os.Stdin)
 	o := runOpts{
-		Repo:        *repo,
-		Recipe:      *recipe,
-		CPUs:        *cpus,
-		MemMiB:      *mem,
-		Allow:       strings.Fields(*allow),
-		Interactive: interactive,
-		Copy:        *copyDir,
-		WorkSize:    *workSize,
-		MountTmp:    *mountTmp,
-		NestedVirt:  *nested,
-		LocalHead:   *localHead,
-		Agent:       *agent,
-		PRApproval:  *prApproval,
-		Hub:         *hubReg,
-		TermTheme:   *termTheme,
+		Repo:         *repo,
+		Recipe:       *recipe,
+		CPUs:         *cpus,
+		MemMiB:       *mem,
+		Allow:        strings.Fields(*allow),
+		Interactive:  interactive,
+		Copy:         *copyDir,
+		WorkSize:     *workSize,
+		MountTmp:     *mountTmp,
+		NestedVirt:   *nested,
+		LocalHead:    *localHead,
+		Agent:        *agent,
+		PRApproval:   *prApproval,
+		Hub:          *hubReg,
+		TermTheme:    *termTheme,
+		Tools:        toolSelection,
+		ToolsSet:     toolsSet,
+		WithTools:    withTools,
+		WithoutTools: withoutTools,
 	}
 	if interactive {
 		o.AfterSession = afterSession
@@ -244,13 +304,14 @@ func cmdRun(args []string) error {
 }
 
 // afterSession はエージェントのセッションが終わったあとに TUI で次の操作を尋ねる。
-// 起動し直すならエージェント名を、終了なら空を返す (終了のときだけログの扱いも尋ねる)。
-func afterSession(current string, choices []string) (next string, discardLogs bool) {
-	c := tui.AfterSession(choices, current)
+// 起動し直すならエージェント名と次の外部ツール選択を、終了なら空を返す
+// (終了のときだけログの扱いも尋ねる)。
+func afterSession(current string, choices []string, tools []config.ExternalTool, selected []string) (next string, nextTools []string, discardLogs bool) {
+	c := tui.AfterSession(choices, current, tools, selected)
 	if c.Restart {
-		return c.Agent, false
+		return c.Agent, c.Tools, false
 	}
-	return "", c.DiscardLogs
+	return "", nil, c.DiscardLogs
 }
 
 func cmdAlways(args []string) error {

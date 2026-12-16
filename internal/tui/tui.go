@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/nananek/quagent/internal/access"
+	"github.com/nananek/quagent/internal/config"
 	"github.com/nananek/quagent/internal/image"
 	"github.com/nananek/quagent/internal/paths"
 	"github.com/nananek/quagent/internal/proxycache"
@@ -40,6 +41,11 @@ type Launch struct {
 	PRApproval bool `json:"pr_approval"`
 	// Hub は Web 遠隔操作 (quagent hub) にこのセッションを登録する。
 	Hub bool `json:"hub"`
+	// Tools はこのセッションへ渡す外部ツールサーバー名 (tool_servers /
+	// mcp_servers のキー)。ToolsSet が false の古い保存では未選択として扱い、
+	// 設定の enabled を初期値にする。
+	Tools    []string `json:"tools,omitempty"`
+	ToolsSet bool     `json:"tools_set,omitempty"`
 }
 
 // ErrQuit は TUI で終了を選んだ (または中断した)。
@@ -89,8 +95,9 @@ func saveLast(l Launch) {
 	}
 }
 
-// Run はメインメニューを出し、起動が選ばれたらその設定を返す。agents は選べるエージェント。
-func Run(agents []string) (Launch, error) {
+// Run はメインメニューを出し、起動が選ばれたらその設定を返す。agents は
+// 選べるエージェント、tools はセッションへ渡せる外部ツールサーバー。
+func Run(agents []string, tools []config.ExternalTool) (Launch, error) {
 	// 初回 (まだ 1 つも焼いていない) は起動先が無いので、焼き込みへ誘導する。
 	if !hasAnyImage() {
 		f := newForm("ベースイメージがまだ無い")
@@ -124,7 +131,7 @@ func Run(agents []string) (Launch, error) {
 		}
 		switch choice {
 		case "start":
-			l, err := startForm(agents)
+			l, err := startForm(agents, tools)
 			if errors.Is(err, errBack) {
 				continue
 			}
@@ -190,6 +197,8 @@ type AfterChoice struct {
 	// Restart は同じ VM でエージェント Agent を起動し直す。false なら終了する。
 	Restart bool
 	Agent   string
+	// Tools は次のセッションへ渡す外部ツールサーバー名。
+	Tools []string
 	// DiscardLogs はこの VM のログ (host.log など) を残さない (終了のときだけ意味を持つ)。
 	DiscardLogs bool
 }
@@ -226,12 +235,42 @@ func initialAgentChoice(agents []string, current, picked string) string {
 	return ""
 }
 
+// toolOptions は外部ツールサーバーの選択肢を返す。
+func toolOptions(tools []config.ExternalTool) []option {
+	var opts []option
+	for _, tool := range tools {
+		kind := "OpenAPI"
+		if tool.Kind == config.ExternalToolMCP {
+			kind = "MCP"
+		}
+		opts = append(opts, option{label: fmt.Sprintf("%s (%s)", tool.Name, kind), value: tool.Name})
+	}
+	return opts
+}
+
+// initialToolSelection は選択の初期値を決める。savedSet なら前回の選択を
+// 設定にあるものだけに絞り、そうでなければ設定の enabled を使う。
+func initialToolSelection(tools []config.ExternalTool, saved []string, savedSet bool) []string {
+	var out []string
+	for _, tool := range tools {
+		if savedSet {
+			if slices.Contains(saved, tool.Name) {
+				out = append(out, tool.Name)
+			}
+		} else if tool.Enabled {
+			out = append(out, tool.Name)
+		}
+	}
+	return out
+}
+
 // AfterSession はセッション終了後に、エージェントを選び直して再起動するか終了するかを尋ね、
 // 終了のときだけログを残すかを尋ねる。current は直前まで動かしていたエージェント (選択の初期値)。
 // 再起動のエージェント選択では「(再起動をやめて) 戻る」や Esc で次の操作の選択に戻れる。
 // 中断 (Ctrl-C) されたときは、従来どおり「終了・ログを残す」として扱う。
-func AfterSession(agents []string, current string) AfterChoice {
+func AfterSession(agents []string, current string, tools []config.ExternalTool, selected []string) AfterChoice {
 	action, agent, logs := "restart", current, "keep"
+	toolSelection := initialToolSelection(tools, selected, true)
 	agentOpts := agentRestartOptions(agents)
 	for {
 		f := newForm("エージェントが終了した")
@@ -260,8 +299,21 @@ func AfterSession(agents []string, current string) AfterChoice {
 			// 「(再起動をやめて) 戻る」または Esc が押されたら、再起動をやめて次の操作の選択に戻る。
 			continue
 		}
+		agent = picked
 
-		return AfterChoice{Restart: true, Agent: picked}
+		if len(tools) > 0 {
+			toolForm := newForm("")
+			toolForm.addMulti("外部ツール", "次のセッションへ渡す OpenAPI / MCP サーバー", &toolSelection, toolOptions(tools)...)
+			st, err = toolForm.run()
+			if err != nil {
+				return AfterChoice{}
+			}
+			if st == formBack {
+				continue
+			}
+		}
+
+		return AfterChoice{Restart: true, Agent: picked, Tools: toolSelection}
 	}
 
 	f := newForm("")
@@ -340,7 +392,7 @@ func positiveInt(s string) error {
 	return nil
 }
 
-func startForm(agents []string) (Launch, error) {
+func startForm(agents []string, tools []config.ExternalTool) (Launch, error) {
 	l := loadLast()
 	if l.Agent == "" {
 		l.Agent = "opencode"
@@ -379,6 +431,7 @@ func startForm(agents []string) (Launch, error) {
 	if l.PRApproval {
 		prApproval = append(prApproval, "pr")
 	}
+	toolSelection := initialToolSelection(tools, l.Tools, l.ToolsSet)
 	ok := true
 
 	f := newForm("VM の起動")
@@ -401,6 +454,9 @@ func startForm(agents []string) (Launch, error) {
 	)
 	f.addSelect("ベースイメージ", "", &l.Recipe, opts...)
 	f.addSelect("エージェント", "", &l.Agent, agentOpts...)
+	if len(tools) > 0 {
+		f.addMulti("外部ツール", "このセッションへ渡す OpenAPI / MCP サーバー", &toolSelection, toolOptions(tools)...)
+	}
 	f.addInput("CPU", "", &cpus, positiveInt)
 	f.addInput("メモリ (MiB)", "", &mem, positiveInt)
 	f.addInput("作業ディスク容量", "「そのままコピー」のときの /work の容量 (例: 20G)。空欄ならコピー元から自動", &workSize, nil)
@@ -445,9 +501,24 @@ func startForm(agents []string) (Launch, error) {
 	l.LocalHead = slices.Contains(extras, "local")
 	l.PRApproval = slices.Contains(prApproval, "pr")
 	l.Hub = slices.Contains(extras, "hub")
+	savedTools, savedToolsSet := l.Tools, l.ToolsSet
+	if len(tools) > 0 {
+		l.Tools = toolSelection
+		l.ToolsSet = true
+	} else {
+		// 設定が無い間は選択欄が出ない。保存済みの選択は消さず、今回の
+		// 起動へは渡さない (後で設定したときに初期値として使えるように)。
+		l.Tools = nil
+		l.ToolsSet = false
+	}
 	l.CPUs, _ = strconv.Atoi(cpus)
 	l.MemMiB, _ = strconv.Atoi(mem)
-	saveLast(l)
+	saved := l
+	if len(tools) == 0 {
+		saved.Tools = savedTools
+		saved.ToolsSet = savedToolsSet
+	}
+	saveLast(saved)
 
 	// 焼き込みは起動画面では行わない (管理画面から)。まだ無ければそこへ誘導する。
 	if _, err := image.Latest(l.Recipe); err != nil {
