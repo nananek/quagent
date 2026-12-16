@@ -246,3 +246,10 @@ func TestInitialAgentChoice(t *testing.T) {
 		t.Errorf("initialAgentChoice with empty agents = %q, want empty string", got)
 	}
 }
+
+func TestAgentLabelRemote(t *testing.T) {
+	opts := agentRestartOptions([]string{"opencode", "remote"})
+	if opts[0].label != "opencode" || opts[1].label != "remote agent" || opts[1].value != "remote" {
+		t.Fatalf("opts = %+v", opts)
+	}
+}

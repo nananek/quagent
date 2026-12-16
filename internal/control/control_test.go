@@ -1,0 +1,172 @@
+package control
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/nananek/quagent/internal/access"
+	"github.com/nananek/quagent/internal/headerpolicy"
+	"github.com/nananek/quagent/internal/netns"
+	"github.com/nananek/quagent/internal/pr"
+)
+
+type fakeApplier struct{}
+
+func (fakeApplier) SetGrants([]netns.Grant) error                         { return nil }
+func (fakeApplier) SetRelaxations(map[string]headerpolicy.HostRule) error { return nil }
+
+type fakePublisher struct {
+	got pr.Request
+	res pr.Result
+	err error
+}
+
+func (f *fakePublisher) Publish(req pr.Request) (pr.Result, error) {
+	f.got = req
+	return f.res, f.err
+}
+
+func newTestHandler(t *testing.T) (http.Handler, *access.Manager, *fakePublisher) {
+	t.Helper()
+	m, err := access.NewManager(fakeApplier{}, filepathJoinTemp(t, "always.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := &fakePublisher{res: pr.Result{URL: "https://example.com/pr/1", Branch: "feat/x", Base: "main", Signed: 2, Created: true}}
+	return Handler(m, pub, func(string) {}), m, pub
+}
+
+func filepathJoinTemp(t *testing.T, name string) string {
+	t.Helper()
+	return t.TempDir() + "/" + name
+}
+
+func doJSON(t *testing.T, h http.Handler, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var r *bytes.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r = bytes.NewReader(b)
+	} else {
+		r = bytes.NewReader(nil)
+	}
+	req := httptest.NewRequest(method, path, r)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestNetworkEndpoints(t *testing.T) {
+	h, m, _ := newTestHandler(t)
+	if err := m.Preallow([]string{"pypi.org"}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := doJSON(t, h, http.MethodPost, Prefix+"/net/request", NetRequest{Domains: []string{"pypi.org"}, Reason: "deps"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("request status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var dec Decision
+	if err := json.Unmarshal(rec.Body.Bytes(), &dec); err != nil {
+		t.Fatal(err)
+	}
+	if dec.Status != access.Approved || !dec.Auto || dec.Message == "" {
+		t.Fatalf("decision = %+v", dec)
+	}
+
+	rec = doJSON(t, h, http.MethodGet, Prefix+"/net/list", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "pypi.org") {
+		t.Fatalf("list status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(t, h, http.MethodPost, Prefix+"/net/release", ReleaseNetRequest{Domains: []string{"pypi.org"}})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "pypi.org") {
+		t.Fatalf("release status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(t, h, http.MethodPost, Prefix+"/net/request", NetRequest{Domains: []string{"bad..domain"}, Reason: "x"})
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "不正") {
+		t.Fatalf("invalid domain status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestHeaderEndpointsValidation(t *testing.T) {
+	h, _, _ := newTestHandler(t)
+	rec := doJSON(t, h, http.MethodPost, Prefix+"/header/request", HeaderRequest{Host: "bad host", Reason: "x"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid host status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, http.MethodGet, Prefix+"/header/list", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "relaxations") {
+		t.Fatalf("list status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, http.MethodPost, Prefix+"/header/release", HeaderReleaseRequest{Host: "example.com"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("release status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPRCreate(t *testing.T) {
+	h, _, pub := newTestHandler(t)
+	draft := true
+	rec := doJSON(t, h, http.MethodPost, Prefix+"/pr/create", PRRequest{
+		Branch: "feat/x", Title: "add", Body: "body", Base: "main", Draft: &draft,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if pub.got.Branch != "feat/x" || pub.got.Title != "add" || pub.got.Base != "main" || pub.got.Draft == nil || !*pub.got.Draft {
+		t.Fatalf("publisher got %+v", pub.got)
+	}
+	if !strings.Contains(rec.Body.String(), "https://example.com/pr/1") {
+		t.Fatalf("body=%s", rec.Body.String())
+	}
+}
+
+func TestClientAgainstServer(t *testing.T) {
+	h, m, _ := newTestHandler(t)
+	if err := m.Preallow([]string{"go.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer tok" {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		h.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	cl := NewClient(srv.URL, "tok")
+	dec, err := cl.NetRequest(NetRequest{Domains: []string{"go.dev"}, Reason: "deps"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dec.Status != access.Approved {
+		t.Fatalf("decision = %+v", dec)
+	}
+	list, err := cl.NetList()
+	if err != nil || len(list.Grants) != 1 || list.Grants[0].Domain != "go.dev" {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	if _, err := cl.NetRelease([]string{"go.dev"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := cl.PRCreate(PRRequest{Branch: "feat/x", Title: "t", Body: "b"})
+	if err != nil || res.URL == "" {
+		t.Fatalf("pr = %+v, %v", res, err)
+	}
+	bad := NewClient(srv.URL, "wrong")
+	if _, err := bad.NetList(); err == nil {
+		t.Fatal("wrong token should fail")
+	}
+}

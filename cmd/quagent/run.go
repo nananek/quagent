@@ -25,6 +25,7 @@ import (
 	"github.com/nananek/quagent/internal/codex"
 	"github.com/nananek/quagent/internal/config"
 	"github.com/nananek/quagent/internal/console"
+	"github.com/nananek/quagent/internal/control"
 	"github.com/nananek/quagent/internal/guest"
 	"github.com/nananek/quagent/internal/hostsvc"
 	"github.com/nananek/quagent/internal/hub"
@@ -34,6 +35,7 @@ import (
 	"github.com/nananek/quagent/internal/paths"
 	"github.com/nananek/quagent/internal/pr"
 	"github.com/nananek/quagent/internal/proxycache"
+	"github.com/nananek/quagent/internal/remote"
 	"github.com/nananek/quagent/internal/resourcemon"
 	"github.com/nananek/quagent/internal/sandbox"
 	"github.com/nananek/quagent/internal/tlsmitm"
@@ -234,6 +236,20 @@ func run(o runOpts) error {
 	if !ok {
 		return fmt.Errorf("不明なエージェント %q (使えるもの: %s)", o.Agent, strings.Join(agentNames(), ", "))
 	}
+	remoteMode := IsRemoteAgent(o.Agent)
+	if remoteMode {
+		if _, err := cfg.Remote.AuthKey(); err != nil {
+			return err
+		}
+		if _, err := cfg.Remote.AuthorizedKeysResolved(); err != nil {
+			return err
+		}
+		for _, bin := range []string{"tailscale", "tailscaled"} {
+			if _, err := exec.LookPath(bin); err != nil {
+				return fmt.Errorf("remote agent には %s コマンドが必要: %w", bin, err)
+			}
+		}
+	}
 	// サブスクで agy を起動するなら、VM を作る前にホスト側で agy を短時間
 	// 起動して認証が通るか確かめる (通ればすぐ落とす)。先に起動しておかないと
 	// ゲスト側で失敗することがあるため。失敗したら VM は作らない。
@@ -390,15 +406,18 @@ func run(o runOpts) error {
 	if dlpOn && !headersOn {
 		logf("Content Guard (DLP) のため HTTPS を使い捨て CA で TLS 終端する")
 	}
-	cfg.Providers = cfg.EffectiveProviders()
-	providers, err := authproxy.Register(svc.Mux, cfg.Providers, logger, func(s string) {
-		select {
-		case llmDenied <- s:
-		default: // 溢れた分は host.log にだけ残る
+	var providers []string
+	if !remoteMode {
+		cfg.Providers = cfg.EffectiveProviders()
+		providers, err = authproxy.Register(svc.Mux, cfg.Providers, logger, func(s string) {
+			select {
+			case llmDenied <- s:
+			default: // 溢れた分は host.log にだけ残る
+			}
+		})
+		if err != nil {
+			return err
 		}
-	})
-	if err != nil {
-		return err
 	}
 	// agy のサブスクリプションは providers ではなく host の agy の OAuth ログインを
 	// 使う。短命アクセストークンは認証プロキシが host 側で作り直して付ける。
@@ -406,7 +425,7 @@ func run(o runOpts) error {
 	// 窓口の追加の合言葉にする。再起動で agy に切り替えるときもこれを使う。
 	// agy 起動時の一時 egress の開放と初推論成功時の取り消しは agyEgress で管理する。
 	var agyEgress *agyEgressController
-	if cfg.Agy.Subscription {
+	if !remoteMode && cfg.Agy.Subscription {
 		minter := antigravity.NewMinter(agyRefreshSource(cfg))
 		seed, err := minter.Token()
 		if err != nil {
@@ -468,7 +487,7 @@ func run(o runOpts) error {
 		providers = append(providers, antigravity.ProviderID)
 	}
 	var codexEgress *codexEgressController
-	if cfg.Codex.Subscription {
+	if !remoteMode && cfg.Codex.Subscription {
 		minter := codex.NewMinter(codexRefreshSource(cfg))
 		seed, err := minter.Token()
 		if err != nil {
@@ -514,7 +533,7 @@ func run(o runOpts) error {
 		}
 		providers = append(providers, codex.ProviderID)
 	}
-	if len(providers) == 0 {
+	if !remoteMode && len(providers) == 0 {
 		logf("認証プロキシの provider が未設定 (%s)。VM から LLM API は使えない", config.Path())
 	}
 	if err := svc.Start(); err != nil {
@@ -619,6 +638,25 @@ func run(o runOpts) error {
 		}
 	}
 
+	// /usr/local/bin/quagent ラッパーは常に置く (remote へ切り替えたときにも使う)。
+	rootFiles := cliWrapperWriteFile()
+	remoteCmd := ""
+	sshOffCmd := maskCmd(sshUnits())
+	if remoteMode {
+		rootFiles += "\n" + remoteSSHDWriteFile()
+		remoteCmd = "  - [sh, /usr/local/sbin/quagent-remote-sshd.sh]\n"
+		sshOffCmd = maskCmd(remoteMaskUnits())
+	}
+	if extraFiles != "" {
+		extraFiles += "\n" + rootFiles
+	} else {
+		extraFiles = rootFiles
+	}
+	remoteArg := ""
+	if remoteMode {
+		remoteArg = `, "remote"`
+	}
+
 	userData := fmt.Sprintf(`#cloud-config
 write_files:
   # エージェントの起動はここにまとめる (↑ で呼び戻せる)
@@ -638,8 +676,8 @@ runcmd:
   # 再起動のとき作業ユーザーが差し替えられるよう、/entrypoint.sh の実体は作業ユーザーのホームに置く
   - [sh, -c, "install -o %s -g %s -m 755 /entrypoint.sh %s && ln -sf %s /entrypoint.sh"]
 %s%s%s%s%s  - [sh, -c, "mkdir -p /run/quagent-seed && mount -o ro /dev/disk/by-label/cidata /run/quagent-seed && install -m 755 /run/quagent-seed/quagent-guest /usr/local/bin/quagent-guest && umount /run/quagent-seed"]
-  - [systemd-run, --unit=quagent-guest, --uid=%s, -p, Restart=always, /usr/local/bin/quagent-guest, %s, "%d", "%d"]
-`, indentBlock(entrypoint, "      "), extraFiles, sandboxFile, hostsvc.GuestHost, maskCmd(sshUnits()), vm.GuestUser, vm.GuestUser, entrypointPath, entrypointPath, workCmd, trustCmd, tmpCmd, dockerSetupCmd, pkgCacheCmd, vm.GuestUser, guestCommand, svc.Port, proxyCachePort)
+%s  - [systemd-run, --unit=quagent-guest, --uid=%s, -p, Restart=always, /usr/local/bin/quagent-guest, %s, "%d", "%d"%s]
+`, indentBlock(entrypoint, "      "), extraFiles, sandboxFile, hostsvc.GuestHost, sshOffCmd, vm.GuestUser, vm.GuestUser, entrypointPath, entrypointPath, workCmd, trustCmd, tmpCmd, dockerSetupCmd, pkgCacheCmd, remoteCmd, vm.GuestUser, guestCommand, svc.Port, proxyCachePort, remoteArg)
 
 	// 時刻の表示 (承認の期限やコミットの日時) を host とそろえる
 	if tz := hostTimezone(); tz != "" {
@@ -848,8 +886,11 @@ runcmd:
 		}
 		publisher = p
 	}
-	svc.Mux.Handle(mcpsrv.Path, mcpsrv.Handler(mgr, publisher, con.Log,
-		toolServerTools(cfg, con.Log)...))
+	svc.Mux.Handle(control.Prefix+"/", control.Handler(mgr, publisher, con.Log))
+	if !remoteMode {
+		svc.Mux.Handle(mcpsrv.Path, mcpsrv.Handler(mgr, publisher, con.Log,
+			toolServerTools(cfg, con.Log)...))
+	}
 
 	// 待機中の Ctrl-C でも後始末を通す。対話中の入力は tmux の端末が受けるので届かない。
 	sigs := make(chan os.Signal, 1)
@@ -873,7 +914,11 @@ runcmd:
 	if out, err := g.sh("cloud-init status --wait", nil); err != nil {
 		return fmt.Errorf("cloud-init が失敗: %v: %s", err, out)
 	}
-	if err := checkSSHOff(g, sshUnits()); err != nil {
+	if remoteMode {
+		if err := checkRemoteSSH(g); err != nil {
+			return err
+		}
+	} else if err := checkSSHOff(g, sshUnits()); err != nil {
 		return err
 	}
 
@@ -906,11 +951,44 @@ runcmd:
 	if err := ag.setup(g, cfg, providers, svc.Token); err != nil {
 		return err
 	}
-	if err := setupHistory(g); err != nil {
-		return err
+	if !remoteMode {
+		if err := setupHistory(g); err != nil {
+			return err
+		}
+	}
+
+	var remoteAccess *remote.Access
+	startRemote := func() error {
+		if remoteAccess != nil {
+			return nil
+		}
+		ra, err := startRemoteAccess(g, cfg, work)
+		if err != nil {
+			return err
+		}
+		remoteAccess = ra
+		return nil
+	}
+	defer func() {
+		if remoteAccess != nil {
+			_ = remoteAccess.Close(context.Background())
+		}
+	}()
+	if remoteMode {
+		if err := startRemote(); err != nil {
+			return err
+		}
 	}
 
 	if !o.Interactive {
+		if remoteMode {
+			logf("remote agent を非対話で起動している。終了するには SIGINT / SIGTERM を送る")
+			stop := make(chan os.Signal, 1)
+			signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+			defer signal.Stop(stop)
+			<-stop
+			return nil
+		}
 		// 端末が無い (自動テスト等): tmux を使わず stdin をそのまま VM のシェルへ流す。
 		// 出力先が端末のこともあるので、OSC 52 (クリップボード操作) は抜き取って捨てる
 		_ = g.stream("cd /work && exec bash -l", os.Stdin, guest.StripClipboard(os.Stdout), guest.StripClipboard(os.Stderr))
@@ -948,7 +1026,15 @@ runcmd:
 
 	cur := o.Agent
 	for {
-		agent := g.interactiveArgv(paneCommand, termTheme, themeFile)
+		var agent []string
+		if IsRemoteAgent(cur) {
+			if err := startRemote(); err != nil {
+				return err
+			}
+			agent = []string{self, remoteStatusCommand, "--work", work}
+		} else {
+			agent = g.interactiveArgv(paneCommand, termTheme, themeFile)
+		}
 		if err := runTmux(session, agent, []string{self, consoleCommand, filepath.Join(work, "console.sock")}, con.Quit); err != nil {
 			return err
 		}
@@ -977,6 +1063,14 @@ runcmd:
 		if err := switchAgent(g, cfg, next, providers, svc.Token, caCert); err != nil {
 			logf("エージェントを %s に切り替えられない (%s のまま起動し直す): %v", next, cur, err)
 			continue
+		}
+		if IsRemoteAgent(cur) && !IsRemoteAgent(next) {
+			// remote agent を離れるときは Tailscale ノードとゲストの CLI トークンを片付ける。
+			if remoteAccess != nil {
+				_ = remoteAccess.Close(context.Background())
+				remoteAccess = nil
+			}
+			_, _ = g.sh("rm -f ~/.quagent/remote-token", nil)
 		}
 		if next == "agy" {
 			agyEgress.Open()
@@ -1019,7 +1113,7 @@ func warmupCodexHost(src codex.RefreshSource) error {
 // (next が空なら終了で、discardLogs がログを残さないか)。
 func askRestart(o runOpts, cur string, agySubscription bool, agySrc antigravity.RefreshSource, codexSubscription bool, codexSrc codex.RefreshSource) (next string, discardLogs bool) {
 	for {
-		n, discard := o.AfterSession(cur, restartChoices())
+		n, discard := o.AfterSession(cur, restartChoices(cur))
 		if n == "" {
 			return "", discard
 		}
@@ -1142,9 +1236,21 @@ func (c *agyEgressController) Revoke() {
 // ここへのシンボリックリンクで、作業ユーザーが VM を破棄せずに差し替えられる。
 var entrypointPath = "/home/" + vm.GuestUser + "/.quagent-entrypoint.sh"
 
-// restartChoices は再起動で選べるエージェントを返す。
-func restartChoices() []string {
-	return agentNames()
+// restartChoices は再起動で選べるエージェントを返す。remote agent は boot 時に
+// sshd を loopback 限定で起動した VM でしか使えないため、remote で起動していない
+// VM の選択肢からは外す。
+func restartChoices(current string) []string {
+	names := agentNames()
+	if IsRemoteAgent(current) {
+		return names
+	}
+	out := make([]string, 0, len(names))
+	for _, n := range names {
+		if !IsRemoteAgent(n) {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 // switchAgent は動いている VM のまま、エージェントの設定と /entrypoint.sh だけを next のものに差し替える。

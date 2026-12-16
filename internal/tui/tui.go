@@ -194,11 +194,19 @@ type AfterChoice struct {
 	DiscardLogs bool
 }
 
+// agentLabel は TUI に出すエージェント名を返す。
+func agentLabel(a string) string {
+	if a == "remote" {
+		return "remote agent"
+	}
+	return a
+}
+
 // agentRestartOptions は再起動先のエージェント候補に「(再起動をやめて) 戻る」を足した選択肢を返す。
 func agentRestartOptions(agents []string) []option {
 	var opts []option
 	for _, a := range agents {
-		opts = append(opts, option{label: a, value: a})
+		opts = append(opts, option{label: agentLabel(a), value: a})
 	}
 	opts = append(opts, option{label: "(再起動をやめて) 戻る", value: "back"})
 	return opts
@@ -339,7 +347,7 @@ func startForm(agents []string) (Launch, error) {
 	}
 	var agentOpts []option
 	for _, a := range agents {
-		agentOpts = append(agentOpts, option{label: a, value: a})
+		agentOpts = append(agentOpts, option{label: agentLabel(a), value: a})
 	}
 	if cwd, err := os.Getwd(); err == nil {
 		l.Repo, l.Copy = defaultTarget(cwd, l)

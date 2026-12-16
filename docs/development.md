@@ -43,6 +43,7 @@ make build
 - `internal/netns` — 子 netns 内の nftables 制御、自前 DNS、透過プロキシ、TLS 終端
 - `internal/sandbox` — VM 内部の追加防御層 (seccomp / Landlock サンドボックス)
 - `internal/guest` / `internal/hostsvc` — vsock のゲスト側レシーバおよびホスト側サービス
+- `internal/remote` / `internal/control` / `internal/guestcli` — remote agent 用の host 側 Tailscale/SSH ブリッジ、MCP 相当の CLI API、ゲスト内向け CLI と組み込みスキル
 - `internal/access` / `internal/mcpsrv` / `internal/console` — ネットワークアクセス申請、タブ付き承認コンソール TUI、MCP サーバー
 - `internal/hub` / `internal/notify` — Web 遠隔操作 (hub) の登録・認証・端末中継と、Discord Webhook 通知
 - `internal/authproxy` / `internal/headerpolicy` / `internal/tlsmitm` — LLM 認証プロキシ、ヘッダ制限ポリシー、動的使い捨て CA

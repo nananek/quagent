@@ -27,6 +27,11 @@ var Dial = func(cid uint32) (net.Conn, error) {
 	return vsock.Dial(cid, Port, nil)
 }
 
+// DialSSH は VM (cid) の SSH 中継ポートに接続する (remote agent モード)。
+func DialSSH(cid uint32) (net.Conn, error) {
+	return vsock.Dial(cid, SSHProxyPort, nil)
+}
+
 // Available は host で vsock (vhost-vsock) が使えるかを確かめる。
 func Available() error {
 	f, err := os.OpenFile("/dev/vhost-vsock", os.O_RDWR, 0)

@@ -70,6 +70,7 @@ quagent hub                    # Web 遠隔操作モードを起動 (Tailscale �
   - `claude` (Claude Code、`--dangerously-skip-permissions` 付与)
   - `agy` (Antigravity CLI、`--dangerously-skip-permissions` 付与)
   - `codex` (Codex CLI、`--dangerously-bypass-approvals-and-sandbox` 付与)
+  - `remote` (TUI 表記は `remote agent`。VM 内でエージェントを起動せず、Tailscale 経由の SSH で外部エージェントに VM を提供。後述)
   ※ VM による強固な隔離環境下で動作するため、エージェント側の実行前プロンプト確認はスキップして自律実行されます。
 
 ### git ではないディレクトリ（本番コピー）を渡す: `--copy` でデータごと /work に入れる
@@ -141,6 +142,35 @@ quagent ctl decide --kind network 3 deny   # 判断を 1 つ送る
 - **終了:** VM を破棄します。終了時のみ、該当 VM のホスト側ログを残すか選択できます。
 
 `Ctrl-b d` でデタッチしたときは、`quagent run` を動かしている端末がそのまま案内を出します。**Enter** で同じ端末から再アタッチでき、**`q` + Enter** で終了します（デタッチ中も VM は保持されます）。戻るためだけに別の SSH 接続を張る必要はありません。別の端末から戻る場合は `tmux attach -t quagent-<...>` を使います。tmux の中で起動した場合は内側の tmux がデタッチされ、外側のペインに同じ案内が出ます。
+
+---
+
+## remote agent モード: Tailscale 経由の SSH で外部エージェントに VM を提供する
+
+TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコーディングエージェントを起動せず、**VM ごとに ephemeral な Tailscale ノード**をホスト側で起動し、SSH 接続を vsock 経由で VM に中継します。外部エージェントは Tailscale 経由で SSH し、VM 内の `quagent` コマンドで MCP 相当の操作 (通信許可・ヘッダ緩和・PR 作成) を行います。上部ペインには接続先と VM の状態 (top) が表示され、下部の承認コンソールは従来どおり使えます。
+
+- **前提:** ホストに `tailscale` と `tailscaled` が必要です (userspace-networking で root 不要)。Tailscale の auth key はホスト側の `tailscaled` にだけ渡し、VM には置きません。auth key にはタグ (例: `tag:quagent-vm`) と ephemeral を付け、ACL でそのタグから SSH ポートだけを許可してください。
+- **認証情報と接続先:** auth key は環境変数 `TS_AUTHKEY` (既定) または `remote.auth_key_env` / `auth_key_file` / `auth_key_command` で指定します。SSH の公開鍵は `remote.authorized_keys`、省略時は `~/.ssh/authorized_keys` を使います。
+- **VM 内の CLI:** `quagent help` でスキル (使い方) を表示します (同じ本文を [internal/guestcli/skill.md](internal/guestcli/skill.md) にも置いてあるので、外部エージェント側のスキルとしても登録できます)。`quagent net request/wait/release/list`、`quagent header request/wait/release/list`、`quagent pr create` が使え、結果は `--json` にも対応します。通信許可と PR 作成は従来どおり承認コンソールで人間が判断します。
+- **隔離:** ゲストの sshd は `127.0.0.1:22` だけで待ち受け、ホストの SSH ブリッジが vsock 経由で中継します。ゲストから tailnet やインターネットへ直接出る経路は追加されず、外向き通信は従来の許可制のままです。
+- **ライフサイクル:** SSH が切れても VM は維持されます。承認コンソールやシェルから明示的に終了すると Tailscale ノードをログアウトし、VM を破棄します。
+
+設定例 (`~/.config/quagent/config.json`):
+
+```json
+{
+  "remote": {
+    "auth_key_env": "TS_AUTHKEY",
+    "authorized_keys_file": "~/.ssh/authorized_keys",
+    "hostname_prefix": "quagent",
+    "ssh_port": 22
+  }
+}
+```
+
+- `tailscale` ノード名は `quagent-<run id>` の形になり、起動ログと上部ペインに `ssh agent@<node>.<tailnet>.ts.net` が表示されます。
+- `auth_key_command` で `pass` などから都度取り出すこともできます。OAuth クライアントからの auth key 発行には現在対応していません。
+- remote agent から通常のエージェントへ切り替えると同じ VM は使えますが、remote への切り替えは VM 起動時に選んだ場合のみです。
 
 ---
 

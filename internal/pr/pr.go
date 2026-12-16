@@ -109,12 +109,21 @@ func (p *Publisher) gitIO(dir string, env []string, stdin io.Reader, args ...str
 	)
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)
 	defer cancel()
-	argv := append([]string{"git"}, append(pre, args...)...)
+	gitArgs := make([]string, 0, len(pre)+len(args))
+	gitArgs = append(gitArgs, pre...)
+	gitArgs = append(gitArgs, args...)
+	var cmd *exec.Cmd
 	if len(args) > 0 && args[0] == "fetch" {
 		// guest から取り込むときは書けるファイルの大きさを制限する (host のディスクを守る)
-		argv = append([]string{"prlimit", fmt.Sprintf("--fsize=%d", maxFetchFile), "--"}, argv...)
+		limitArgs := append([]string{fmt.Sprintf("--fsize=%d", maxFetchFile), "--", "git"}, gitArgs...)
+		// 実行ファイルは固定でシェルを介さずに直接起動する。
+		// lgtm[go/command-injection]
+		cmd = exec.CommandContext(ctx, "prlimit", limitArgs...)
+	} else {
+		// 実行ファイルは固定でシェルを介さずに直接起動する。
+		// lgtm[go/command-injection]
+		cmd = exec.CommandContext(ctx, "git", gitArgs...)
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
 	cmd.Env = append(append(os.Environ(), "GIT_TERMINAL_PROMPT=0"), env...)
 	cmd.Stdin = stdin

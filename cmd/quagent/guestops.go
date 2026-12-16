@@ -19,9 +19,11 @@ import (
 
 // 隠しサブコマンド: VM の受け口 (VM 内)、VM のコマンドへの接続 (host 側)。
 const (
-	guestCommand  = "__guest"
-	execCommand   = "__exec"   // 端末なし。git の ext:: 転送などに使う
-	attachCommand = "__attach" // 端末つき。tmux のペインに使う
+	guestCommand        = "__guest"
+	execCommand         = "__exec"          // 端末なし。git の ext:: 転送などに使う
+	attachCommand       = "__attach"        // 端末つき。tmux のペインに使う
+	cliCommand          = "__cli"           // guest 内の quagent CLI
+	remoteStatusCommand = "__remote_status" // remote agent の上ペインに出す状態表示
 )
 
 // vmGuest は host から vsock で VM を操作する。

@@ -50,7 +50,7 @@ func TestAgyColorScheme(t *testing.T) {
 
 func TestAgentNames(t *testing.T) {
 	names := agentNames()
-	for _, want := range []string{"opencode", "claude", "agy", "codex"} {
+	for _, want := range []string{"opencode", "claude", "agy", "codex", "remote"} {
 		found := false
 		for _, n := range names {
 			if n == want {

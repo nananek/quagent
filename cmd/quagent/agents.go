@@ -14,6 +14,7 @@ import (
 	"github.com/nananek/quagent/internal/authproxy"
 	"github.com/nananek/quagent/internal/codex"
 	"github.com/nananek/quagent/internal/config"
+	"github.com/nananek/quagent/internal/guestcli"
 	"github.com/nananek/quagent/internal/hostsvc"
 	"github.com/nananek/quagent/internal/mcpsrv"
 	"github.com/nananek/quagent/internal/vm"
@@ -69,6 +70,33 @@ if [ -f ~/.codex/env.sh ]; then
 fi
 codex --dangerously-bypass-approvals-and-sandbox ${CODEX_FLAGS:-}`,
 	},
+	"remote": {
+		setup: setupRemoteAgent,
+		entrypoint: `#!/bin/bash
+# quagent: remote agent モード (VM 内ではエージェントを自動起動しない)
+cd /work
+echo "remote agent モード。外部エージェントは SSH で接続する。使い方は quagent help を参照。"
+exec bash -i`,
+	},
+}
+
+// RemoteAgent は remote agent モードを表すエージェント名。
+const RemoteAgent = "remote"
+
+// IsRemoteAgent はエージェントが remote agent モードかを返す。
+func IsRemoteAgent(name string) bool { return name == RemoteAgent }
+
+// setupRemoteAgent は remote agent 用の CLI トークンとスキルを VM に置く。
+// LLM プロキシやエージェント個別の設定は書かない。
+func setupRemoteAgent(g vmGuest, cfg *config.Config, providers []string, token string) error {
+	if err := g.writeFile("~/.quagent/skills/remote-agent/SKILL.md", []byte(guestcli.Skill)); err != nil {
+		return fmt.Errorf("remote agent のスキルを書けない: %w", err)
+	}
+	script := `umask 077 && mkdir -p ~/.quagent && cat > ~/.quagent/remote-token`
+	if out, err := g.sh(script, strings.NewReader(token)); err != nil {
+		return fmt.Errorf("remote agent のトークンを書けない: %v: %s", err, out)
+	}
+	return nil
 }
 
 // paneCommand はエージェントのペインで実行するコマンド。エージェントが終わったら
