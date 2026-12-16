@@ -643,7 +643,7 @@ func run(o runOpts) error {
 	remoteCmd := ""
 	sshOffCmd := maskCmd(sshUnits())
 	if remoteMode {
-		rootFiles += "\n" + remoteSSHDWriteFile()
+		rootFiles += "\n" + remoteSSHDWriteFile() + "\n" + remoteHistoryWriteFile()
 		remoteCmd = "  - [sh, /usr/local/sbin/quagent-remote-sshd.sh]\n"
 		sshOffCmd = maskCmd(remoteMaskUnits())
 	}

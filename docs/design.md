@@ -337,7 +337,7 @@ guest quagent CLI ──127.0.0.1:7070──► host 窓口 (/cli/) ──► ac
 - **SSH の経路:** ゲストの sshd は cloud-init で `ListenAddress 127.0.0.1` / `AllowUsers agent` / 鍵認証のみ / root 不可 / ポート・エージェント・ソケット転送とトンネル無効に設定し、`sshd-vsock.socket` などの不要なソケットは mask します。`ForceCommand` で SSH セッションのシェル・コマンドも `quagent-guest __sandbox` を経由させ、seccomp / Landlock の対象にします。ホストは `sshd` の 22 番待ち受けが 127.0.0.1 のみであることを確認してから公開します。ホスト sidecar とゲストの間は新設した vsock ポート 7001 の生ストリーム中継だけで、ゲストから tailnet への経路はありません。
 - **MCP 相当 CLI:** ゲストには `/usr/local/bin/quagent` (既存バイナリの `__cli`) を置き、`control` パッケージがホスト窓口の `/cli/` に公開する HTTP API を叩きます。対象は既存 MCP ツールと同じネットワーク許可・動的ヘッダ緩和・PR 作成です。認証は従来の run ごとの一時トークン (`~/.quagent/remote-token`, 0600) のみで、実際の許可・PR は人間の承認コンソールを必ず通ります。remote モードではエージェント本体プロセスが存在しないため、ゲストの窓口リレーは PID による本体プロセス検証を行わず、トークンを持つ CLI 要求を受け付けます (MCP/LLM プロキシ自体は公開しません)。
 - **スキル:** スキル本文はバイナリに埋め込み、`~/.quagent/skills/remote-agent/SKILL.md` に配置するとともに `quagent help` / `quagent skill` で表示します。CLI のコマンド体系と常に同じ版になります。
-- **上ペインと承認:** tmux の下ペイン (承認コンソール) は通常モードと同じです。上ペインは接続先 (Tailscale ノード名・IP・SSH コマンド) とゲストの `top` の要約を表示します。
+- **上ペインと承認:** tmux の下ペイン (承認コンソール) は通常モードと同じです。上ペインは接続先 (Tailscale ノード名・IP・SSH コマンド) と、SSH で実行されたコマンド履歴 (最新 20 件、時刻付き) を表示します。非対話の `ssh host command` は `quagent-remote-command` が、対話シェルのコマンドは `/etc/profile.d/quagent-remote-history.sh` が `PS0` (実行直前) で `~/.quagent/ssh-commands.log` (0600) に追記し、ホストは vsock 経由で末尾を読んで制御文字を無害化して表示します。
 - **ライフサイクル:** SSH 切断では停止せず、ユーザーが明示的に終了したときだけ sidecar のログアウト・停止と VM 破棄を行います。`tailscaled` には `Pdeathsig` を設定し、親が異常終了しても孤児として残らないようにします。remote モードから通常エージェントへ切り替えた場合は CLI トークンを削除し、Tailscale ノードも停止します。
 
 ## Web 遠隔操作 (hub): ワンタイム URL と tmux control mode で Tailscale 越しに操作する
