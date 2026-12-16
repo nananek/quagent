@@ -2,7 +2,7 @@
 
 quagent は、外向き通信をホスト側で厳格に遮断した使い捨て QEMU VM 上で、コーディングエージェント（opencode、Claude Code、agy、Codex）を自律かつ安全に動かすための実行環境です。外部エージェントに VM を提供する remote agent モードにも対応します。
 
-対象読者は、Linux 環境で各種コーディングエージェントを安全に動かしたい開発者です（Linux 基本コマンドと tmux の操作を前提とします）。疑問や不具合は [GitHub Issues](https://github.com/nananek/quagent/issues) へお寄せください。
+対象読者は、Linux 環境で各種コーディングエージェントを安全に動かしたい開発者です（Linux 基本コマンドと tmux の操作を前提とします）。初回は「特徴」から「基本操作」までを通して読み、それ以降は必要に応じて参照してください。疑問や不具合は [GitHub Issues](https://github.com/nananek/quagent/issues) へお寄せください。
 
 ## 目次
 
@@ -237,7 +237,7 @@ API キー等の認証情報は VM 内には配置しません。ホスト側の
   "opencode": { "model": "opencode-go/deepseek-v4.1-flash" }
 }
 ```
-※ OpenCode の API キーは Zen（Free モデルを含む全モデル）と Go（サブスクリプション）で共通です。`opencode-go` または `opencode` のどちらか一方を設定すると、もう片方のエンドポイントも同じ認証情報で自動的にプロキシへ登録されます。これにより、VM 内の OpenCode から Go モデルと Zen の Free モデル（`opencode/big-pickle` 等）をシームレスに切り替えて利用できます。
+※ OpenCode の API キーは Zen（Free モデルを含む全モデル）と Go（サブスクリプション）で共通です。`opencode-go` または `opencode` のどちらか一方を設定すると、もう片方のエンドポイントも同じ認証情報で自動的にプロキシへ登録されます。これにより、VM 内の OpenCode から Go モデルと Zen の Free モデル（`opencode/big-pickle` 等）を切り替えて使えます。
 
 ### Claude Code
 
@@ -447,7 +447,7 @@ OpenAPI 仕様で公開された外部サーバー（Open WebUI のツールサ�
 
 - **配置場所 (ホスト側):** `~/.config/quagent/skills/<スキル名>/SKILL.md` (既定)
 - **ディレクトリ変更 (任意):** `config.json` の `"skills_dir": "/path/to/skills"` で任意の場所を指定可能
-- **サイズ上限 (任意):** 既定は合計 16 MiB。超える場合は `config.json` の `"skills_max_mib": 64` のように上限を上げる（スキルは起動時に VM へまるごとコピーするため、メモリと起動時間に比例して効く）
+- **サイズ上限 (任意):** 既定は合計 16 MiB。超える場合は `config.json` の `"skills_max_mib": 64` のように上限を上げる（スキルは起動時に VM へまるごとコピーするため、合計サイズが大きいほどメモリと起動時間が増える）
 - **対応エージェント:** `opencode`、`claude`、`agy` のすべてに自動でシンボリックリンクが展開されます。セッション中のエージェント再起動・切り替え時にもそのまま利用可能です。
 - **転送と安全設計:** 合計サイズの上限（既定 16 MiB）内で通常ファイルとディレクトリのみを vsock 経由で安全にコピーします（VM 側からホストのファイルは変更されません）。
 
