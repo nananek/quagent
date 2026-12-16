@@ -149,7 +149,7 @@ quagent ctl decide --kind network 3 deny   # 判断を 1 つ送る
 
 TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコーディングエージェントを起動せず、**VM ごとに ephemeral な Tailscale ノード**をホスト側で起動し、SSH 接続を vsock 経由で VM に中継します。外部エージェントは Tailscale 経由で SSH し、VM 内の `quagent` コマンドで MCP 相当の操作 (通信許可・ヘッダ緩和・PR 作成) を行います。上部ペインには接続先と VM の状態 (top) が表示され、下部の承認コンソールは従来どおり使えます。
 
-- **前提:** ホストに `tailscale` と `tailscaled` が必要です (userspace-networking で root 不要)。Tailscale の auth key はホスト側の `tailscaled` にだけ渡し、VM には置きません。auth key にはタグ (例: `tag:quagent-vm`) と ephemeral を付け、ACL でそのタグから SSH ポートだけを許可してください。
+- **前提:** ホストに `tailscale` と `tailscaled` が必要です (userspace-networking で root 不要)。Tailscale の auth key はホスト側の `tailscaled` にだけ渡し、VM には置きません。auth key にはタグ (例: `tag:quagent-vm`) と ephemeral 属性を付け (ephemeral な auth key を使い)、ACL でそのタグから SSH ポートだけを許可してください。
 - **認証情報と接続先:** auth key は環境変数 `TS_AUTHKEY` (既定) または `remote.auth_key_env` / `auth_key_file` / `auth_key_command` で指定します。SSH の公開鍵は `remote.authorized_keys`、省略時は `~/.ssh/authorized_keys` を使います。
 - **VM 内の CLI:** `quagent help` でスキル (使い方) を表示します (同じ本文を [internal/guestcli/skill.md](internal/guestcli/skill.md) にも置いてあるので、外部エージェント側のスキルとしても登録できます)。`quagent net request/wait/release/list`、`quagent header request/wait/release/list`、`quagent pr create` が使え、結果は `--json` にも対応します。通信許可と PR 作成は従来どおり承認コンソールで人間が判断します。
 - **隔離:** ゲストの sshd は `127.0.0.1:22` だけで待ち受け、ホストの SSH ブリッジが vsock 経由で中継します。ゲストから tailnet やインターネットへ直接出る経路は追加されず、外向き通信は従来の許可制のままです。

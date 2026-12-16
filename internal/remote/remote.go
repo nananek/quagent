@@ -127,7 +127,7 @@ type Access struct {
 	closeOnce sync.Once
 }
 
-// Start は per-run の tailscaled を起動し、ephemeral ノードとして参加させ、
+// Start は per-run の tailscaled を起動し、ephemeral auth key でノードとして参加させ、
 // Tailscale 上の SSH ポートをゲストへの vsock ブリッジへ転送する。
 func Start(ctx context.Context, cfg Config) (*Access, error) {
 	if cfg.WorkDir == "" {
@@ -254,7 +254,8 @@ func Start(ctx context.Context, cfg Config) (*Access, error) {
 		}
 	}
 
-	// tailscale up。auth key は 0600 のファイルに書いて file: 指定で渡し、
+	// tailscale up。ephemeral ノードとしての参加は auth key の ephemeral 属性による
+	// (`tailscale up` のフラグではない)。auth key は 0600 のファイルに書いて file: 指定で渡し、
 	// コマンドライン引数や環境変数には載せない。使い終わったらすぐ消す。
 	authKeyPath := filepath.Join(dir, "authkey")
 	if err := os.WriteFile(authKeyPath, []byte(cfg.AuthKey), 0o600); err != nil {
@@ -264,7 +265,6 @@ func Start(ctx context.Context, cfg Config) (*Access, error) {
 	defer os.Remove(authKeyPath)
 	up := exec.CommandContext(ctx, tsBin, "--socket="+socket, "up",
 		"--hostname="+cfg.Hostname,
-		"--ephemeral",
 		"--auth-key=file:"+authKeyPath,
 	)
 	if out, err := up.CombinedOutput(); err != nil {
@@ -363,7 +363,7 @@ func statusAt(ctx context.Context, tsBin, socket string) (statusJSON, []byte, er
 }
 
 // Close は Tailscale ノードからログアウトし、tailscaled と SSH ブリッジを止める。
-// ephemeral ノードなのでログアウト (または切断) で tailnet から自動的に消える。
+// ephemeral auth key で参加しているのでログアウト (または切断) で tailnet から自動的に消える。
 func (a *Access) Close(ctx context.Context) error {
 	if a == nil {
 		return nil
