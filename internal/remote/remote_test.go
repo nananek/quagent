@@ -110,7 +110,7 @@ exit 0
 	}
 	log := string(raw)
 	for _, want := range []string{
-		"up --hostname=quagent-test --ephemeral --auth-key=file:",
+		"up --hostname=quagent-test --auth-key=file:",
 		"serve --bg --tcp=2222 tcp://127.0.0.1:",
 	} {
 		if !strings.Contains(log, want) {
