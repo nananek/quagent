@@ -8,10 +8,12 @@ import (
 	"io"
 	"net"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nananek/quagent/internal/config"
+	"github.com/nananek/quagent/internal/console"
 	"github.com/nananek/quagent/internal/guest"
 	"github.com/nananek/quagent/internal/remote"
 )
@@ -38,7 +40,18 @@ ssh-keygen -A >/dev/null 2>&1 || true
 install -d -m 0755 /etc/ssh/sshd_config.d
 cat > /usr/local/bin/quagent-remote-command <<'EOF'
 #!/bin/bash
+log="$HOME/.quagent/ssh-commands.log"
+(umask 077; mkdir -p "$HOME/.quagent"; : >> "$log"; chmod 600 "$log") 2>/dev/null
+__quagent_log_ssh_command() {
+  local cmd=${1//$'\r'/\\r}
+  cmd=${cmd//$'\n'/\\n}
+  cmd=${cmd//$'\t'/\\t}
+  local ts
+  printf -v ts '%(%s)T' -1
+  printf '%s\t%s\n' "$ts" "${cmd:0:4096}" >> "$log" 2>/dev/null
+}
 if [ -n "${SSH_ORIGINAL_COMMAND:-}" ]; then
+  __quagent_log_ssh_command "$SSH_ORIGINAL_COMMAND"
   exec /usr/local/bin/quagent-guest __sandbox -- /bin/bash -c "$SSH_ORIGINAL_COMMAND"
 fi
 exec /usr/local/bin/quagent-guest __sandbox -- /bin/bash -l
@@ -73,6 +86,64 @@ done
 systemctl restart sshd.service 2>/dev/null || systemctl restart ssh.service
 `)
 }
+
+// remoteHistoryWriteFile は remote agent の SSH 対話シェルで実行されたコマンドを
+// ~/.quagent/ssh-commands.log に記録する /etc/profile.d スクリプト (cloud-init の
+// write_files 断片)。非対話の `ssh host command` は quagent-remote-command が記録する。
+func remoteHistoryWriteFile() string {
+	return writeFileItem("/etc/profile.d/quagent-remote-history.sh", "0644", remoteHistorySnippet)
+}
+
+// remoteHistorySnippet は PS0 (コマンドを読み込んだ直後、実行前) で履歴を 1 行
+// 追記する。PROMPT_COMMAND は直前のプロンプトで記録済みの履歴番号を覚えておき、
+// 同じ履歴を二重に書かない。対話シェル以外 (host の bash -lc など) では何もしない。
+const remoteHistorySnippet = `# quagent: remote agent の上ペインに出すため、SSH 経由で実行されたコマンドを記録する
+case $- in
+  *i*) ;;
+  *) return 0 ;;
+esac
+if [ -z "${QUAGENT_SSH_HISTORY_HOOK:-}" ]; then
+  QUAGENT_SSH_HISTORY_HOOK=1
+  __quagent_ssh_history_log="$HOME/.quagent/ssh-commands.log"
+  __quagent_ssh_history_append() {
+    local cmd=${1//$'\r'/\\r} ts
+    cmd=${cmd//$'\n'/\\n}
+    cmd=${cmd//$'\t'/\\t}
+    printf -v ts '%(%s)T' -1
+    printf '%s\t%s\n' "$ts" "${cmd:0:4096}" >> "$__quagent_ssh_history_log" 2>/dev/null
+    return 0
+  }
+  __quagent_ssh_history_ps0() {
+    local entry num cmd
+    entry=$(HISTTIMEFORMAT= history 1 2>/dev/null) || return 0
+    [[ $entry =~ ^[[:space:]]*([0-9]+)[[:space:]]+(.*)$ ]] || return 0
+    num=${BASH_REMATCH[1]}
+    cmd=${BASH_REMATCH[2]}
+    [[ ${__quagent_ssh_history_seen:-} =~ ^[0-9]+$ ]] || return 0
+    if (( num > __quagent_ssh_history_seen )); then
+      __quagent_ssh_history_append "$cmd"
+    fi
+    return 0
+  }
+  __quagent_ssh_history_prompt() {
+    local entry
+    entry=$(HISTTIMEFORMAT= history 1 2>/dev/null)
+    if [[ $entry =~ ^[[:space:]]*([0-9]+)[[:space:]] ]]; then
+      __quagent_ssh_history_seen=${BASH_REMATCH[1]}
+    else
+      __quagent_ssh_history_seen=0
+    fi
+    if [ -n "${__quagent_ssh_history_prev_prompt:-}" ]; then
+      eval "$__quagent_ssh_history_prev_prompt"
+    fi
+    return 0
+  }
+  __quagent_ssh_history_prev_prompt="${PROMPT_COMMAND-}"
+  PROMPT_COMMAND=__quagent_ssh_history_prompt
+  PS0='$(__quagent_ssh_history_ps0)'"${PS0:-}"
+  (umask 077; mkdir -p "$HOME/.quagent"; : >> "$__quagent_ssh_history_log"; chmod 600 "$__quagent_ssh_history_log") 2>/dev/null
+fi
+`
 
 // remoteMaskUnits は remote agent モードで起動直後に止める ssh のソケット。
 // sshd.service 自体は後段のスクリプトで 127.0.0.1 限定で起動する。
@@ -160,7 +231,7 @@ func filepathBase(p string) string {
 	return p
 }
 
-// cmdRemoteStatus は remote agent の上ペインに接続情報とゲストの top を出す。
+// cmdRemoteStatus は remote agent の上ペインに接続情報と SSH コマンド履歴を出す。
 func cmdRemoteStatus(args []string) error {
 	fs := flag.NewFlagSet("remote status", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -220,15 +291,75 @@ func writeRemoteStatus(w io.Writer, infoPath string) {
 	fmt.Fprintf(w, "ssh:      %s\n", info.SSHCommand)
 	fmt.Fprintln(w, "cli:      VM 内で quagent help を実行")
 	fmt.Fprintln(w)
+	fmt.Fprintln(w, "SSH コマンド履歴:")
 	if info.CID == 0 {
 		return
 	}
 	g := vmGuest{cid: info.CID}
-	out, err := g.sh("top -bn1 | head -n 20", nil)
+	out, err := g.sh("tail -n "+strconv.Itoa(remoteHistoryDisplay)+" $HOME/.quagent/ssh-commands.log 2>/dev/null || true", nil)
 	if err != nil {
-		fmt.Fprintf(w, "top を取得できない: %v\n", err)
+		fmt.Fprintf(w, "履歴を取得できない: %v\n", err)
 		return
 	}
-	fmt.Fprintln(w, "VM top:")
-	fmt.Fprint(w, string(out))
+	writeRemoteHistory(w, string(out))
+}
+
+const remoteHistoryDisplay = 20
+
+// writeRemoteHistory はゲストの履歴ログ (epoch<TAB>command 行) を上ペイン向けに整形する。
+// ゲストから渡される文字列は制御文字を無害化し、長すぎるコマンドは切り詰める。
+func writeRemoteHistory(w io.Writer, raw string) {
+	entries := parseRemoteHistory(raw)
+	if len(entries) == 0 {
+		fmt.Fprintln(w, "  (まだコマンドはありません)")
+		return
+	}
+	if len(entries) > remoteHistoryDisplay {
+		entries = entries[len(entries)-remoteHistoryDisplay:]
+	}
+	for _, e := range entries {
+		cmd := clipRunes(console.Sanitize(e.Command), 160)
+		if e.At.IsZero() {
+			fmt.Fprintf(w, "          %s\n", cmd)
+		} else {
+			fmt.Fprintf(w, "%s  %s\n", e.At.Local().Format("15:04:05"), cmd)
+		}
+	}
+}
+
+type remoteHistoryEntry struct {
+	At      time.Time
+	Command string
+}
+
+func parseRemoteHistory(raw string) []remoteHistoryEntry {
+	var entries []remoteHistoryEntry
+	for _, line := range strings.Split(raw, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if line == "" {
+			continue
+		}
+		var e remoteHistoryEntry
+		cmd := line
+		if tsStr, rest, ok := strings.Cut(line, "\t"); ok {
+			if sec, err := strconv.ParseInt(tsStr, 10, 64); err == nil {
+				e.At = time.Unix(sec, 0)
+				cmd = rest
+			}
+		}
+		if cmd == "" {
+			continue
+		}
+		e.Command = cmd
+		entries = append(entries, e)
+	}
+	return entries
+}
+
+func clipRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
 }
