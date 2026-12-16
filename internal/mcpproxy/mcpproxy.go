@@ -9,6 +9,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -32,14 +34,18 @@ const (
 	// maxToolsPerServer は 1 台の上流から受け付けるツール数の上限。
 	maxToolsPerServer   = 128
 	maxEventBytes       = 4 << 20
+	maxResponseBytes    = 16 << 20
 	maxStderrLine       = 64 << 10
 	maxSchemaBytes      = 256 << 10
 	maxTotalSchemaBytes = 4 << 20
 )
 
+var errResponseTooLarge = errors.New("MCP サーバーの応答が大きすぎる")
+
 // Server は接続済みの上流 MCP サーバー 1 台。
 type Server struct {
 	name    string
+	mu      sync.Mutex
 	session *mcp.ClientSession
 	tools   []exttool.Tool
 	logf    func(string)
@@ -188,8 +194,46 @@ func (t *authTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if t.userAgent != "" {
 		req.Header.Set("User-Agent", t.userAgent)
 	}
-	return t.next.RoundTrip(req)
+	resp, err := t.next.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.ContentLength > maxResponseBytes {
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, errResponseTooLarge
+	}
+	if resp.Body != nil {
+		resp.Body = &boundedReadCloser{rc: resp.Body, remaining: maxResponseBytes}
+	}
+	return resp, nil
 }
+
+// boundedReadCloser は上限を超えた本文を読み切らずにエラーにする。
+type boundedReadCloser struct {
+	rc        io.ReadCloser
+	remaining int64
+}
+
+func (b *boundedReadCloser) Read(p []byte) (int, error) {
+	if b.remaining <= 0 {
+		var one [1]byte
+		n, err := b.rc.Read(one[:])
+		if n > 0 {
+			return 0, errResponseTooLarge
+		}
+		return 0, err
+	}
+	if int64(len(p)) > b.remaining {
+		p = p[:b.remaining]
+	}
+	n, err := b.rc.Read(p)
+	b.remaining -= int64(n)
+	return n, err
+}
+
+func (b *boundedReadCloser) Close() error { return b.rc.Close() }
 
 func commandTransport(name string, cfg config.MCPServer, logf func(string)) (mcp.Transport, error) {
 	cmd := exec.Command(cfg.Command[0], cfg.Command[1:]...)
@@ -298,10 +342,7 @@ func (s *Server) loadTools(ctx context.Context) error {
 			Description: description,
 			InputSchema: schema,
 			Call: func(ctx context.Context, args json.RawMessage) (*mcp.CallToolResult, error) {
-				return s.session.CallTool(ctx, &mcp.CallToolParams{
-					Name:      upstream,
-					Arguments: args,
-				})
+				return s.callTool(ctx, upstream, args)
 			},
 		})
 	}
@@ -324,12 +365,24 @@ func (s *Server) ToolNames() []string {
 	return names
 }
 
+func (s *Server) callTool(ctx context.Context, name string, args json.RawMessage) (*mcp.CallToolResult, error) {
+	s.mu.Lock()
+	sess := s.session
+	s.mu.Unlock()
+	if sess == nil {
+		return nil, errors.New("MCP サーバーは閉じている")
+	}
+	return sess.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+}
+
 // Close は上流とのセッションを閉じる (stdio の場合はプロセスも終わる)。
 func (s *Server) Close() error {
-	if s.session == nil {
+	s.mu.Lock()
+	sess := s.session
+	s.session = nil
+	s.mu.Unlock()
+	if sess == nil {
 		return nil
 	}
-	err := s.session.Close()
-	s.session = nil
-	return err
+	return sess.Close()
 }

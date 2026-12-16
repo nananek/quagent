@@ -909,7 +909,7 @@ runcmd:
 	// どちらも同じレジストリを見るため、選択の差し替えが両方へ効く。
 	// MCP 自体も remote で公開するが、LLM 認証プロキシは公開しない。
 	if err := applyToolSelection(toolRegistry, cfg, toolSelection, con.Log); err != nil {
-		logf("警告: 外部ツールを渡せない: %v", err)
+		logf("警告: 外部ツールを渡せない: %s", exttool.SanitizeLogText(err.Error()))
 	}
 	svc.Mux.Handle(control.Prefix+"/", control.Handler(mgr, publisher, con.Log, toolRegistry))
 	svc.Mux.Handle(mcpsrv.Path, mcpsrv.Handler(mgr, publisher, con.Log, toolRegistry))
@@ -1081,7 +1081,7 @@ runcmd:
 				return
 			}
 			if err := applyToolSelection(toolRegistry, cfg, nextTools, con.Log); err != nil {
-				logf("警告: 外部ツールの選択を切り替えられない (前の選択のまま): %v", err)
+				logf("警告: 外部ツールの選択を切り替えられない (前の選択のまま): %s", exttool.SanitizeLogText(err.Error()))
 				return
 			}
 			toolSelection = nextTools

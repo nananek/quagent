@@ -27,6 +27,9 @@ func convert(server string, spec map[string]any) (map[string]*operation, error) 
 
 	ops := map[string]*operation{}
 	for _, p := range pathKeys {
+		if !strings.HasPrefix(p, "/") {
+			return nil, fmt.Errorf("OpenAPI の path は / で始める: %q", p)
+		}
 		item, _ := resolveRef(spec, paths[p]).(map[string]any)
 		if item == nil {
 			continue

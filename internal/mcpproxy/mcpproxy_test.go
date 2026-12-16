@@ -3,6 +3,7 @@ package mcpproxy
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -218,5 +219,39 @@ func TestRelayStderrDrainsLongLines(t *testing.T) {
 	}
 	if len(logs[0]) > maxStderrLine+64 {
 		t.Fatalf("長い行が上限を超えた: %d", len(logs[0]))
+	}
+}
+
+func TestBoundedReadCloser(t *testing.T) {
+	body := &boundedReadCloser{rc: io.NopCloser(strings.NewReader("0123456789X")), remaining: 10}
+	b, err := io.ReadAll(body)
+	if err == nil {
+		t.Fatal("上限を超えた本文がエラーにならなかった")
+	}
+	if string(b) != "0123456789" {
+		t.Fatalf("上限まで読めた本文 = %q", b)
+	}
+}
+
+func TestToolCallAfterCloseReturnsError(t *testing.T) {
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return upstreamServer() },
+		&mcp.StreamableHTTPOptions{Stateless: true})
+	ts := httptest.NewServer(handler)
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	srv, err := Load(ctx, "local", config.MCPServer{URL: ts.URL + "/mcp"}, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := srv.Tools()
+	if len(tools) != 1 {
+		t.Fatalf("tools = %d", len(tools))
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tools[0].Call(ctx, json.RawMessage(`{"text":"hi"}`)); err == nil {
+		t.Fatal("Close 後の古いツール呼び出しがエラーにならなかった")
 	}
 }

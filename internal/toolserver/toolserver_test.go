@@ -513,3 +513,14 @@ func TestConvertCapsOperationsAndRefExpansion(t *testing.T) {
 		t.Fatalf("展開後ノード数 = %d", got)
 	}
 }
+
+func TestConvertRejectsRelativePath(t *testing.T) {
+	spec := map[string]any{
+		"paths": map[string]any{
+			"items": map[string]any{"get": map[string]any{"operationId": "items"}},
+		},
+	}
+	if _, err := convert("srv", spec); err == nil {
+		t.Fatal("'/' で始まらない OpenAPI path が通った")
+	}
+}

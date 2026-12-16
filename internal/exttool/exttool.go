@@ -403,7 +403,7 @@ func normalizeSchema(raw json.RawMessage) (json.RawMessage, error) {
 		return nil, errors.New("オブジェクトではない")
 	}
 	if typ, ok := schema["type"]; ok && typ != "object" {
-		return nil, fmt.Errorf("type が object ではない: %v", typ)
+		return nil, fmt.Errorf("type が object ではない: %q", fmt.Sprint(typ))
 	}
 	if _, ok := schema["type"]; !ok {
 		schema["type"] = "object"

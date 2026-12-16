@@ -259,3 +259,24 @@ func TestRegistryCapsMetadataAndSanitizesLogs(t *testing.T) {
 		t.Fatalf("ログが無害化されていない: %q", joined)
 	}
 }
+
+func TestRegistrySchemaErrorEscapesControlChars(t *testing.T) {
+	raw, err := json.Marshal(map[string]any{"type": "x\u001b[31m\nforged"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := NewRegistry(false, nil)
+	err = r.Replace(&Set{Tools: []Tool{{
+		Name:        "srv__bad",
+		InputSchema: raw,
+		Call: func(ctx context.Context, args json.RawMessage) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{}, nil
+		},
+	}}})
+	if err == nil {
+		t.Fatal("不正な schema type が通った")
+	}
+	if strings.ContainsAny(err.Error(), "\x1b\n\r") {
+		t.Fatalf("エラー文に制御文字が残った: %q", err.Error())
+	}
+}
