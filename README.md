@@ -1,16 +1,26 @@
 # quagent
 
-quagent は、外向き通信をホスト側で厳格に遮断した使い捨て QEMU VM 上で、コーディングエージェント（opencode、Claude Code、agy、Codex）を自律かつ安全に動かすための実行環境です。
+quagent は、外向き通信をホスト側で厳格に遮断した使い捨て QEMU VM 上で、コーディングエージェント（opencode、Claude Code、agy、Codex）を自律かつ安全に動かすための実行環境です。外部エージェントに VM を提供する remote agent モードにも対応します。
 
-> **このガイドの読み方:**
-> - **対象読者:** Linux 環境で各種コーディングエージェントを安全に動かしたい開発者（Linux 基本コマンドと tmux の操作を前提とします）。
-> - **通読部 (「主な特徴」〜「基本操作」):** 初回セットアップからエージェントの起動・終了までは順にお読みください。
-> - **参照部 (「各種機能と設定」以降):** LLM 設定、外部通信申請、DLP などの各機能は、必要に応じて参照してください。
-> - **疑問や不具合:** 不明な点や改善要望は [GitHub Issues](https://github.com/) へお寄せください。
+対象読者は、Linux 環境で各種コーディングエージェントを安全に動かしたい開発者です（Linux 基本コマンドと tmux の操作を前提とします）。初回は「特徴」から「基本操作」までを通して読み、それ以降は必要に応じて参照してください。疑問や不具合は [GitHub Issues](https://github.com/nananek/quagent/issues) へお寄せください。
 
----
+## 目次
 
-## 主な特徴: ホスト主体の完全隔離と安全な自律実行
+- [特徴](#特徴)
+- [動作環境](#動作環境)
+- [インストール](#インストール)
+- [基本操作](#基本操作)
+- [実行モード](#実行モード)（本番コピー / remote agent / Web 遠隔操作）
+- [LLM 接続](#llm-接続)
+- [外部通信と承認](#外部通信と承認)
+- [セキュリティ機能](#セキュリティ機能)
+- [PR 作成と再署名](#pr-作成と再署名)
+- [拡張機能](#拡張機能)
+- [トラブルシューティング](#トラブルシューティング)
+- [関連ドキュメント](#関連ドキュメント)
+- [ライセンス](#ライセンス)
+
+## 特徴
 
 - **ホスト側での厳格な通信遮断:** 未許可のアウトバウンド通信は VM の外側ですべて遮断されます。ゲスト OS 内の root 権限からもルールを参照・改変できません。
 - **機密情報を VM に渡さない:** API キーや Git 署名鍵はホスト側のプロキシが保持し、VM 内には一時認証トークンのみを渡します。
@@ -19,28 +29,24 @@ quagent は、外向き通信をホスト側で厳格に遮断した使い捨て
 
 アーキテクチャや脅威モデルの詳細は [docs/design.md](docs/design.md)、開発やコーディング指針については [docs/development.md](docs/development.md) を参照してください。
 
----
-
-## 動作環境: Linux ホスト上に KVM・非特権名前空間・vsock が必要
+## 動作環境
 
 - **仮想化・名前空間:** `qemu-system-x86_64` (KVM), `qemu-img`, `xorriso`, `slirp4netns`, `unshare` / `nsenter` / `prlimit` (util-linux), `nft`, 非特権ユーザー名前空間, vsock (`/dev/vhost-vsock`)
 - **ツール・CLI:** `git`, `tmux` (GitHub へ PR を作る場合は `gh`。Gitea / Forgejo は追加の CLI 不要)
 - **イメージビルド時:** `gpg` / `gpgv` (全レシピで署名検証), OVMF (UEFI レシピを使う場合)
 
----
-
-## インストール: make build で静的バイナリを作成して配置する
+## インストール
 
 ```sh
 make build                     # bin/quagent (VM 内にも持ち込むため CGO_ENABLED=0 の静的リンクでビルド)
 make install                   # ~/.local/bin/quagent にインストール (PREFIX で変更可)
 ```
 
----
+まずは `make build` でバイナリを作成し、`quagent` を実行してベースイメージのビルドと対話セッションを試してください。
 
-## 基本操作: リポジトリ直下で quagent を実行し TUI から起動する
+## 基本操作
 
-### 起動 (TUI / CLI)
+### 起動（TUI / CLI）
 
 対象リポジトリのディレクトリで `quagent` を実行すると TUI が起動します。
 
@@ -73,7 +79,28 @@ quagent hub                    # Web 遠隔操作モードを起動 (Tailscale �
   - `remote` (TUI 表記は `remote agent`。VM 内でエージェントを起動せず、Tailscale 経由の SSH で外部エージェントに VM を提供。後述)
   ※ VM による強固な隔離環境下で動作するため、エージェント側の実行前プロンプト確認はスキップして自律実行されます。
 
-### git ではないディレクトリ（本番コピー）を渡す: `--copy` でデータごと /work に入れる
+### 画面構成
+
+`quagent run` を実行すると tmux セッションが作成されます。
+
+- **上部ペイン:** VM 内のエージェントが自律動作します。終了時は対話シェルに戻り、`↑` + Enter で即座にエージェントを再起動できます。
+- **下部ペイン:** 承認コンソールが開き、接続先申請や動的緩和、PR 作成などの承認・対話を行います。
+- **tmux の中で起動した場合:** 外側のセッションを `switch-client` で切り替えず、その場の窓の中で入れ子の tmux として開きます。終了すると元のシェルに戻ります。内側をデタッチした場合は、`quagent run` を動かしている端末に再アタッチの案内が出ます。
+
+### セッションの終了と再起動
+
+エージェントペインのシェルを終了するか、承認コンソールで `quit` を入力すると tmux セッションが閉じ、ホスト側の TUI に戻ります。
+
+- **エージェントを選び直して再起動:** VM を破棄せず、エージェントや設定のみを差し替えて即座に再起動します。
+- **終了:** VM を破棄します。終了時のみ、該当 VM のホスト側ログを残すか選択できます。
+
+`Ctrl-b d` でデタッチしたときは、`quagent run` を動かしている端末がそのまま案内を出します。**Enter** で同じ端末から再アタッチでき、**`q` + Enter** で終了します（デタッチ中も VM は保持されます）。戻るためだけに別の SSH 接続を張る必要はありません。別の端末から戻る場合は `tmux attach -t quagent-<...>` を使います。tmux の中で起動した場合は内側の tmux がデタッチされ、外側のペインに同じ案内が出ます。
+
+## 実行モード
+
+通常は対象リポジトリを git の履歴ごと VM へ渡します。用途に応じて、git でないディレクトリをコピーする本番コピー、外部エージェントへ VM を提供する remote agent、ブラウザから操作する Web 遠隔操作（hub）を使えます。
+
+### 本番コピー（`--copy`）
 
 `--copy` を付けると、git の履歴ではなく `--repo`（既定はカレントディレクトリ）の中身をそのまま VM の `/work` へコピーします。docker-compose 一式、DB の実データを置いたバインドディレクトリ、アップロードファイルなど、git 管理外のファイルを含めて渡せます。
 
@@ -108,44 +135,7 @@ quagent run --copy --work-size 60G
 
 VM の中では `/work` がこのディレクトリのコピーになっています。あとはエージェントに「ネットワークは使わず、`/work` の compose で現行版を起動して動作確認し、新しいイメージに切り替えてマイグレーションと起動確認をして」と指示します。イメージを `images/` に置いた場合は、先に `docker load -i images/<名前>.tar` で読み込ませてください。
 
-### 外部プロセスからの承認 (quagent ctl)
-
-`quagent ctl` は動いている run の承認待ちを読み、判断を 1 つだけ送ります。hub を起動していなくても使えます。
-
-```sh
-quagent ctl list [--json]                  # run の一覧 (alive / repo / agent)
-quagent ctl watch [--run ID] [--json]      # 承認の流れを購読する
-quagent ctl decide --kind network 3 deny   # 判断を 1 つ送る
-```
-
-- `--kind` は `network` / `relax` / `pr` / `docker` / `batch`、判断は `allow` / `deny` / `question` です。`question` のときは `--question` で問いを渡します。
-- `--scope` は `network` / `relax` では `once` / `session` / `always`、`batch` では `once` / `session` です。`batch` に恒久許可はありません (任意のパッケージ名で外部へ出せる経路になるため)。
-- `decide` は egress を開ける権限そのものです。`console.sock` (0600) を使う同一ユーザーのローカル実行に限られ、TCP/HTTP には公開しません。
-- 自動承認や、失敗時の再送はありません。`--scope always` を明示したときだけ `~/.local/share/quagent/always-allow.json` に永続化し、その旨を stderr に警告します。
-- 判断は run の `host.log` に 1 行残します。書けない場合は判断を送らずに終了します。`QUAGENT_CTL_ACTOR` があれば併記します。
-- `ctl watch --json` は 1 行 1 イベントです。`log` と `clip` は既定で流さず、`--events log` のように明示したときだけ含めます。
-- `reason` / `title` などの VM 由来の文字列は制御文字と Bidi をエスケープして出します。`body` は `--json` のときだけ生のままなので、Discord などに表示する下流ではメンションと Markdown をエスケープしてください。
-
-### 画面構成: 上部でエージェントが自律動作し、下部承認コンソールで人間が判定する
-
-`quagent run` を実行すると tmux セッションが作成されます。
-
-- **上部ペイン:** VM 内のエージェントが自律動作します。終了時は対話シェルに戻り、`↑` + Enter で即座にエージェントを再起動できます。
-- **下部ペイン:** 承認コンソールが開き、接続先申請や動的緩和、PR 作成などの承認・対話を行います。
-- **tmux の中で起動した場合:** 外側のセッションを `switch-client` で切り替えず、その場の窓の中で入れ子の tmux として開きます。終了すると元のシェルに戻ります。内側をデタッチした場合は、`quagent run` を動かしている端末に再アタッチの案内が出ます。
-
-### セッション終了と再起動: シェル終了で TUI に戻り、VM 保持のままエージェントを選び直せる
-
-エージェントペインのシェルを終了するか、承認コンソールで `quit` を入力すると tmux セッションが閉じ、ホスト側の TUI に戻ります。
-
-- **エージェントを選び直して再起動:** VM を破棄せず、エージェントや設定のみを差し替えて即座に再起動します。
-- **終了:** VM を破棄します。終了時のみ、該当 VM のホスト側ログを残すか選択できます。
-
-`Ctrl-b d` でデタッチしたときは、`quagent run` を動かしている端末がそのまま案内を出します。**Enter** で同じ端末から再アタッチでき、**`q` + Enter** で終了します（デタッチ中も VM は保持されます）。戻るためだけに別の SSH 接続を張る必要はありません。別の端末から戻る場合は `tmux attach -t quagent-<...>` を使います。tmux の中で起動した場合は内側の tmux がデタッチされ、外側のペインに同じ案内が出ます。
-
----
-
-## remote agent モード: Tailscale 経由の SSH で外部エージェントに VM を提供する
+### remote agent
 
 TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコーディングエージェントを起動せず、**VM ごとに ephemeral な Tailscale ノード**をホスト側で起動し、SSH 接続を vsock 経由で VM に中継します。外部エージェントは Tailscale 経由で SSH し、VM 内の `quagent` コマンドで MCP 相当の操作 (通信許可・ヘッダ緩和・PR 作成) を行います。上部ペインには接続先と VM の状態 (top) が表示され、下部の承認コンソールは従来どおり使えます。
 
@@ -172,234 +162,7 @@ TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコー
 - `auth_key_command` で `pass` などから都度取り出すこともできます。OAuth クライアントからの auth key 発行には現在対応していません。
 - remote agent から通常のエージェントへ切り替えると同じ VM は使えますが、remote への切り替えは VM 起動時に選んだ場合のみです。
 
----
-
-## 各種機能と設定: 必要に応じて設定ファイルで調整する
-
-### 1. LLM 接続: API キーを VM に渡さずプロキシ経由で利用する
-
-API キー等の認証情報は VM 内には配置しません。ホスト側の認証プロキシが正規の認証情報を付与して上流 API へリクエストを転送します。
-
-設定ファイル: `~/.config/quagent/config.json`
-
-#### opencode の設定例
-```json
-{
-  "providers": {
-    "opencode-go": {
-      "upstream": "https://opencode.ai/zen/go/v1",
-      "secret_command": ["pass", "show", "opencode/go"]
-    }
-  },
-  "opencode": { "model": "opencode-go/deepseek-v4.1-flash" }
-}
-```
-※ OpenCode の API キーは Zen（Free モデルを含む全モデル）と Go（サブスクリプション）で共通です。`opencode-go` または `opencode` のどちらか一方を設定すると、もう片方のエンドポイントも同じ認証情報で自動的にプロキシへ登録されます。これにより、VM 内の OpenCode から Go モデルと Zen の Free モデル（`opencode/big-pickle` 等）をシームレスに切り替えて利用できます。
-
-#### Claude Code の設定例
-```json
-{
-  "providers": {
-    "anthropic": {
-      "upstream": "https://api.anthropic.com",
-      "secret_command": ["pass", "show", "anthropic/claude-oauth-token"]
-    }
-  },
-  "claude": { "subscription": "max" }
-}
-```
-※ サブスクリプション利用時は、ホスト側で `claude setup-token` により長期トークンを作成して機密情報に指定します。モデルを指定する場合は `"claude": { "subscription": "max", "model": "claude-sonnet-5.5" }` のように追記します。
-
-#### agy (Antigravity CLI) の設定例
-- **API キーで利用:**
-  ```json
-  {
-    "providers": {
-      "gemini": {
-        "upstream": "https://generativelanguage.googleapis.com",
-        "header": "x-goog-api-key", "prefix": "",
-        "secret_command": ["pass", "show", "gemini/api-key"]
-      }
-    },
-    "agy": { "model": "gemini-3.8-flash-high" }
-  }
-  ```
-- **サブスクリプションで利用 (ホスト側でログイン済み):**
-  ```json
-  {
-    "agy": {
-      "subscription": true,
-      "refresh_token_command": ["pass", "show", "secret-service/Default/password_for_antigravity_on_gemini__gl2m"]
-    }
-  }
-  ```
-  ※ ホスト側の OAuth ログイン情報から一時トークンを生成してプロキシが付与します（長期トークンは VM に渡りません）。`refresh_token_command` のほか、環境変数（`refresh_token_env`）やファイルパス（`refresh_token_file`）も指定可能です。詳細は [docs/design.md](docs/design.md#llm-api-の認証プロキシ-一時トークンで中継し本物の-api-キーを-vm-に渡さない) を参照してください。
-
-#### Codex (Codex CLI) の設定例
-- **サブスクリプションで利用 (ChatGPT Plus / Pro 等、ホスト側でログイン済み):**
-  ```json
-  {
-    "codex": {
-      "subscription": true
-    }
-  }
-  ```
-  ※ ホスト側の OAuth ログイン情報（`~/.codex/auth.json`）から一時トークンを生成してプロキシが付与します（長期トークンは VM に渡りません）。`refresh_token_command` のほか、環境変数（`refresh_token_env`）やファイルパス（`refresh_token_file`）も指定可能です。モデルを指定する場合は `"model": "gpt-5.2-codex-medium"` などを追記します。
-- **API キーで利用:**
-  ```json
-  {
-    "providers": {
-      "openai": {
-        "upstream": "https://api.openai.com/v1",
-        "secret_command": ["pass", "show", "openai/api-key"]
-      }
-    },
-    "codex": { "model": "gpt-5.2-codex-medium" }
-  }
-  ```
-
-- **機密情報の取得方法:** `secret_command`（コマンド実行）、`secret_env`（環境変数）、`secret_file`（ファイルパス）から選択できます。
-
----
-
-### 2. 外部通信の申請・承認 (MCP): コンソール上で対話的に許可する
-
-VM からの新規アウトバウンド通信は既定ですべて遮断されています。エージェントが外部通信を必要とする場合、MCP ツール（`request_network_access`）を通じて申請を行い、ユーザーが承認コンソールで判定します。
-
-| 入力 | 動作 |
-| --- | --- |
-| `1` | 今回のみ許可 (5分間、新規接続を許可) |
-| `2` | このセッション中のみ常に許可 (以降の確認をスキップ) |
-| `3` | 今後常に許可 (全プロジェクト共通。汎用パッケージリポジトリ等を想定) |
-| `d` | 拒否 |
-| `q` | 質問・指示を返す (エージェント側で理由に反映して再申請させる) |
-
-- 10分間無応答の場合は自動拒否されます。不要になった許可は `release_network_access` で明示的に解放できます。
-- 「今後常に許可」したドメインは `~/.local/share/quagent/always-allow.json` に保存され、`quagent always ls` / `quagent always rm` から確認・削除できます。
-- 許可ドメインであっても、プライベート IP や内部向けアドレスへの通信、および SNI/Host ヘッダーが一致しない通信は即座に切断されます。
-
-- **Docker および言語パッケージの Pull-through キャッシュ:**
-  - VM 内の rootless Docker および主要言語パッケージマネージャー（Go, Cargo, npm, pip）による取得は、vsock 経由でホスト側のローカルキャッシュ（`127.0.0.1:51337`）へ自動転送されます。
-  - **キャッシュヒット時:** 完全オフラインかつ承認不要で即座に高速返却されます。
-  - **依存関係事前解決とバッチ集約承認 (連打防止):** キャッシュミス時に外部からダウンロードする際は、プロキシが上流メタデータから依存関係ツリーを事前に走査・解決し、必要な全パッケージ一覧をまとめて承認コンソールで一括確認します。承認待ちのダイアログが未決のあいだに届いた取得要求は同じダイアログへ合流するため、go / cargo / npm / pip が同時に動いても 1 枚にまとまります。1 枚で確認するのは 10 件までで、超えた分は次のダイアログに分けます。合流で一覧が更新された場合、古い一覧への承認は拒否され、内容を確認して再承認する必要があります。`[y]` は今回の一括取得のみ、`[s]` はダイアログに含まれるエコシステム (go / cargo / npm / pip) をこの run 中まとめて許可、`[n]` は拒否です。`[s]` の許可は run の終了で消え、まとめて許可した事実は承認コンソールのログに残ります。
-  - **メタデータ参照の承認:** 依存解決のために npm / PyPI / Cargo のメタデータを読む必要があるため、最初の参照時に 1 回だけ承認を求め、この run 中はまとめて許可します。参照したパッケージ名は承認コンソールのログに残ります。拒否すると、そのエコシステムの未キャッシュ取得は失敗します。
-  - **エコシステム対応:** Docker Hub (`docker.io`), `ghcr.io`, Go (`proxy.golang.org`), Cargo (`crates.io`), npm (`registry.npmjs.org`), PyPI (`pypi.org`) に標準対応。
-  - **保存先:** ホスト側の `~/.cache/quagent/proxy/` 配下に統一されています（Docker は `docker/blobs/`, `docker/manifests/`、言語パッケージは `go/`, `cargo/`, `npm/`, `pypi/`）。保存先と容量上限は `~/.config/quagent/config.json` の `cache`（`dir`, `max_size_gib`）で変更できます。
-  - **管理:** `quagent cache ls` で各エコシステムのキャッシュ状況の確認、`quagent cache clean [ecosystem]` または TUI から削除が可能です。
-
----
-
-
-### 3. データ持ち出し防止 (Content Guard / DLP): 秘密鍵やトークンの漏洩を自動遮断する
-
-quagent は VM から外部への意図しない機密情報漏洩や不正な通信チャネルの確立を多層で防止します。
-
-- **Content Guard / DLP (コンテンツ検査エンジン):**
-  Web 透過プロキシを通過する HTTP リクエスト（URL、ヘッダ、ボディ）を走査し、機密情報のパターンを検知した場合は即座に HTTP 403 で遮断します。
-  - **検知対象:** 秘密鍵（RSA/EC/OpenSSH）、各種認証情報（AWS, GitHub PAT, Google, Slack, OpenAI, JWT 等）
-  - **設定:** 無効化する場合は `config.json` で `"content_guard": { "enabled": false }` を指定します。
-- **DNS トンネリング検知:** 許可ドメイン配下であっても、不正な FQDN 長、異常なエントロピー、深層サブドメイン、TXT/ANY クエリ等の兆候を検知して即座に遮断（REFUSED 応答）します。
-- **宛先別動的緩和 (MCP):** エージェントが特定 API 呼び出し等で追加ヘッダやボディ送信を必要とする場合、MCP の `request_header_relaxation` を通じて動的緩和を申請できます。不要になった緩和は `release_header_relaxation` で解放できます。
-
----
-
-### 4. HTTP リクエストの絞り込み: 不要ヘッダの除去とメソッド制限 (任意)
-
-`header_policy` を有効にすると、VM から外部への HTTP リクエストから不要なヘッダ（Cookie, Referer, 独自ヘッダ等）を除去し、User-Agent を固定します。リクエストボディの送信遮断や HTTP メソッドの制限も可能です。
-
-```json
-"header_policy": {
-  "enabled": true,
-  "user_agent": "quagent",
-  "deny_request_body": true,
-  "allowed_methods": ["GET", "HEAD"],
-  "hosts": {
-    "*.example.com": { "allow": ["X-Example-*"] },
-    "registry.example.org": { "allow_request_body": true, "allowed_methods": ["POST", "PUT"] }
-  }
-}
-```
-
----
-
-### 5. 外部ツール連携 (OpenAPI): 仕様から MCP ツールを自動生成する
-
-OpenAPI 仕様で公開された外部サーバー（Open WebUI のツールサーバー等）を、VM 内のエージェントから MCP ツールとして利用できます。ホスト側が仕様を取得して MCP ツールに自動変換し、呼び出しをプロキシします。
-
-```json
-"tool_servers": {
-  "my-tools": {
-    "url": "http://192.168.1.10:8000",
-    "secret_env": "MY_TOOLS_KEY"
-  },
-  "public-tools": {
-    "url": "https://tools.example.com",
-    "openapi_path": "/weather/openapi.json"
-  }
-}
-```
-
----
-
-### 6. クリップボード共有 (OSC 52): VM からの書き込みを対話確認する
-
-VM 内のエージェントが端末経由でクリップボードへ書き込もうとすると (OSC 52)、ホスト側で捕捉して承認コンソール上で確認を求めます（`[y] コピー / [n] 拒否`）。クリップボードの読み出し要求は常に拒否されます。
-
-反映方法は `config.json` の `clipboard` で設定します:
-- `"clipboard": { "method": "tmux" }` (既定)
-- `"clipboard": { "method": "osc52" }` (端末へ OSC 52 を再送)
-- `"clipboard": { "method": "command", "command": ["wl-copy"] }`
-
----
-
-### 7. PR 作成と再署名: 一時鍵のコミットをホスト側の正規鍵で push する
-
-エージェントは `/work` の作業ブランチでコミットを作成し、MCP の `create_pull_request` ツールを通じて PR 作成を依頼します。
-
-- **安全なコミット再署名:** VM 内では一時的な使い捨て鍵でコミットが作成され、ホスト側がこれを取り込んで正規の鍵で再署名した上で push します（GitHub / Gitea のトークンや秘密鍵は VM に渡りません）。
-- **PR 作成の承認:** 既定で承認制（`--pr-approval`）となっており、push 前に承認コンソール上でブランチ名・マージ先・タイトル・本文の確認を求めます。
-- **ドラフト PR:** `create_pull_request` の `draft` で制御します。`draft: true` は新規作成時にドラフトにし、既存 PR はドラフトに戻します。既存のドラフト PR をレビュー可能にするには `draft: false` を渡します。`draft` を省くと、新規作成は通常の PR、既存 PR は現在のドラフト状態を維持します。GitHub でドラフトを解除するには `gh` 2.32 以降が必要です。
-- **対応する PR サービス:** 既定は GitHub で `gh` CLI を使います。`config.json` の `pr.forge` に `"gitea"` を指定すると、Gitea / Forgejo の REST API で PR を作成・更新します（`gh` も `tea` も不要）。`"auto"` にすると、origin のホストが `pr.gitea.url` と同じリポジトリだけ Gitea、それ以外は GitHub になり、両方を 1 つの設定で併用できます。
-
-GitHub と Gitea を併用する場合の設定例:
-
-```json
-{
-  "pr": {
-    "forge": "auto",
-    "protected_branches": ["main"],
-    "gitea": {
-      "url": "https://git.example.com",
-      "token_command": ["pass", "show", "gitea/token"]
-    }
-  }
-}
-```
-
-- `gitea.url` は Gitea の base URL です。サブパス設置なら `https://example.com/gitea` のように書き、API は `<url>/api/v1` になります。
-- `forge` が `"auto"` のときは origin のホスト名が `gitea.url` のホスト名と同じなら Gitea、それ以外は GitHub です。ポートやパスは見ません。origin を読めないリポジトリでは run の開始時にエラーになります。特定の forge だけを使うなら `"github"` か `"gitea"` を明示します。
-- トークンは `token_env` / `token_file` / `token_command` のいずれか 1 つで指定します。ホスト側でのみ使い、VM には渡しません。`pass` のようにメタデータ行を含む出力を返す場合は、1 行目だけを取り出してください（例: `["sh", "-c", "pass show gitea/token | sed -n 1p"]`）。
-- `gitea.owner` / `gitea.repo` は任意です。origin の URL から owner/repo を解釈できないリモートのときだけ指定します。
-- トークンには対象リポジトリで PR を作成・更新できる権限が必要です（repository の read/write、Gitea のスコープ表記では `write:repository`）。
-- 自己署名証明書の Gitea へ接続する場合は、ホストの信頼ストアに CA を追加します（quagent はホストの既定の TLS 検証を使います）。
-- push の認証は従来どおりホスト側 Git の設定（SSH 鍵や credential helper）を使います。GitHub / Gitea のトークンを push には使いません。
-- 再署名、保護ブランチ、force push の防止、承認フローは GitHub / Gitea によらず同じように動きます。詳細は [docs/design.md](docs/design.md) を参照してください。
-
----
-
-### 8. 共通スキルの配置: プロジェクトやエージェントを問わずスキルを共有する
-
-プロジェクトや使用エージェントを問わず共通して利用したいスキル（調査手順やコーディング規約等）は、ホスト側のスキルディレクトリに配置することで、VM 起動時に自動的にすべての対応エージェントへ反映されます。
-
-- **配置場所 (ホスト側):** `~/.config/quagent/skills/<スキル名>/SKILL.md` (既定)
-- **ディレクトリ変更 (任意):** `config.json` の `"skills_dir": "/path/to/skills"` で任意の場所を指定可能
-- **サイズ上限 (任意):** 既定は合計 16 MiB。超える場合は `config.json` の `"skills_max_mib": 64` のように上限を上げる（スキルは起動時に VM へまるごとコピーするため、メモリと起動時間に比例して効く）
-- **対応エージェント:** `opencode`、`claude`、`agy` のすべてに自動でシンボリックリンクが展開されます。セッション中のエージェント再起動・切り替え時にもそのまま利用可能です。
-- **転送と安全設計:** 合計サイズの上限（既定 16 MiB）内で通常ファイルとディレクトリのみを vsock 経由で安全にコピーします（VM 側からホストのファイルは変更されません）。
-
----
-
-## Web 遠隔操作 (hub): Tailscale 越しにスマホからセッションを操作する
+### Web 遠隔操作（hub）
 
 `quagent hub` を起動しておくと、登録したセッションの端末（エージェント TUI）と承認パネルを、ブラウザから操作できます。スマートフォンからの利用を想定し、Tailscale 越しのアクセスを前提とします。
 
@@ -438,7 +201,7 @@ quagent run --hub               # `--hub` を付けた run (または TUI の「
 - `listen` は `"tailscale"`（既定）または `"127.0.0.1:8787"` のような明示アドレスを指定します。`base_url` を指定すると、通知や URL 生成に使う基点を上書きできます。
 - Webhook の URL は `discord_webhook_command` のほか `discord_webhook_env` / `discord_webhook_file` でも指定できます（設定ファイルに生の URL を書かずに済みます）。
 
-### 常駐させる (systemd user unit)
+**常駐させる（systemd user unit）**
 
 hub は run と同じユーザーで動かす必要があります（`hub.sock` は 0600、tmux サーバーはユーザーごとに 1 つ）。`systemd --user` ならこの条件を満たします。サンプルは [contrib/systemd/quagent-hub.service](contrib/systemd/quagent-hub.service) です。
 
@@ -453,9 +216,242 @@ loginctl enable-linger "$USER"   # ログインしていない間も動かす場
 - Tailscale が上がる前に起動すると待ち受けに失敗しますが、`Restart=on-failure` で再試行します。
 - `tailscale` と `tmux` に PATH が通っている必要があります。通っていない場合は unit の `Environment=PATH=...` を有効にしてください。
 
----
+## LLM 接続
 
-## 困ったときは (トラブルシューティング)
+API キー等の認証情報は VM 内には配置しません。ホスト側の認証プロキシが正規の認証情報を付与して上流 API へリクエストを転送します。
+
+設定ファイル: `~/.config/quagent/config.json`
+
+- **機密情報の取得方法:** `secret_command`（コマンド実行）、`secret_env`（環境変数）、`secret_file`（ファイルパス）から選択できます。
+
+### opencode
+
+```json
+{
+  "providers": {
+    "opencode-go": {
+      "upstream": "https://opencode.ai/zen/go/v1",
+      "secret_command": ["pass", "show", "opencode/go"]
+    }
+  },
+  "opencode": { "model": "opencode-go/deepseek-v4.1-flash" }
+}
+```
+※ OpenCode の API キーは Zen（Free モデルを含む全モデル）と Go（サブスクリプション）で共通です。`opencode-go` または `opencode` のどちらか一方を設定すると、もう片方のエンドポイントも同じ認証情報で自動的にプロキシへ登録されます。これにより、VM 内の OpenCode から Go モデルと Zen の Free モデル（`opencode/big-pickle` 等）を切り替えて使えます。
+
+### Claude Code
+
+```json
+{
+  "providers": {
+    "anthropic": {
+      "upstream": "https://api.anthropic.com",
+      "secret_command": ["pass", "show", "anthropic/claude-oauth-token"]
+    }
+  },
+  "claude": { "subscription": "max" }
+}
+```
+※ サブスクリプション利用時は、ホスト側で `claude setup-token` により長期トークンを作成して機密情報に指定します。モデルを指定する場合は `"claude": { "subscription": "max", "model": "claude-sonnet-5.5" }` のように追記します。
+
+### agy（Antigravity CLI）
+
+- **API キーで利用:**
+  ```json
+  {
+    "providers": {
+      "gemini": {
+        "upstream": "https://generativelanguage.googleapis.com",
+        "header": "x-goog-api-key", "prefix": "",
+        "secret_command": ["pass", "show", "gemini/api-key"]
+      }
+    },
+    "agy": { "model": "gemini-3.8-flash-high" }
+  }
+  ```
+- **サブスクリプションで利用 (ホスト側でログイン済み):**
+  ```json
+  {
+    "agy": {
+      "subscription": true,
+      "refresh_token_command": ["pass", "show", "secret-service/Default/password_for_antigravity_on_gemini__gl2m"]
+    }
+  }
+  ```
+  ※ ホスト側の OAuth ログイン情報から一時トークンを生成してプロキシが付与します（長期トークンは VM に渡りません）。`refresh_token_command` のほか、環境変数（`refresh_token_env`）やファイルパス（`refresh_token_file`）も指定可能です。詳細は [docs/design.md](docs/design.md#llm-api-の認証プロキシ-一時トークンで中継し本物の-api-キーを-vm-に渡さない) を参照してください。
+
+### Codex（Codex CLI）
+
+- **サブスクリプションで利用 (ChatGPT Plus / Pro 等、ホスト側でログイン済み):**
+  ```json
+  {
+    "codex": {
+      "subscription": true
+    }
+  }
+  ```
+  ※ ホスト側の OAuth ログイン情報（`~/.codex/auth.json`）から一時トークンを生成してプロキシが付与します（長期トークンは VM に渡りません）。`refresh_token_command` のほか、環境変数（`refresh_token_env`）やファイルパス（`refresh_token_file`）も指定可能です。モデルを指定する場合は `"model": "gpt-5.2-codex-medium"` などを追記します。
+- **API キーで利用:**
+  ```json
+  {
+    "providers": {
+      "openai": {
+        "upstream": "https://api.openai.com/v1",
+        "secret_command": ["pass", "show", "openai/api-key"]
+      }
+    },
+    "codex": { "model": "gpt-5.2-codex-medium" }
+  }
+  ```
+
+## 外部通信と承認
+
+### 申請と承認（MCP）
+
+VM からの新規アウトバウンド通信は既定ですべて遮断されています。エージェントが外部通信を必要とする場合、MCP ツール（`request_network_access`）を通じて申請を行い、ユーザーが承認コンソールで判定します。
+
+| 入力 | 動作 |
+| --- | --- |
+| `1` | 今回のみ許可 (5分間、新規接続を許可) |
+| `2` | このセッション中のみ常に許可 (以降の確認をスキップ) |
+| `3` | 今後常に許可 (全プロジェクト共通。汎用パッケージリポジトリ等を想定) |
+| `d` | 拒否 |
+| `q` | 質問・指示を返す (エージェント側で理由に反映して再申請させる) |
+
+- 10分間無応答の場合は自動拒否されます。不要になった許可は `release_network_access` で明示的に解放できます。
+- 「今後常に許可」したドメインは `~/.local/share/quagent/always-allow.json` に保存され、`quagent always ls` / `quagent always rm` から確認・削除できます。
+- 許可ドメインであっても、プライベート IP や内部向けアドレスへの通信、および SNI/Host ヘッダーが一致しない通信は即座に切断されます。
+
+### Pull-through キャッシュ
+
+- VM 内の rootless Docker および主要言語パッケージマネージャー（Go, Cargo, npm, pip）による取得は、vsock 経由でホスト側のローカルキャッシュ（`127.0.0.1:51337`）へ自動転送されます。
+- **キャッシュヒット時:** 完全オフラインかつ承認不要で即座に高速返却されます。
+- **依存関係事前解決とバッチ集約承認 (連打防止):** キャッシュミス時に外部からダウンロードする際は、プロキシが上流メタデータから依存関係ツリーを事前に走査・解決し、必要な全パッケージ一覧をまとめて承認コンソールで一括確認します。承認待ちのダイアログが未決のあいだに届いた取得要求は同じダイアログへ合流するため、go / cargo / npm / pip が同時に動いても 1 枚にまとまります。1 枚で確認するのは 10 件までで、超えた分は次のダイアログに分けます。合流で一覧が更新された場合、古い一覧への承認は拒否され、内容を確認して再承認する必要があります。`[y]` は今回の一括取得のみ、`[s]` はダイアログに含まれるエコシステム (go / cargo / npm / pip) をこの run 中まとめて許可、`[n]` は拒否です。`[s]` の許可は run の終了で消え、まとめて許可した事実は承認コンソールのログに残ります。
+- **メタデータ参照の承認:** 依存解決のために npm / PyPI / Cargo のメタデータを読む必要があるため、最初の参照時に 1 回だけ承認を求め、この run 中はまとめて許可します。参照したパッケージ名は承認コンソールのログに残ります。拒否すると、そのエコシステムの未キャッシュ取得は失敗します。
+- **エコシステム対応:** Docker Hub (`docker.io`), `ghcr.io`, Go (`proxy.golang.org`), Cargo (`crates.io`), npm (`registry.npmjs.org`), PyPI (`pypi.org`) に標準対応。
+- **保存先:** ホスト側の `~/.cache/quagent/proxy/` 配下に統一されています（Docker は `docker/blobs/`, `docker/manifests/`、言語パッケージは `go/`, `cargo/`, `npm/`, `pypi/`）。保存先と容量上限は `~/.config/quagent/config.json` の `cache`（`dir`, `max_size_gib`）で変更できます。
+- **管理:** `quagent cache ls` で各エコシステムのキャッシュ状況の確認、`quagent cache clean [ecosystem]` または TUI から削除が可能です。
+
+### 外部プロセスからの承認（`quagent ctl`）
+
+`quagent ctl` は動いている run の承認待ちを読み、判断を 1 つだけ送ります。hub を起動していなくても使えます。
+
+```sh
+quagent ctl list [--json]                  # run の一覧 (alive / repo / agent)
+quagent ctl watch [--run ID] [--json]      # 承認の流れを購読する
+quagent ctl decide --kind network 3 deny   # 判断を 1 つ送る
+```
+
+- `--kind` は `network` / `relax` / `pr` / `docker` / `batch`、判断は `allow` / `deny` / `question` です。`question` のときは `--question` で問いを渡します。
+- `--scope` は `network` / `relax` では `once` / `session` / `always`、`batch` では `once` / `session` です。`batch` に恒久許可はありません (任意のパッケージ名で外部へ出せる経路になるため)。
+- `decide` は egress を開ける権限そのものです。`console.sock` (0600) を使う同一ユーザーのローカル実行に限られ、TCP/HTTP には公開しません。
+- 自動承認や、失敗時の再送はありません。`--scope always` を明示したときだけ `~/.local/share/quagent/always-allow.json` に永続化し、その旨を stderr に警告します。
+- 判断は run の `host.log` に 1 行残します。書けない場合は判断を送らずに終了します。`QUAGENT_CTL_ACTOR` があれば併記します。
+- `ctl watch --json` は 1 行 1 イベントです。`log` と `clip` は既定で流さず、`--events log` のように明示したときだけ含めます。
+- `reason` / `title` などの VM 由来の文字列は制御文字と Bidi をエスケープして出します。`body` は `--json` のときだけ生のままなので、Discord などに表示する下流ではメンションと Markdown をエスケープしてください。
+
+## セキュリティ機能
+
+### データ持ち出し防止（Content Guard / DLP）
+
+quagent は VM から外部への意図しない機密情報漏洩や不正な通信チャネルの確立を多層で防止します。
+
+- **Content Guard / DLP (コンテンツ検査エンジン):**
+  Web 透過プロキシを通過する HTTP リクエスト（URL、ヘッダ、ボディ）を走査し、機密情報のパターンを検知した場合は即座に HTTP 403 で遮断します。
+  - **検知対象:** 秘密鍵（RSA/EC/OpenSSH）、各種認証情報（AWS, GitHub PAT, Google, Slack, OpenAI, JWT 等）
+  - **設定:** 無効化する場合は `config.json` で `"content_guard": { "enabled": false }` を指定します。
+- **DNS トンネリング検知:** 許可ドメイン配下であっても、不正な FQDN 長、異常なエントロピー、深層サブドメイン、TXT/ANY クエリ等の兆候を検知して即座に遮断（REFUSED 応答）します。
+- **宛先別動的緩和 (MCP):** エージェントが特定 API 呼び出し等で追加ヘッダやボディ送信を必要とする場合、MCP の `request_header_relaxation` を通じて動的緩和を申請できます。不要になった緩和は `release_header_relaxation` で解放できます。
+
+### HTTP リクエストの絞り込み
+
+`header_policy` を有効にすると、VM から外部への HTTP リクエストから不要なヘッダ（Cookie, Referer, 独自ヘッダ等）を除去し、User-Agent を固定します。リクエストボディの送信遮断や HTTP メソッドの制限も可能です。
+
+```json
+"header_policy": {
+  "enabled": true,
+  "user_agent": "quagent",
+  "deny_request_body": true,
+  "allowed_methods": ["GET", "HEAD"],
+  "hosts": {
+    "*.example.com": { "allow": ["X-Example-*"] },
+    "registry.example.org": { "allow_request_body": true, "allowed_methods": ["POST", "PUT"] }
+  }
+}
+```
+
+### クリップボード共有（OSC 52）
+
+VM 内のエージェントが端末経由でクリップボードへ書き込もうとすると (OSC 52)、ホスト側で捕捉して承認コンソール上で確認を求めます（`[y] コピー / [n] 拒否`）。クリップボードの読み出し要求は常に拒否されます。
+
+反映方法は `config.json` の `clipboard` で設定します:
+- `"clipboard": { "method": "tmux" }` (既定)
+- `"clipboard": { "method": "osc52" }` (端末へ OSC 52 を再送)
+- `"clipboard": { "method": "command", "command": ["wl-copy"] }`
+
+## PR 作成と再署名
+
+エージェントは `/work` の作業ブランチでコミットを作成し、MCP の `create_pull_request` ツールを通じて PR 作成を依頼します。
+
+- **安全なコミット再署名:** VM 内では一時的な使い捨て鍵でコミットが作成され、ホスト側がこれを取り込んで正規の鍵で再署名した上で push します（GitHub / Gitea のトークンや秘密鍵は VM に渡りません）。
+- **PR 作成の承認:** 既定で承認制（`--pr-approval`）となっており、push 前に承認コンソール上でブランチ名・マージ先・タイトル・本文の確認を求めます。
+- **ドラフト PR:** `create_pull_request` の `draft` で制御します。`draft: true` は新規作成時にドラフトにし、既存 PR はドラフトに戻します。既存のドラフト PR をレビュー可能にするには `draft: false` を渡します。`draft` を省くと、新規作成は通常の PR、既存 PR は現在のドラフト状態を維持します。GitHub でドラフトを解除するには `gh` 2.32 以降が必要です。
+- **対応する PR サービス:** 既定は GitHub で `gh` CLI を使います。`config.json` の `pr.forge` に `"gitea"` を指定すると、Gitea / Forgejo の REST API で PR を作成・更新します（`gh` も `tea` も不要）。`"auto"` にすると、origin のホストが `pr.gitea.url` と同じリポジトリだけ Gitea、それ以外は GitHub になり、両方を 1 つの設定で併用できます。
+
+GitHub と Gitea を併用する場合の設定例:
+
+```json
+{
+  "pr": {
+    "forge": "auto",
+    "protected_branches": ["main"],
+    "gitea": {
+      "url": "https://git.example.com",
+      "token_command": ["pass", "show", "gitea/token"]
+    }
+  }
+}
+```
+
+- `gitea.url` は Gitea の base URL です。サブパス設置なら `https://example.com/gitea` のように書き、API は `<url>/api/v1` になります。
+- `forge` が `"auto"` のときは origin のホスト名が `gitea.url` のホスト名と同じなら Gitea、それ以外は GitHub です。ポートやパスは見ません。origin を読めないリポジトリでは run の開始時にエラーになります。特定の forge だけを使うなら `"github"` か `"gitea"` を明示します。
+- トークンは `token_env` / `token_file` / `token_command` のいずれか 1 つで指定します。ホスト側でのみ使い、VM には渡しません。`pass` のようにメタデータ行を含む出力を返す場合は、1 行目だけを取り出してください（例: `["sh", "-c", "pass show gitea/token | sed -n 1p"]`）。
+- `gitea.owner` / `gitea.repo` は任意です。origin の URL から owner/repo を解釈できないリモートのときだけ指定します。
+- トークンには対象リポジトリで PR を作成・更新できる権限が必要です（repository の read/write、Gitea のスコープ表記では `write:repository`）。
+- 自己署名証明書の Gitea へ接続する場合は、ホストの信頼ストアに CA を追加します（quagent はホストの既定の TLS 検証を使います）。
+- push の認証は従来どおりホスト側 Git の設定（SSH 鍵や credential helper）を使います。GitHub / Gitea のトークンを push には使いません。
+- 再署名、保護ブランチ、force push の防止、承認フローは GitHub / Gitea によらず同じように動きます。詳細は [docs/design.md](docs/design.md) を参照してください。
+
+## 拡張機能
+
+### 外部ツール連携（OpenAPI）
+
+OpenAPI 仕様で公開された外部サーバー（Open WebUI のツールサーバー等）を、VM 内のエージェントから MCP ツールとして利用できます。ホスト側が仕様を取得して MCP ツールに自動変換し、呼び出しをプロキシします。
+
+```json
+"tool_servers": {
+  "my-tools": {
+    "url": "http://192.168.1.10:8000",
+    "secret_env": "MY_TOOLS_KEY"
+  },
+  "public-tools": {
+    "url": "https://tools.example.com",
+    "openapi_path": "/weather/openapi.json"
+  }
+}
+```
+
+### 共通スキルの配置
+
+プロジェクトや使用エージェントを問わず共通して利用したいスキル（調査手順やコーディング規約等）は、ホスト側のスキルディレクトリに配置することで、VM 起動時に自動的にすべての対応エージェントへ反映されます。
+
+- **配置場所 (ホスト側):** `~/.config/quagent/skills/<スキル名>/SKILL.md` (既定)
+- **ディレクトリ変更 (任意):** `config.json` の `"skills_dir": "/path/to/skills"` で任意の場所を指定可能
+- **サイズ上限 (任意):** 既定は合計 16 MiB。超える場合は `config.json` の `"skills_max_mib": 64` のように上限を上げる（スキルは起動時に VM へまるごとコピーするため、合計サイズが大きいほどメモリと起動時間が増える）
+- **対応エージェント:** `opencode`、`claude`、`agy` のすべてに自動でシンボリックリンクが展開されます。セッション中のエージェント再起動・切り替え時にもそのまま利用可能です。
+- **転送と安全設計:** 合計サイズの上限（既定 16 MiB）内で通常ファイルとディレクトリのみを vsock 経由で安全にコピーします（VM 側からホストのファイルは変更されません）。
+
+## トラブルシューティング
 
 | 症状 | 主な原因 | 対処法 |
 | :--- | :--- | :--- |
@@ -464,22 +460,13 @@ loginctl enable-linger "$USER"   # ログインしていない間も動かす場
 | 外部リクエストが HTTP 403 で遮断される | Content Guard がリクエスト内の認証情報を検知 | 送信内容が正当な場合は、承認コンソールまたは MCP で動的緩和を申請してください。 |
 | 外部接続の申請がタイムアウトした | 10分間承認コンソールで応答しなかった | 拒否後 10 分間は再申請できません。承認コンソールで内容を確認して再実行してください。 |
 
----
-
-## 関連ドキュメントとスキル
+## 関連ドキュメント
 
 - [docs/design.md](docs/design.md) — 内部アーキテクチャ、隔離の仕組み、多層防御一覧表、脅威モデル、詳細仕様
 - [docs/development.md](docs/development.md) — 開発ガイドライン、ビルド・テスト手順、コーディング指針、更新ワークフロー
 - [.opencode/skills/recipe-authoring/](.opencode/skills/recipe-authoring/SKILL.md) — ベースイメージレシピの作成・修正規約
 - [.opencode/skills/document-authoring/](.opencode/skills/document-authoring/SKILL.md) — ドキュメント構成・作成規約
 
----
-
-## 次の一歩
-
-まずは `make build` でバイナリを作成し、`quagent` を実行してベースイメージのビルドと対話セッションを試してください。
-
 ## ライセンス
 
 MIT
-
