@@ -173,6 +173,8 @@ func cmdRemoteStatus(args []string) error {
 		return fmt.Errorf("--work が必要")
 	}
 	path := remote.InfoPath(*work)
+	fmt.Fprint(os.Stdout, "\x1b[?25l")
+	defer fmt.Fprint(os.Stdout, "\x1b[?25h")
 	for {
 		printRemoteStatus(os.Stdout, path)
 		if *once {
@@ -182,8 +184,25 @@ func cmdRemoteStatus(args []string) error {
 	}
 }
 
+// printRemoteStatus は表示内容をフレーム化し、1 回の Write で出す。
+// 全画面クリア (\x1b[2J) は取得完了まで画面が空になって点滅するため使わず、
+// カーソルを左上へ戻して行単位で上書きし、残りを \x1b[J で消す。
 func printRemoteStatus(w io.Writer, infoPath string) {
-	fmt.Fprint(w, "\x1b[H\x1b[2J")
+	var body bytes.Buffer
+	writeRemoteStatus(&body, infoPath)
+
+	var frame bytes.Buffer
+	frame.WriteString("\x1b[H")
+	lines := strings.Split(strings.TrimSuffix(body.String(), "\n"), "\n")
+	for _, line := range lines {
+		frame.WriteString(line)
+		frame.WriteString("\x1b[K\n")
+	}
+	frame.WriteString("\x1b[J")
+	_, _ = w.Write(frame.Bytes())
+}
+
+func writeRemoteStatus(w io.Writer, infoPath string) {
 	info, err := remote.ReadInfo(infoPath)
 	if err != nil {
 		fmt.Fprintf(w, "quagent remote agent\n\nremote.json を読めない: %v\n", err)
