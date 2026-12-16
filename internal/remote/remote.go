@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -204,12 +205,24 @@ func Start(ctx context.Context, cfg Config) (*Access, error) {
 	)
 	proc.Stdout = logFile
 	proc.Stderr = logFile
-	proc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if err := proc.Start(); err != nil {
+	// Pdeathsig は子を作ったスレッドに紐づくため、スレッドを固定した goroutine で
+	// Start と Wait を続ける。親が SIGKILL されても tailscaled は道連れになる。
+	proc.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	startCh := make(chan error, 1)
+	exited := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		if err := proc.Start(); err != nil {
+			startCh <- err
+			return
+		}
+		startCh <- nil
+		exited <- proc.Wait()
+	}()
+	if err := <-startCh; err != nil {
 		return nil, fmt.Errorf("tailscaled を起動できない: %w", err)
 	}
-	exited := make(chan error, 1)
-	go func() { exited <- proc.Wait() }()
 
 	a := &Access{
 		tsBin: tsBin, socket: socket, bridgeLn: bridgeLn,
@@ -241,13 +254,19 @@ func Start(ctx context.Context, cfg Config) (*Access, error) {
 		}
 	}
 
-	// tailscale up。auth key は環境変数で渡し、コマンドラインには出さない。
+	// tailscale up。auth key は 0600 のファイルに書いて file: 指定で渡し、
+	// コマンドライン引数や環境変数には載せない。使い終わったらすぐ消す。
+	authKeyPath := filepath.Join(dir, "authkey")
+	if err := os.WriteFile(authKeyPath, []byte(cfg.AuthKey), 0o600); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("auth key の一時ファイルを書けない: %w", err)
+	}
+	defer os.Remove(authKeyPath)
 	up := exec.CommandContext(ctx, tsBin, "--socket="+socket, "up",
 		"--hostname="+cfg.Hostname,
 		"--ephemeral",
-		"--auth-key="+cfg.AuthKey,
+		"--auth-key=file:"+authKeyPath,
 	)
-	up.Env = append(os.Environ(), "TS_AUTHKEY="+cfg.AuthKey)
 	if out, err := up.CombinedOutput(); err != nil {
 		cleanup()
 		return nil, fmt.Errorf("tailscale up に失敗: %v: %s", err, strings.TrimSpace(string(out)))
