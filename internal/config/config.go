@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/nananek/quagent/internal/headerpolicy"
@@ -25,6 +26,10 @@ type Config struct {
 	// サーバーなど)。host が OpenAPI 仕様を読んで MCP のツールに変換し、guest の
 	// エージェントに使わせる。キーはツール名の前置きになる名前。
 	ToolServers map[string]ToolServer `json:"tool_servers,omitempty"`
+	// MCPServers は外部の MCP サーバー。host が MCP クライアントとして接続し、
+	// そのツールを組み込み MCP と remote agent 用 CLI の両方へ中継する。
+	// キーはツール名の前置きになる名前で、tool_servers と重ねられない。
+	MCPServers map[string]MCPServer `json:"mcp_servers,omitempty"`
 	// Opencode は VM 内の opencode の設定。
 	Opencode Opencode `json:"opencode"`
 	// Claude は VM 内の Claude Code の設定。
@@ -603,9 +608,21 @@ func (p Provider) Secret() (string, error) {
 
 // ToolServer は OpenAPI で公開された 1 つの外部ツールサーバーの設定。
 type ToolServer struct {
-	// URL はサーバーの base URL (例: http://192.168.1.10:8000)。host から到達できれば
+	// Enabled はセッション開始時に既定で渡すかどうか (既定: true)。
+	// 起動時の選択 (TUI / --tools / --with-tool / --without-tool) で
+	// セッションごとに上書きできる。
+	Enabled *bool `json:"enabled,omitempty"`
+	// URL はサーバーの base URL (例: http://tools.example.com:8000)。host から到達できれば
 	// よい (LAN 内でも可。guest が直接つなぐわけではない)。http / https のどちらも使える。
-	URL string `json:"url"`
+	// Socket とはどちらか一方だけを指定する。
+	URL string `json:"url,omitempty"`
+	// Socket は host 上の Unix domain socket のパス。指定すると、その socket へ
+	// HTTP で接続する (Host ヘッダーは localhost)。絶対パス、~/...、@名前 の
+	// 抽象ソケットが使える。URL とはどちらか一方だけを指定する。
+	Socket string `json:"socket,omitempty"`
+	// Path は Socket 接続時の base path (例: "/api")。仕様取得と呼び出しの
+	// どちらにも前置きされる。URL 接続では URL のパスに書くため指定しない。
+	Path string `json:"path,omitempty"`
 	// OpenAPIPath は OpenAPI 仕様 (JSON) の URL 内のパス。既定 "/openapi.json"。
 	// Open WebUI のツールサーバーでは "/<ツール名>/openapi.json" のようになる。
 	OpenAPIPath string `json:"openapi_path,omitempty"`
@@ -624,6 +641,15 @@ func (t ToolServer) provider() Provider {
 	return Provider{Upstream: t.URL, Header: t.Header, Prefix: t.Prefix,
 		SecretEnv: t.SecretEnv, SecretFile: t.SecretFile, SecretCommand: t.SecretCommand}
 }
+
+// IsEnabled は既定でセッションへ渡すかどうかを返す (既定: true)。
+func (t ToolServer) IsEnabled() bool { return boolDefault(t.Enabled, true) }
+
+// UsesSocket は Unix domain socket へ接続する設定かどうかを返す。
+func (t ToolServer) UsesSocket() bool { return strings.TrimSpace(t.Socket) != "" }
+
+// SocketPath は ~/ を展開した Unix domain socket のパスを返す。
+func (t ToolServer) SocketPath() string { return expandHome(strings.TrimSpace(t.Socket)) }
 
 // NeedsAuth は認証ヘッダを付けるかどうか (秘密の取り出し方が 1 つでもあれば true)。
 func (t ToolServer) NeedsAuth() bool {
@@ -644,6 +670,110 @@ func (t ToolServer) AuthValue() (string, error) {
 		return "", err
 	}
 	return t.provider().HeaderPrefix() + s, nil
+}
+
+// MCPServer は外部の MCP サーバー 1 台の設定。URL (Streamable HTTP)、
+// Socket (Unix domain socket 上の Streamable HTTP)、Command (host 上で
+// 起動する stdio サーバー) のどれか 1 つを指定する。接続も認証も host が
+// 行い、秘密は guest には渡らない。
+type MCPServer struct {
+	// Enabled はセッション開始時に既定で渡すかどうか (既定: true)。
+	// 起動時の選択でセッションごとに上書きできる。
+	Enabled *bool `json:"enabled,omitempty"`
+	// URL は Streamable HTTP の MCP エンドポイント
+	// (例: https://example.com/mcp)。host から到達できればよい。
+	URL string `json:"url,omitempty"`
+	// Socket は host 上の Unix domain socket のパス。指定すると、その socket へ
+	// Streamable HTTP で接続する (Host ヘッダーは localhost)。絶対パス、
+	// ~/...、@名前 の抽象ソケットが使える。
+	Socket string `json:"socket,omitempty"`
+	// Path は Socket 接続時の MCP エンドポイントのパス。既定 "/mcp"。
+	// URL / Command 接続では指定しない。
+	Path string `json:"path,omitempty"`
+	// Command は stdio MCP サーバーを host 上で起動するコマンドと引数。
+	// host のユーザー権限でそのまま実行されるため、信頼できるものだけ書く。
+	Command []string `json:"command,omitempty"`
+	// Env は Command へ渡す環境変数。値の ${VAR} は host の環境変数で
+	// 展開されるため、秘密そのものを設定ファイルへ書かずに済む。
+	Env map[string]string `json:"env,omitempty"`
+	// Header は URL / Socket 接続で秘密を載せるヘッダ名 (既定 Authorization)。
+	Header string `json:"header,omitempty"`
+	// Prefix はヘッダ値の前置き (Header が Authorization なら既定 "Bearer ")。
+	Prefix *string `json:"prefix,omitempty"`
+	// 秘密の取り出し方 (URL / Socket 接続用)。認証が要らないサーバーでは省略する。
+	SecretEnv     string   `json:"secret_env,omitempty"`
+	SecretFile    string   `json:"secret_file,omitempty"`
+	SecretCommand []string `json:"secret_command,omitempty"`
+}
+
+func (m MCPServer) provider() Provider {
+	return Provider{Upstream: m.URL, Header: m.Header, Prefix: m.Prefix,
+		SecretEnv: m.SecretEnv, SecretFile: m.SecretFile, SecretCommand: m.SecretCommand}
+}
+
+// IsEnabled は既定でセッションへ渡すかどうかを返す (既定: true)。
+func (m MCPServer) IsEnabled() bool { return boolDefault(m.Enabled, true) }
+
+// UsesSocket は Unix domain socket へ接続する設定かどうかを返す。
+func (m MCPServer) UsesSocket() bool { return strings.TrimSpace(m.Socket) != "" }
+
+// SocketPath は ~/ を展開した Unix domain socket のパスを返す。
+func (m MCPServer) SocketPath() string { return expandHome(strings.TrimSpace(m.Socket)) }
+
+// NeedsAuth は認証ヘッダを付けるかどうか (秘密の取り出し方が 1 つでもあれば true)。
+func (m MCPServer) NeedsAuth() bool {
+	return m.SecretEnv != "" || m.SecretFile != "" || len(m.SecretCommand) > 0
+}
+
+// HeaderName は秘密を載せるヘッダ名を返す。
+func (m MCPServer) HeaderName() string { return m.provider().HeaderName() }
+
+// AuthValue は認証ヘッダの値 (前置き込み) を返す。認証なしなら空文字列。
+func (m MCPServer) AuthValue() (string, error) {
+	if !m.NeedsAuth() {
+		return "", nil
+	}
+	s, err := m.provider().Secret()
+	if err != nil {
+		return "", err
+	}
+	return m.provider().HeaderPrefix() + s, nil
+}
+
+// 外部ツールの種類。
+const (
+	ExternalToolOpenAPI = "openapi"
+	ExternalToolMCP     = "mcp"
+)
+
+// ExternalTool は設定にある外部ツールサーバー 1 台 (セッションごとの選択用)。
+type ExternalTool struct {
+	Name    string
+	Kind    string // ExternalToolOpenAPI / ExternalToolMCP
+	Enabled bool   // 既定でセッションへ渡すか
+}
+
+// ExternalTools は設定にある外部ツールサーバーを名前順に返す。同じ名前が
+// tool_servers と mcp_servers の両方にある場合は、ツール名の前置きが
+// 重なるためエラーにする。
+func (c *Config) ExternalTools() ([]ExternalTool, error) {
+	if c == nil {
+		return nil, nil
+	}
+	var out []ExternalTool
+	seen := map[string]string{}
+	for name, srv := range c.ToolServers {
+		seen[name] = ExternalToolOpenAPI
+		out = append(out, ExternalTool{Name: name, Kind: ExternalToolOpenAPI, Enabled: srv.IsEnabled()})
+	}
+	for name, srv := range c.MCPServers {
+		if kind, dup := seen[name]; dup {
+			return nil, fmt.Errorf("外部ツール名 %q が tool_servers と mcp_servers の両方にある (%s と重複)。どちらかを改名する", name, kind)
+		}
+		out = append(out, ExternalTool{Name: name, Kind: ExternalToolMCP, Enabled: srv.IsEnabled()})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
 }
 
 func expandHome(p string) string {

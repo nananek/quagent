@@ -55,7 +55,7 @@ func (c *Client) do(method, path string, in, out any) error {
 		return fmt.Errorf("host の窓口に接続できない: %w", err)
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return err
 	}
@@ -124,6 +124,20 @@ func (c *Client) HeaderList() (HeaderListResult, error) {
 	var out HeaderListResult
 	err := c.do(http.MethodGet, Prefix+"/header/list", nil, &out)
 	return out, err
+}
+
+func (c *Client) ToolList() (ToolListResult, error) {
+	var out ToolListResult
+	err := c.do(http.MethodGet, Prefix+"/tool/list", nil, &out)
+	return out, err
+}
+
+func (c *Client) ToolCall(in ToolCallRequest) (*ToolCallResult, error) {
+	var out ToolCallResult
+	if err := c.do(http.MethodPost, Prefix+"/tool/call", in, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 func (c *Client) PRCreate(in PRRequest) (pr.Result, error) {

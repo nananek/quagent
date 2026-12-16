@@ -137,11 +137,11 @@ VM の中では `/work` がこのディレクトリのコピーになってい�
 
 ### remote agent
 
-TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコーディングエージェントを起動せず、**VM ごとに ephemeral な Tailscale ノード**をホスト側で起動し、SSH 接続を vsock 経由で VM に中継します。外部エージェントは Tailscale 経由で SSH し、VM 内の `quagent` コマンドで MCP 相当の操作 (通信許可・ヘッダ緩和・PR 作成) を行います。上部ペインには接続先と SSH で実行されたコマンド履歴 (最新 20 件、時刻付き) が表示され、下部の承認コンソールは従来どおり使えます。
+TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコーディングエージェントを起動せず、**VM ごとに ephemeral な Tailscale ノード**をホスト側で起動し、SSH 接続を vsock 経由で VM に中継します。外部エージェントは Tailscale 経由で SSH し、VM 内の `quagent` コマンドで MCP 相当の操作 (通信許可・ヘッダ緩和・PR 作成・外部ツールの呼び出し) を行います。上部ペインには接続先と SSH で実行されたコマンド履歴 (最新 20 件、時刻付き) が表示され、下部の承認コンソールは従来どおり使えます。
 
 - **前提:** ホストに `tailscale` と `tailscaled` が必要です (userspace-networking で root 不要)。Tailscale の auth key はホスト側の `tailscaled` にだけ渡し、VM には置きません。auth key にはタグ (例: `tag:quagent-vm`) と ephemeral 属性を付け (ephemeral な auth key を使い)、ACL でそのタグから SSH ポートだけを許可してください。
 - **認証情報と接続先:** auth key は環境変数 `TS_AUTHKEY` (既定) または `remote.auth_key_env` / `auth_key_file` / `auth_key_command` で指定します。SSH の公開鍵は `remote.authorized_keys`、省略時は `~/.ssh/authorized_keys` を使います。
-- **VM 内の CLI:** `quagent help` でスキル (使い方) を表示します (同じ本文を [internal/guestcli/skill.md](internal/guestcli/skill.md) にも置いてあるので、外部エージェント側のスキルとしても登録できます)。`quagent net request/wait/release/list`、`quagent header request/wait/release/list`、`quagent pr create` が使え、結果は `--json` にも対応します。通信許可と PR 作成は従来どおり承認コンソールで人間が判断します。
+- **VM 内の CLI:** `quagent help` でスキル (使い方) を表示します (同じ本文を [internal/guestcli/skill.md](internal/guestcli/skill.md) にも置いてあるので、外部エージェント側のスキルとしても登録できます)。`quagent net request/wait/release/list`、`quagent header request/wait/release/list`、`quagent pr create`、`quagent tool list/call` が使え、結果は `--json` にも対応します。通信許可と PR 作成は従来どおり承認コンソールで人間が判断します。
 - **隔離:** ゲストの sshd は `127.0.0.1:22` だけで待ち受け、ホストの SSH ブリッジが vsock 経由で中継します。ゲストから tailnet やインターネットへ直接出る経路は追加されず、外向き通信は従来の許可制のままです。
 - **ライフサイクル:** SSH が切れても VM は維持されます。承認コンソールやシェルから明示的に終了すると Tailscale ノードをログアウトし、VM を破棄します。
 
@@ -424,9 +424,9 @@ GitHub と Gitea を併用する場合の設定例:
 
 ## 拡張機能
 
-### 外部ツール連携（OpenAPI）
+### 外部ツール連携（OpenAPI / MCP）
 
-OpenAPI 仕様で公開された外部サーバー（Open WebUI のツールサーバー等）を、VM 内のエージェントから MCP ツールとして利用できます。ホスト側が仕様を取得して MCP ツールに自動変換し、呼び出しをプロキシします。
+OpenAPI 仕様で公開された外部サーバー（Open WebUI のツールサーバー等）と、外部の MCP サーバーを、エージェントから利用できます。どちらもホスト側が接続して呼び出しを中継するため、認証の秘密は VM に渡りません。通常のエージェントには組み込み MCP のツールとして、remote agent には VM 内の `quagent tool list/call` として渡ります。ツール名は `<設定キー>__<ツール名>` です。
 
 ```json
 "tool_servers": {
@@ -437,8 +437,50 @@ OpenAPI 仕様で公開された外部サーバー（Open WebUI のツールサ�
   "public-tools": {
     "url": "https://tools.example.com",
     "openapi_path": "/weather/openapi.json"
+  },
+  "local-api": {
+    "socket": "/run/user/1000/local-api.sock",
+    "path": "/api"
+  }
+},
+"mcp_servers": {
+  "docs": {
+    "url": "https://example.com/mcp",
+    "secret_env": "DOCS_MCP_KEY"
+  },
+  "local-mcp": {
+    "socket": "~/.local/state/local-mcp/mcp.sock",
+    "path": "/mcp"
+  },
+  "local-tools": {
+    "command": ["my-mcp-server", "--stdio"],
+    "env": { "API_KEY": "${MY_API_KEY}" },
+    "enabled": false
   }
 }
+```
+
+- `tool_servers` は `url` か `socket` のどちらか一方を指定します。`mcp_servers` は `url`（Streamable HTTP）、`socket`（Unix domain socket 上の Streamable HTTP）、`command`（ホスト上で起動する stdio サーバー）のどれか 1 つを指定します。`command` はホストのユーザー権限でそのまま実行されるため、信頼できるものだけ書いてください。`env` の `${VAR}` はホストの環境変数で展開されます。
+- `socket` にはホスト上の Unix domain socket の絶対パス、`~/...`、または `@名前` の抽象ソケットを書きます。HTTP リクエストはその socket へ直接送り、`Host` ヘッダーは `localhost` になります。`path` は socket 接続のときだけ指定でき、MCP ではエンドポイントのパス（既定 `/mcp`）、OpenAPI では base path（省略時はルート）として使います。
+- `url` / `socket` 接続の認証は `secret_env` / `secret_file` / `secret_command` で指定し、ホスト側でヘッダに付けます（既定は `Authorization: Bearer ...`）。URL に認証情報を埋め込む形式は使えません。秘密はサーバーを読み込むときに取り出すため、入れ替えたらセッションで選び直してください。
+- 中継するのはツールだけです。MCP の resources / prompts や、サーバーからの sampling・roots の要求には対応しません。
+- 同じ名前を `tool_servers` と `mcp_servers` の両方には書けません（ツール名の前置きが重なるため）。
+
+どのサーバーを渡すかはセッションごとに選べます。既定は各サーバーの `enabled`（省略時は有効）で、起動時に上書きできます。
+
+```sh
+quagent run --tools docs,my-tools   # この 2 台だけ渡す
+quagent run --tools none            # 1 台も渡さない
+quagent run --tools all             # enabled に関係なく全部渡す
+quagent run --with-tool local-tools --without-tool public-tools
+```
+
+TUI で起動する場合は「外部ツール」の項目で選びます（前回の選択が初期値になります）。同じ VM のままエージェントを再起動するときも、その場で選び直せます。remote agent では、渡されたツールだけが `quagent tool list` に現れます。
+
+```sh
+quagent tool list                                  # 渡されているツールの一覧
+quagent tool list --json                           # 入力スキーマ付き
+quagent tool call --args '{"query":"..."}' docs__search
 ```
 
 ### 共通スキルの配置

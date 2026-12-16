@@ -743,3 +743,55 @@ func TestRemotePolicyAuthorizedKeys(t *testing.T) {
 		t.Fatalf("default ssh port = %d", got)
 	}
 }
+
+func TestMCPServerAndExternalTools(t *testing.T) {
+	off := false
+	cfg := &Config{
+		ToolServers: map[string]ToolServer{
+			"oa": {URL: "http://localhost:8000", Enabled: &off},
+		},
+		MCPServers: map[string]MCPServer{
+			"mc": {URL: "https://example.com/mcp", SecretEnv: "MC_KEY"},
+		},
+	}
+	tools, err := cfg.ExternalTools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools) != 2 || tools[0].Name != "mc" || tools[0].Kind != ExternalToolMCP || !tools[0].Enabled ||
+		tools[1].Name != "oa" || tools[1].Kind != ExternalToolOpenAPI || tools[1].Enabled {
+		t.Fatalf("tools = %+v", tools)
+	}
+	t.Setenv("MC_KEY", "secret")
+	srv := cfg.MCPServers["mc"]
+	if !srv.NeedsAuth() || srv.HeaderName() != "Authorization" {
+		t.Fatalf("auth = %v %q", srv.NeedsAuth(), srv.HeaderName())
+	}
+	if v, err := srv.AuthValue(); err != nil || v != "Bearer secret" {
+		t.Fatalf("AuthValue = %q, %v", v, err)
+	}
+	// JSON のキー名も確かめる。
+	var decoded Config
+	if err := json.Unmarshal([]byte(`{
+		"tool_servers":{"oa":{"socket":"~/run/api.sock","path":"/api"}},
+		"mcp_servers":{
+			"x":{"command":["srv"],"enabled":false},
+			"y":{"socket":"/run/user/1000/mcp.sock","path":"/custom"}
+		}
+	}`), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.MCPServers["x"].IsEnabled() || len(decoded.MCPServers["x"].Command) != 1 {
+		t.Fatalf("decoded = %+v", decoded.MCPServers)
+	}
+	if !decoded.ToolServers["oa"].UsesSocket() || decoded.ToolServers["oa"].Path != "/api" ||
+		!decoded.MCPServers["y"].UsesSocket() || decoded.MCPServers["y"].Path != "/custom" ||
+		decoded.MCPServers["y"].SocketPath() != "/run/user/1000/mcp.sock" {
+		t.Fatalf("socket decoded = %+v / %+v", decoded.ToolServers, decoded.MCPServers)
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if got := decoded.ToolServers["oa"].SocketPath(); got != filepath.Join(home, "run/api.sock") {
+		t.Fatalf("SocketPath = %q", got)
+	}
+}

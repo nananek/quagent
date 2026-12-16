@@ -2,6 +2,7 @@ package mcpsrv
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/nananek/quagent/internal/access"
+	"github.com/nananek/quagent/internal/exttool"
 	"github.com/nananek/quagent/internal/headerpolicy"
 	"github.com/nananek/quagent/internal/netns"
 	"github.com/nananek/quagent/internal/pr"
@@ -111,7 +113,7 @@ func TestHandlerToolsIntegration(t *testing.T) {
 		last: &lastReq,
 	}
 
-	h := Handler(mgr, pub, logf)
+	h := Handler(mgr, pub, logf, nil)
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 
@@ -249,14 +251,63 @@ func TestHandlerToolsIntegration(t *testing.T) {
 	}
 }
 
-func TestHandlerExtraTools(t *testing.T) {
-	extraCalled := false
-	extra := func(s *mcp.Server) {
-		extraCalled = true
+func TestHandlerExternalTools(t *testing.T) {
+	registry := exttool.NewRegistry(false, nil)
+	if err := registry.Replace(&exttool.Set{Tools: []exttool.Tool{{
+		Name:        "srv__echo",
+		Description: "echo",
+		Call: func(ctx context.Context, args json.RawMessage) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(args)}}}, nil
+		},
+	}}}); err != nil {
+		t.Fatal(err)
 	}
-	h := Handler(nil, nil, func(string) {}, extra)
-	if h == nil || !extraCalled {
-		t.Error("expected extra registrar to be called")
+	ts := httptest.NewServer(Handler(nil, nil, func(string) {}, registry))
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "1.0.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{
+		Endpoint: ts.URL + "/mcp", DisableStandaloneSSE: true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, tool := range tools.Tools {
+		if tool.Name == "srv__echo" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("外部ツールが一覧に無い: %+v", tools.Tools)
+	}
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "srv__echo", Arguments: map[string]any{"text": "hi"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("call = %+v, %v", res, err)
+	}
+
+	// セッションの選択を外すと MCP の一覧からも消える。
+	if err := registry.Replace(&exttool.Set{}); err != nil {
+		t.Fatal(err)
+	}
+	tools, err = session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name == "srv__echo" {
+			t.Fatal("差し替え後も外部ツールが残っている")
+		}
 	}
 }
 
@@ -268,7 +319,7 @@ func TestRelaxationToolsIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	h := Handler(mgr, testPublisher{}, func(string) {})
+	h := Handler(mgr, testPublisher{}, func(string) {}, nil)
 	ts := httptest.NewServer(h)
 	defer ts.Close()
 

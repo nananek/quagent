@@ -2,13 +2,17 @@ package control
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/nananek/quagent/internal/access"
+	"github.com/nananek/quagent/internal/exttool"
 	"github.com/nananek/quagent/internal/headerpolicy"
 	"github.com/nananek/quagent/internal/netns"
 	"github.com/nananek/quagent/internal/pr"
@@ -37,7 +41,7 @@ func newTestHandler(t *testing.T) (http.Handler, *access.Manager, *fakePublisher
 		t.Fatal(err)
 	}
 	pub := &fakePublisher{res: pr.Result{URL: "https://example.com/pr/1", Branch: "feat/x", Base: "main", Signed: 2, Created: true}}
-	return Handler(m, pub, func(string) {}), m, pub
+	return Handler(m, pub, func(string) {}, nil), m, pub
 }
 
 func filepathJoinTemp(t *testing.T, name string) string {
@@ -168,5 +172,38 @@ func TestClientAgainstServer(t *testing.T) {
 	bad := NewClient(srv.URL, "wrong")
 	if _, err := bad.NetList(); err == nil {
 		t.Fatal("wrong token should fail")
+	}
+}
+
+func TestToolEndpoints(t *testing.T) {
+	m, err := access.NewManager(fakeApplier{}, filepathJoinTemp(t, "always.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := exttool.NewRegistry(false, nil)
+	if err := registry.Replace(&exttool.Set{Tools: []exttool.Tool{{
+		Name:        "srv__echo",
+		Description: "echo",
+		Call: func(ctx context.Context, args json.RawMessage) (*mcp.CallToolResult, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(args)}}}, nil
+		},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	h := Handler(m, &fakePublisher{}, func(string) {}, registry)
+
+	rec := doJSON(t, h, http.MethodGet, Prefix+"/tool/list", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "srv__echo") {
+		t.Fatalf("list status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, http.MethodPost, Prefix+"/tool/call",
+		ToolCallRequest{Name: "srv__echo", Arguments: json.RawMessage(`{"text":"hi"}`)})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "hi") {
+		t.Fatalf("call status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doJSON(t, h, http.MethodPost, Prefix+"/tool/call",
+		ToolCallRequest{Name: "srv__missing"})
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }

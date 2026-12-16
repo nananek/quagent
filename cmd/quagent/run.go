@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +27,7 @@ import (
 	"github.com/nananek/quagent/internal/config"
 	"github.com/nananek/quagent/internal/console"
 	"github.com/nananek/quagent/internal/control"
+	"github.com/nananek/quagent/internal/exttool"
 	"github.com/nananek/quagent/internal/guest"
 	"github.com/nananek/quagent/internal/hostsvc"
 	"github.com/nananek/quagent/internal/hub"
@@ -66,12 +68,21 @@ type runOpts struct {
 	Agent string
 	// PRApproval は PR の作成を承認コンソールで確認してから push する。
 	PRApproval bool
+	// Tools はこのセッションへ渡す外部ツールサーバー名の明示選択。
+	// ToolsSet が false なら設定の enabled を既定とし、WithTools /
+	// WithoutTools で足し引きする。
+	Tools        []string
+	ToolsSet     bool
+	WithTools    []string
+	WithoutTools []string
 	// AfterSession は対話セッションが終わったあと (VM を破棄する前) に呼ばれ、次の操作を
-	// 返す。current は直前まで動かしていたエージェント、choices は選べるエージェント。
+	// 返す。current は直前まで動かしていたエージェント、choices は選べるエージェント、
+	// tools は渡せる外部ツール、selected は現在の選択。
 	// next が空でなければ、同じ VM でそのエージェントを起動し直す (VM は破棄しない)。
+	// そのとき nextTools が次のセッションの外部ツール選択になる。
 	// 空なら終了で、discardLogs が true ならこの VM の host 側のログを残さない
 	// (discardLogs は終了のときだけ意味を持つ)。nil なら何も尋ねない。
-	AfterSession func(current string, choices []string) (next string, discardLogs bool)
+	AfterSession func(current string, choices []string, tools []config.ExternalTool, selected []string) (next string, nextTools []string, discardLogs bool)
 	// Hub は Web 遠隔操作 (quagent hub) にこのセッションを登録する。
 	Hub bool
 	// TermTheme はエージェントに伝える端末の配色 (auto / light / dark)。auto は
@@ -250,6 +261,14 @@ func run(o runOpts) error {
 			}
 		}
 	}
+	// 外部ツール (OpenAPI / MCP) はセッションごとに渡すものを選べる。
+	// 名前の誤りは VM を作る前に弾く。実際の接続は窓口へ載せる直前に行う。
+	toolSelection, err := resolveToolSelection(cfg, o.Tools, o.ToolsSet, o.WithTools, o.WithoutTools)
+	if err != nil {
+		return err
+	}
+	toolRegistry := exttool.NewRegistry(dlpOn, func(s string) { logf("%s", s) })
+	defer func() { _ = toolRegistry.Close() }()
 	// サブスクで agy を起動するなら、VM を作る前にホスト側で agy を短時間
 	// 起動して認証が通るか確かめる (通ればすぐ落とす)。先に起動しておかないと
 	// ゲスト側で失敗することがあるため。失敗したら VM は作らない。
@@ -886,11 +905,14 @@ runcmd:
 		}
 		publisher = p
 	}
-	svc.Mux.Handle(control.Prefix+"/", control.Handler(mgr, publisher, con.Log))
-	if !remoteMode {
-		svc.Mux.Handle(mcpsrv.Path, mcpsrv.Handler(mgr, publisher, con.Log,
-			toolServerTools(cfg, con.Log)...))
+	// 外部ツールは通常エージェントには MCP で、remote agent には CLI で渡す。
+	// どちらも同じレジストリを見るため、選択の差し替えが両方へ効く。
+	// MCP 自体も remote で公開するが、LLM 認証プロキシは公開しない。
+	if err := applyToolSelection(toolRegistry, cfg, toolSelection, con.Log); err != nil {
+		logf("警告: 外部ツールを渡せない: %s", exttool.SanitizeLogText(err.Error()))
 	}
+	svc.Mux.Handle(control.Prefix+"/", control.Handler(mgr, publisher, con.Log, toolRegistry))
+	svc.Mux.Handle(mcpsrv.Path, mcpsrv.Handler(mgr, publisher, con.Log, toolRegistry))
 
 	// 待機中の Ctrl-C でも後始末を通す。対話中の入力は tmux の端末が受けるので届かない。
 	sigs := make(chan os.Signal, 1)
@@ -1047,12 +1069,25 @@ runcmd:
 			return nil
 		default:
 		}
-		next, discard := askRestart(o, cur, cfg.Agy.Subscription, agyRefreshSource(cfg), cfg.Codex.Subscription, codexRefreshSource(cfg))
+		next, nextTools, discard := askRestart(o, cur, cfg, toolSelection, cfg.Agy.Subscription, agyRefreshSource(cfg), cfg.Codex.Subscription, codexRefreshSource(cfg))
 		if next == "" {
 			discardLogs = discard
 			return nil
 		}
+		// 次のセッションの外部ツール選択を反映する。同じ選択なら上流接続を
+		// 張り直さない。
+		applyNextTools := func() {
+			if slices.Equal(nextTools, toolSelection) {
+				return
+			}
+			if err := applyToolSelection(toolRegistry, cfg, nextTools, con.Log); err != nil {
+				logf("警告: 外部ツールの選択を切り替えられない (前の選択のまま): %s", exttool.SanitizeLogText(err.Error()))
+				return
+			}
+			toolSelection = nextTools
+		}
 		if next == cur {
+			applyNextTools()
 			if next == "agy" {
 				agyEgress.Open()
 			} else if next == "codex" {
@@ -1064,6 +1099,7 @@ runcmd:
 			logf("エージェントを %s に切り替えられない (%s のまま起動し直す): %v", next, cur, err)
 			continue
 		}
+		applyNextTools()
 		if IsRemoteAgent(cur) && !IsRemoteAgent(next) {
 			// remote agent を離れるときは Tailscale ノードとゲストの CLI トークンを片付ける。
 			if remoteAccess != nil {
@@ -1111,11 +1147,12 @@ func warmupCodexHost(src codex.RefreshSource) error {
 // askRestart は再起動フローの聞き取り。agy または codex (サブスク) が選ばれたらホスト側で
 // 起動確認してから返す。確認に失敗したら VM は残したまま選び直しに戻る
 // (next が空なら終了で、discardLogs がログを残さないか)。
-func askRestart(o runOpts, cur string, agySubscription bool, agySrc antigravity.RefreshSource, codexSubscription bool, codexSrc codex.RefreshSource) (next string, discardLogs bool) {
+func askRestart(o runOpts, cur string, cfg *config.Config, selected []string, agySubscription bool, agySrc antigravity.RefreshSource, codexSubscription bool, codexSrc codex.RefreshSource) (next string, nextTools []string, discardLogs bool) {
+	tools, _ := cfg.ExternalTools()
 	for {
-		n, discard := o.AfterSession(cur, restartChoices(cur))
+		n, nextTools, discard := o.AfterSession(cur, restartChoices(cur), tools, selected)
 		if n == "" {
-			return "", discard
+			return "", nil, discard
 		}
 		if n == "agy" && agySubscription {
 			if err := agyWarmup(agySrc); err != nil {
@@ -1129,7 +1166,7 @@ func askRestart(o runOpts, cur string, agySubscription bool, agySrc antigravity.
 				continue
 			}
 		}
-		return n, false
+		return n, nextTools, false
 	}
 }
 

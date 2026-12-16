@@ -48,6 +48,8 @@ func Run(args []string, o Options) error {
 		return runHeader(args[1:], o)
 	case "pr":
 		return runPR(args[1:], o)
+	case "tool":
+		return runTool(args[1:], o)
 	default:
 		return fmt.Errorf("不明なサブコマンド %q (quagent help を参照)", args[0])
 	}
@@ -449,6 +451,130 @@ func runPR(args []string, o Options) error {
 	}
 	fmt.Fprintf(o.Stdout, "PR を%s: %s%s\nbranch: %s\nbase: %s\nsigned: %d commits\n", verb, res.URL, state, res.Branch, res.Base, res.Signed)
 	return nil
+}
+
+// runTool はこのセッションへ渡された外部ツール (OpenAPI / MCP サーバー) を
+// 一覧・呼び出しする。どのサーバーを渡すかは host 側がセッションごとに決める。
+func runTool(args []string, o Options) error {
+	if len(args) == 0 {
+		return fmt.Errorf("tool: list / call を指定する")
+	}
+	switch args[0] {
+	case "list":
+		fs := newFlags("tool list", o)
+		jsonOut := fs.Bool("json", false, "JSON で出力する (入力スキーマ付き)")
+		if err := parseFlags(fs, args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 0 {
+			return fmt.Errorf("tool list: 想定しない引数 %q", fs.Arg(0))
+		}
+		cl, err := loadClient(o)
+		if err != nil {
+			return err
+		}
+		res, err := cl.ToolList()
+		if err != nil {
+			return err
+		}
+		if *jsonOut {
+			return json.NewEncoder(o.Stdout).Encode(res)
+		}
+		if len(res.Tools) == 0 {
+			fmt.Fprintln(o.Stdout, "このセッションに渡されている外部ツールは無い")
+			return nil
+		}
+		for _, tool := range res.Tools {
+			desc := tool.Description
+			if i := strings.IndexByte(desc, '\n'); i >= 0 {
+				desc = desc[:i]
+			}
+			if desc != "" {
+				fmt.Fprintf(o.Stdout, "%s\t%s\n", tool.Name, desc)
+			} else {
+				fmt.Fprintln(o.Stdout, tool.Name)
+			}
+		}
+		return nil
+
+	case "call":
+		fs := newFlags("tool call", o)
+		argsJSON := fs.String("args", "", "ツール引数の JSON オブジェクト")
+		argsFile := fs.String("args-file", "", "ツール引数の JSON オブジェクトを書いたファイル")
+		jsonOut := fs.Bool("json", false, "結果を JSON のまま出力する")
+		if err := parseFlags(fs, args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() != 1 {
+			return fmt.Errorf("tool call: ツール名を 1 つ指定する (quagent tool list で確認する)")
+		}
+		if *argsJSON != "" && *argsFile != "" {
+			return fmt.Errorf("--args と --args-file は同時に指定できない")
+		}
+		raw := []byte(*argsJSON)
+		if *argsFile != "" {
+			b, err := os.ReadFile(*argsFile)
+			if err != nil {
+				return fmt.Errorf("引数ファイルを読めない: %w", err)
+			}
+			raw = b
+		}
+		if len(raw) == 0 {
+			raw = []byte(`{}`)
+		}
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+			return fmt.Errorf("ツール引数は JSON オブジェクトで指定する")
+		}
+		cl, err := loadClient(o)
+		if err != nil {
+			return err
+		}
+		res, err := cl.ToolCall(control.ToolCallRequest{Name: fs.Arg(0), Arguments: raw})
+		if err != nil {
+			return err
+		}
+		if *jsonOut {
+			if err := json.NewEncoder(o.Stdout).Encode(res); err != nil {
+				return err
+			}
+		} else {
+			printToolResult(o.Stdout, res)
+		}
+		if res.IsError {
+			return fmt.Errorf("ツール %s がエラーを返した", fs.Arg(0))
+		}
+		return nil
+
+	default:
+		return fmt.Errorf("tool: 不明なサブコマンド %q (list / call)", args[0])
+	}
+}
+
+func printToolResult(w io.Writer, res *control.ToolCallResult) {
+	printed := false
+	for _, content := range res.Content {
+		// Content は型付きで返る。テキストはそのまま、それ以外は JSON で出す。
+		b, err := json.Marshal(content)
+		if err != nil {
+			continue
+		}
+		var wire struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal(b, &wire); err == nil && wire.Type == "text" {
+			fmt.Fprintln(w, wire.Text)
+		} else {
+			fmt.Fprintln(w, string(b))
+		}
+		printed = true
+	}
+	if !printed && res.StructuredContent != nil {
+		if b, err := json.Marshal(res.StructuredContent); err == nil {
+			fmt.Fprintln(w, string(b))
+		}
+	}
 }
 
 func printDecision(w io.Writer, d control.Decision, asJSON bool) error {

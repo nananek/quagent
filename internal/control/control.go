@@ -5,12 +5,16 @@ package control
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/nananek/quagent/internal/access"
+	"github.com/nananek/quagent/internal/exttool"
 	"github.com/nananek/quagent/internal/pr"
 )
 
@@ -89,6 +93,17 @@ type PRRequest struct {
 	Draft  *bool  `json:"draft,omitempty"`
 }
 
+// ToolListResult はこのセッションへ渡されている外部ツールの一覧。
+type ToolListResult struct {
+	Tools []exttool.Info `json:"tools"`
+}
+
+// ToolCallRequest は外部ツールの呼び出し。
+type ToolCallRequest struct {
+	Name      string          `json:"name"`
+	Arguments json.RawMessage `json:"arguments,omitempty"`
+}
+
 // Decision はネットワーク申請・ヘッダ緩和申請の結果。access.Result を平坦化し、
 // MCP 版と同じ説明文を message に入れる。
 type Decision struct {
@@ -101,8 +116,9 @@ type PRPublisher interface {
 	Publish(pr.Request) (pr.Result, error)
 }
 
-// Handler は /cli/ 以下の API ハンドラを返す。
-func Handler(m *access.Manager, pub PRPublisher, logf func(string)) http.Handler {
+// Handler は /cli/ 以下の API ハンドラを返す。tools はこのセッションへ
+// 渡されている外部ツール (remote agent が CLI から呼ぶ)。
+func Handler(m *access.Manager, pub PRPublisher, logf func(string), tools *exttool.Registry) http.Handler {
 	if logf == nil {
 		logf = func(string) {}
 	}
@@ -260,8 +276,40 @@ func Handler(m *access.Manager, pub PRPublisher, logf func(string)) http.Handler
 		writeJSON(w, http.StatusOK, res)
 	})
 
+	mux.HandleFunc("GET "+Prefix+"/tool/list", func(w http.ResponseWriter, r *http.Request) {
+		out := ToolListResult{Tools: []exttool.Info{}}
+		if tools != nil {
+			out.Tools = tools.List()
+		}
+		writeJSON(w, http.StatusOK, out)
+	})
+
+	mux.HandleFunc("POST "+Prefix+"/tool/call", func(w http.ResponseWriter, r *http.Request) {
+		var in ToolCallRequest
+		if !decode(w, r, &in) {
+			return
+		}
+		if tools == nil {
+			writeError(w, http.StatusNotFound, exttool.ErrUnknownTool.Error()+": "+in.Name)
+			return
+		}
+		res, err := tools.Call(r.Context(), in.Name, in.Arguments)
+		if errors.Is(err, exttool.ErrUnknownTool) {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+
 	return mux
 }
+
+// ToolCallResult は外部ツールの呼び出し結果 (MCP の CallToolResult そのまま)。
+type ToolCallResult = mcp.CallToolResult
 
 func describeNet(r access.Result) Decision {
 	return describeWith(r, "quagent net request", "quagent net wait", true)
