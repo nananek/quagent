@@ -36,7 +36,7 @@ const GuestProxyCacheAddr = "127.0.0.1:51337"
 // パッケージキャッシュ窓口 (vsock の hostProxyCachePort) へ中継する。
 // SandboxPolicy が有効なら、host から来たコマンドを起動役 (`__sandbox`) 経由で起動し、
 // 本人には外せない seccomp / Landlock をかける。
-func Serve(relayPort int, hostPort uint32, hostProxyCachePort uint32) error {
+func Serve(relayPort int, hostPort uint32, hostProxyCachePort uint32, remote bool) error {
 	policy, err := sandbox.Load(sandbox.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("sandbox の方針を読めない: %w", err)
@@ -63,7 +63,23 @@ func Serve(relayPort int, hostPort uint32, hostProxyCachePort uint32) error {
 			return err
 		}
 		log.Printf("127.0.0.1:%d -> host の窓口 (vsock :%d) を中継", relayPort, hostPort)
-		go relay(rl, func() (net.Conn, error) { return vsock.Dial(vsock.Host, hostPort, nil) })
+		dial := func() (net.Conn, error) { return vsock.Dial(vsock.Host, hostPort, nil) }
+		if remote {
+			// remote agent ではシェル配下の CLI (quagent) が窓口を使う。外部エージェントが
+			// シェルを操作する時点でエージェント本体という区別が無いため、トークンを持つ
+			// 要求は受け付ける (実際の許可・PR は引き続き人間が承認する)。
+			go relaySimple(rl, dial)
+		} else {
+			go relay(rl, dial)
+		}
+	}
+	if remote {
+		sl, err := vsock.Listen(SSHProxyPort, nil)
+		if err != nil {
+			return fmt.Errorf("SSH 中継の待ち受けに失敗: %w", err)
+		}
+		log.Printf("vsock :%d -> 127.0.0.1:22 を中継 (remote agent)", SSHProxyPort)
+		go serveSSHProxy(&hostOnly{sl})
 	}
 	if hostProxyCachePort != 0 {
 		dl, err := net.Listen("tcp", GuestProxyCacheAddr)
@@ -178,6 +194,39 @@ func relaySimple(l net.Listener, dial func() (net.Conn, error)) {
 			<-done
 			<-done
 		}()
+	}
+}
+
+// serveSSHProxy は host の SSH ブリッジから来た vsock 接続をゲストの
+// 127.0.0.1:22 (remote mode の sshd) へそのまま中継する。
+func serveSSHProxy(l net.Listener) {
+	const maxConns = 32
+	sem := make(chan struct{}, maxConns)
+	for {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		select {
+		case sem <- struct{}{}:
+		default:
+			c.Close()
+			continue
+		}
+		go func(c net.Conn) {
+			defer func() { <-sem }()
+			defer c.Close()
+			up, err := net.Dial("tcp", "127.0.0.1:22")
+			if err != nil {
+				return
+			}
+			defer up.Close()
+			done := make(chan struct{}, 2)
+			go func() { _, _ = io.Copy(up, c); closeWrite(up); done <- struct{}{} }()
+			go func() { _, _ = io.Copy(c, up); closeWrite(c); done <- struct{}{} }()
+			<-done
+			<-done
+		}(c)
 	}
 }
 

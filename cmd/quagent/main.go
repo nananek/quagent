@@ -14,6 +14,7 @@ import (
 	"github.com/nananek/quagent/internal/access"
 	"github.com/nananek/quagent/internal/console"
 	"github.com/nananek/quagent/internal/guest"
+	"github.com/nananek/quagent/internal/guestcli"
 	"github.com/nananek/quagent/internal/hostsandbox"
 	"github.com/nananek/quagent/internal/hostsvc"
 	"github.com/nananek/quagent/internal/image"
@@ -34,7 +35,7 @@ const usage = `usage:
   quagent ctl list | watch | decide             承認の流れを読む・判断する (外部プロセス向け)
   quagent cache ls | clean [docker|go|cargo|npm|pypi|all]  ローカルキャッシュの一覧・削除
   quagent hub                                    Web 遠隔操作モードを起動 (Tailscale 越しにブラウザから操作)
-  quagent run [--repo DIR] [--copy] [--work-size SIZE] [--image RECIPE] [--cpus N] [--mem MiB] [--agent opencode|claude|agy|codex] [--allow "d1 d2"] [--mount-tmp] [--nested-virt] [--local-head] [--pr-approval[=false]] [--hub]
+  quagent run [--repo DIR] [--copy] [--work-size SIZE] [--image RECIPE] [--cpus N] [--mem MiB] [--agent opencode|claude|agy|codex|remote] [--allow "d1 d2"] [--mount-tmp] [--nested-virt] [--local-head] [--pr-approval[=false]] [--hub]
                                                VM を起動し、tmux でエージェントと承認コンソールを開く
 `
 
@@ -88,7 +89,12 @@ func dispatch(args []string) error {
 				dockerPort = uint32(dp)
 			}
 		}
-		return guest.Serve(hostsvc.GuestPort, uint32(port), dockerPort)
+		remote := len(args) >= 4 && args[3] == "remote"
+		return guest.Serve(hostsvc.GuestPort, uint32(port), dockerPort, remote)
+	case cliCommand:
+		return guestcli.Run(args[1:], guestcli.Options{})
+	case remoteStatusCommand:
+		return cmdRemoteStatus(args[1:])
 	case "cache":
 		return cmdCache(args[1:])
 

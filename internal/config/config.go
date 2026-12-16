@@ -57,6 +57,10 @@ type Config struct {
 	Cache *CachePolicy `json:"cache,omitempty"`
 	// Hub は Web 遠隔操作 (hub) の設定。未指定なら無効。
 	Hub *HubPolicy `json:"hub,omitempty"`
+	// Remote は remote agent モード (Tailscale 経由の SSH で外部エージェントに
+	// VM を提供する) の設定。未指定なら環境変数 TS_AUTHKEY と
+	// ~/.ssh/authorized_keys を使う。
+	Remote *RemotePolicy `json:"remote,omitempty"`
 	// SkillsDir はユーザー共通スキルの置き場 (ホスト側)。未指定なら paths.SkillsDir()。
 	SkillsDir string `json:"skills_dir,omitempty"`
 	// SkillsMaxMiB は VM へ渡す共通スキルの合計サイズ上限 (MiB, 既定: 16)。
@@ -648,4 +652,90 @@ func expandHome(p string) string {
 		return filepath.Join(home, rest)
 	}
 	return p
+}
+
+// RemotePolicy は remote agent モードのホスト側 Tailscale / SSH 設定。
+// Tailscale ノードは host 側で起動し、auth key は VM には渡さない。
+type RemotePolicy struct {
+	// Auth key の取り出し方。どれも空なら環境変数 TS_AUTHKEY を読む。
+	// auth key は host 側の tailscaled にだけ渡し、VM には置かない。
+	AuthKeyEnv     string   `json:"auth_key_env,omitempty"`
+	AuthKeyFile    string   `json:"auth_key_file,omitempty"`
+	AuthKeyCommand []string `json:"auth_key_command,omitempty"`
+
+	// SSH でログインさせる公開鍵。空なら AuthorizedKeysFile (既定:
+	// ~/.ssh/authorized_keys) を読む。
+	AuthorizedKeys     []string `json:"authorized_keys,omitempty"`
+	AuthorizedKeysFile string   `json:"authorized_keys_file,omitempty"`
+	// HostnamePrefix は Tailscale ノード名の接頭辞 (既定: quagent)。
+	HostnamePrefix string `json:"hostname_prefix,omitempty"`
+	// SSHPort は Tailscale ノード上で SSH を待ち受けるポート (既定: 22)。
+	SSHPort int `json:"ssh_port,omitempty"`
+}
+
+// AuthKey は Tailscale の auth key を取り出す。
+func (r *RemotePolicy) AuthKey() (string, error) {
+	p := Provider{}
+	if r != nil {
+		p.SecretEnv, p.SecretFile, p.SecretCommand = r.AuthKeyEnv, r.AuthKeyFile, r.AuthKeyCommand
+	}
+	if p.SecretEnv == "" && p.SecretFile == "" && len(p.SecretCommand) == 0 {
+		p.SecretEnv = "TS_AUTHKEY"
+	}
+	s, err := p.Secret()
+	if err != nil {
+		return "", fmt.Errorf("Tailscale の auth key を取得できない: %w", err)
+	}
+	return s, nil
+}
+
+// AuthorizedKeysResolved はゲストの authorized_keys に書く公開鍵を返す。
+// インライン指定があればそれを、無ければファイル (既定: ~/.ssh/authorized_keys) を読む。
+func (r *RemotePolicy) AuthorizedKeysResolved() ([]string, error) {
+	var list []string
+	if r != nil && len(r.AuthorizedKeys) > 0 {
+		for _, k := range r.AuthorizedKeys {
+			for _, line := range strings.Split(k, "\n") {
+				list = append(list, line)
+			}
+		}
+	} else {
+		path := "~/.ssh/authorized_keys"
+		if r != nil && strings.TrimSpace(r.AuthorizedKeysFile) != "" {
+			path = strings.TrimSpace(r.AuthorizedKeysFile)
+		}
+		b, err := os.ReadFile(expandHome(path))
+		if err != nil {
+			return nil, fmt.Errorf("remote の公開鍵を読めない (%s): %w。remote.authorized_keys か authorized_keys_file で指定する", path, err)
+		}
+		list = strings.Split(string(b), "\n")
+	}
+	var keys []string
+	for _, line := range list {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		keys = append(keys, line)
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("remote の SSH 公開鍵が空 (authorized_keys を設定する)")
+	}
+	return keys, nil
+}
+
+// HostnamePrefixResolved は Tailscale ホスト名の接頭辞を返す。
+func (r *RemotePolicy) HostnamePrefixResolved() string {
+	if r != nil && strings.TrimSpace(r.HostnamePrefix) != "" {
+		return strings.TrimSpace(r.HostnamePrefix)
+	}
+	return "quagent"
+}
+
+// SSHPortResolved は Tailscale ノード上で待ち受ける SSH ポートを返す。
+func (r *RemotePolicy) SSHPortResolved() int {
+	if r != nil && r.SSHPort > 0 {
+		return r.SSHPort
+	}
+	return 22
 }

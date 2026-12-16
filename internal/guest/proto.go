@@ -18,6 +18,10 @@ import (
 // Port は VM 内で待ち受ける vsock のポート。
 const Port = 7000
 
+// SSHProxyPort は remote agent モードで 127.0.0.1:22 への生の中継を待ち受ける
+// vsock のポート。host 側の Tailscale ブリッジだけが接続する。
+const SSHProxyPort = 7001
+
 // Header は接続の最初に送るコマンドの指定。
 type Header struct {
 	Argv []string `json:"argv"`

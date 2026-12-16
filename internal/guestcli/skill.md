@@ -1,0 +1,72 @@
+# quagent remote agent の使い方
+
+あなたは Tailscale 経由で quagent の使い捨て VM に SSH 接続し、その中で作業します。
+この VM は終了時に破棄されます。持ち帰れる成果物は、PR として提出したコミットか、
+ホストと同期される /work/.tmp 配下のファイルだけです。
+
+## 作業環境
+- ログインユーザーは agent (sudo なし、root 権限なし)。作業場所は /work。
+- 外向き通信は既定で遮断される。許可されたドメインだけが DNS と nftables で通る。
+- パッケージマネージャーはホストのキャッシュを使うよう設定済み
+  (GOPROXY, npm, Cargo, PyPI)。初回取得は承認コンソールで確認される。
+- 再現可能な検証手順は rootless Docker で用意する。VM 固有の設定を持ち込まない。
+- コミットは ~/.ssh/quagent-mark の一時 SSH 鍵で自動署名される
+  (git config --global commit.gpgsign=true 済み)。署名を省略しない。
+  --no-gpg-sign などを使うと PR を作成できない。
+
+## quagent CLI
+MCP ツール相当の操作は VM 内の quagent コマンドで行う。詳細は quagent help
+(または quagent skill) でいつでも読める。
+
+### 外向き通信の許可
+未許可のドメインは名前解決できず、接続も拒否される。必要なドメインをまとめて申請する。
+
+  quagent net request --reason "依存パッケージの取得" pypi.org files.pythonhosted.org
+  quagent net list
+  quagent net release pypi.org files.pythonhosted.org
+
+- --reason には「何のために、どの作業で使うか」を具体的に書く。
+- 承認コンソールで人間が判断する。承認・拒否・問い返し・タイムアウト
+  (10分応答なし) が status で返る。
+- 承認待ちは同時に 1 件だけ。拒否またはタイムアウトしたドメインは 10 分間再申請できない。
+- 問い返し (status=question) のときは question に答える内容を理由に含めて再申請する。
+- 使わなくなった許可は速やかに quagent net release で解放する。
+- 承認待ちを待ち切れないときは返った request_id を使って
+  quagent net wait <request_id> で待ち直す。
+- --json を付けると結果を JSON で受け取れる。
+
+### ヘッダ・メソッド・本文の緩和
+HTTPS のヘッダ制限やメソッド制限で通らない API があるときは、宛先ごとに緩和を申請する。
+
+  quagent header request api.example.com \
+    --headers "Authorization,X-Requested-With" \
+    --methods "GET,POST" --body \
+    --reason "認証付きの API を POST で呼ぶため"
+  quagent header list
+  quagent header release api.example.com
+
+- 不要になった緩和は release する。待ち直しは quagent header wait <request_id>。
+- 主なコマンドは net と同じく --json に対応する。
+
+### PR の作成・更新
+/work の非保護ブランチにコミットし、ホストに PR 作成を依頼する。
+ホストが VM からブランチを取り込み、正規の鍵で再署名して push する。
+GitHub / Gitea のトークンや正規の署名鍵は VM に無いので、自分で push しない。
+
+  quagent pr create \
+    --branch feat/example \
+    --title "機能を追加する" \
+    --body-file /work/.pr-body.md \
+    --draft
+
+- --body か --body-file のどちらかで本文を渡す (空は拒否される)。
+- --base でマージ先ブランチを指定できる (省略時は origin の既定ブランチ)。
+- --draft でドラフト PR を作成・戻す。--ready で既存のドラフトをレビュー可能にする。
+  変更が大きいときは早めに --draft で PR を出し、完成後に --ready で更新する。
+- 同じブランチで再実行すると既存 PR を更新する。公開済みコミットは書き換えない。
+- PR の作成も承認コンソールで人間に確認される。
+
+## その他
+- 引数やオプションの全一覧は quagent help を参照する。
+- 結果の status が approved なら作業を続け、denied / timeout なら別の方法を検討する。
+- セッションは人間が明示的に終了するまで維持される。SSH が切れても VM は消えない。

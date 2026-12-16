@@ -653,3 +653,93 @@ func TestHubSectionRoundTrip(t *testing.T) {
 		t.Error("BaseURL が不正")
 	}
 }
+
+func TestRemotePolicyAuthKey(t *testing.T) {
+	t.Setenv("TS_AUTHKEY", "tskey-auth-default")
+	var nilPolicy *RemotePolicy
+	got, err := nilPolicy.AuthKey()
+	if err != nil || got != "tskey-auth-default" {
+		t.Fatalf("nil policy AuthKey = %q, %v; want TS_AUTHKEY", got, err)
+	}
+
+	t.Setenv("MY_TS_KEY", "  tskey-auth-env  ")
+	p := &RemotePolicy{AuthKeyEnv: "MY_TS_KEY"}
+	got, err = p.AuthKey()
+	if err != nil || got != "tskey-auth-env" {
+		t.Fatalf("AuthKey = %q, %v", got, err)
+	}
+
+	f := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(f, []byte("tskey-auth-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p = &RemotePolicy{AuthKeyFile: f}
+	got, err = p.AuthKey()
+	if err != nil || got != "tskey-auth-file" {
+		t.Fatalf("AuthKey file = %q, %v", got, err)
+	}
+
+	p = &RemotePolicy{AuthKeyCommand: []string{"sh", "-c", "printf 'tskey-auth-cmd'"}}
+	got, err = p.AuthKey()
+	if err != nil || got != "tskey-auth-cmd" {
+		t.Fatalf("AuthKey command = %q, %v", got, err)
+	}
+
+	p = &RemotePolicy{AuthKeyEnv: "UNSET_QUAGENT_TS_KEY"}
+	if _, err := p.AuthKey(); err == nil {
+		t.Fatal("unset env should fail")
+	}
+}
+
+func TestRemotePolicyAuthorizedKeys(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".ssh", "authorized_keys"), []byte("# comment\nssh-ed25519 AAAA one\n\nssh-ed25519 BBBB two\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var nilPolicy *RemotePolicy
+	keys, err := nilPolicy.AuthorizedKeysResolved()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 2 || keys[0] != "ssh-ed25519 AAAA one" || keys[1] != "ssh-ed25519 BBBB two" {
+		t.Fatalf("keys = %#v", keys)
+	}
+
+	p := &RemotePolicy{AuthorizedKeys: []string{"ssh-ed25519 CCCC three\nssh-ed25519 DDDD four", " # ignore "}}
+	keys, err = p.AuthorizedKeysResolved()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 2 || keys[0] != "ssh-ed25519 CCCC three" || keys[1] != "ssh-ed25519 DDDD four" {
+		t.Fatalf("inline keys = %#v", keys)
+	}
+
+	f := filepath.Join(t.TempDir(), "keys")
+	if err := os.WriteFile(f, []byte("ssh-ed25519 EEEE five\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p = &RemotePolicy{AuthorizedKeysFile: f}
+	keys, err = p.AuthorizedKeysResolved()
+	if err != nil || len(keys) != 1 || keys[0] != "ssh-ed25519 EEEE five" {
+		t.Fatalf("file keys = %#v, %v", keys, err)
+	}
+
+	p = &RemotePolicy{AuthorizedKeysFile: filepath.Join(t.TempDir(), "missing")}
+	if _, err := p.AuthorizedKeysResolved(); err == nil {
+		t.Fatal("missing file should fail")
+	}
+	p = &RemotePolicy{AuthorizedKeys: []string{"# only comment"}}
+	if _, err := p.AuthorizedKeysResolved(); err == nil {
+		t.Fatal("empty keys should fail")
+	}
+	if got := (&RemotePolicy{}).HostnamePrefixResolved(); got != "quagent" {
+		t.Fatalf("default hostname prefix = %q", got)
+	}
+	if got := (&RemotePolicy{}).SSHPortResolved(); got != 22 {
+		t.Fatalf("default ssh port = %d", got)
+	}
+}
