@@ -17,6 +17,12 @@ func TestRemoteSSHDScript(t *testing.T) {
 		"PermitRootLogin no",
 		"AllowUsers agent",
 		"PubkeyAuthentication yes",
+		"AllowTcpForwarding no",
+		"AllowAgentForwarding no",
+		"AllowStreamLocalForwarding no",
+		"PermitTunnel no",
+		"ForceCommand /usr/local/bin/quagent-remote-command",
+		"__sandbox",
 		"sshd-vsock.socket",
 		"systemctl restart sshd.service",
 	} {

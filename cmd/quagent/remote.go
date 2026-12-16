@@ -36,6 +36,14 @@ func remoteSSHDWriteFile() string {
 set -e
 ssh-keygen -A >/dev/null 2>&1 || true
 install -d -m 0755 /etc/ssh/sshd_config.d
+cat > /usr/local/bin/quagent-remote-command <<'EOF'
+#!/bin/bash
+if [ -n "${SSH_ORIGINAL_COMMAND:-}" ]; then
+  exec /usr/local/bin/quagent-guest __sandbox -- /bin/bash -c "$SSH_ORIGINAL_COMMAND"
+fi
+exec /usr/local/bin/quagent-guest __sandbox -- /bin/bash -l
+EOF
+chmod 0755 /usr/local/bin/quagent-remote-command
 cat > /etc/ssh/sshd_config.d/00-quagent-remote.conf <<'EOF'
 ListenAddress 127.0.0.1
 AddressFamily inet
@@ -46,7 +54,11 @@ AllowUsers agent
 PubkeyAuthentication yes
 PermitEmptyPasswords no
 AllowTcpForwarding no
+AllowAgentForwarding no
+AllowStreamLocalForwarding no
+PermitTunnel no
 X11Forwarding no
+ForceCommand /usr/local/bin/quagent-remote-command
 EOF
 if [ -f /etc/ssh/sshd_config ] && ! grep -q '^Include /etc/ssh/sshd_config.d' /etc/ssh/sshd_config; then
   sed -i '1i Include /etc/ssh/sshd_config.d/*.conf' /etc/ssh/sshd_config
