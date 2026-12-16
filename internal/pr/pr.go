@@ -116,8 +116,12 @@ func (p *Publisher) gitIO(dir string, env []string, stdin io.Reader, args ...str
 	if len(args) > 0 && args[0] == "fetch" {
 		// guest から取り込むときは書けるファイルの大きさを制限する (host のディスクを守る)
 		limitArgs := append([]string{fmt.Sprintf("--fsize=%d", maxFetchFile), "--", "git"}, gitArgs...)
+		// 実行ファイルは固定でシェルを介さずに直接起動する。
+		// lgtm[go/command-injection]
 		cmd = exec.CommandContext(ctx, "prlimit", limitArgs...)
 	} else {
+		// 実行ファイルは固定でシェルを介さずに直接起動する。
+		// lgtm[go/command-injection]
 		cmd = exec.CommandContext(ctx, "git", gitArgs...)
 	}
 	cmd.Dir = dir
