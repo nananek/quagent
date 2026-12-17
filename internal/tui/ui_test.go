@@ -156,6 +156,39 @@ func TestFormMultiByMouse(t *testing.T) {
 	}
 }
 
+func TestFormMultiSelectAllAndNone(t *testing.T) {
+	initial := []string{"a", "b"}
+	var values []string
+	values = append(values, initial...)
+	f := newForm("")
+	f.addMulti("対象", "", &values,
+		option{label: "a", value: "a"},
+		option{label: "b", value: "b"},
+		option{label: "c", value: "c"},
+	)
+	f.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	f.setFocus(0)
+
+	f.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'n'}})
+	if len(values) != 0 {
+		t.Fatalf("n 後 = %v, want []", values)
+	}
+	f.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	if len(values) != 3 || values[0] != "a" || values[1] != "b" || values[2] != "c" {
+		t.Fatalf("a 後 = %v, want [a b c]", values)
+	}
+	f.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'N'}})
+	if len(values) != 0 {
+		t.Errorf("N 後 = %v, want []", values)
+	}
+	help := f.help()
+	for _, want := range []string{"a:全選択", "n:全解除", "Enter:決定"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("ヘルプに %q が無い: %q", want, help)
+		}
+	}
+}
+
 func TestFormConfirmByMouse(t *testing.T) {
 	for _, tc := range []struct {
 		name string
