@@ -45,7 +45,9 @@ import (
 )
 
 type runOpts struct {
-	Repo   string
+	Repo string
+	// Repos は複数リポジトリを横並びに渡すときの指定。空なら Repo を使う。
+	Repos  []string
 	Recipe string
 	CPUs   int
 	MemMiB int
@@ -282,14 +284,23 @@ func run(o runOpts) error {
 			return fmt.Errorf("codex のサブスクリプションを使えない: %w", err)
 		}
 	}
-	var repo string
-	if o.Copy {
-		repo, err = copySource(o.Repo)
-	} else {
-		repo, err = repoRoot(o.Repo)
-	}
+	targets, err := resolveRepoTargets(o.repoInputs(), o.Copy)
 	if err != nil {
 		return err
+	}
+	multi := len(targets) > 1
+	repo := targets[0].Host
+	repoLabel := repo
+	repoName := targets[0].Name
+	hostPaths := make([]string, len(targets))
+	targetNames := make([]string, len(targets))
+	for i, t := range targets {
+		hostPaths[i] = t.Host
+		targetNames[i] = t.Name
+	}
+	if multi {
+		repoLabel = strings.Join(hostPaths, ", ")
+		repoName = strings.Join(targetNames, "+")
 	}
 	img, err := image.Latest(o.Recipe)
 	if err != nil {
@@ -338,7 +349,7 @@ func run(o runOpts) error {
 	// ctl (quagent ctl list / watch) が run を特定できるようにする。古い run には
 	// meta.json が無いので、ctl 側は無くても動くこと。
 	if err := writeRunMeta(work, runMeta{
-		ID: id, Name: filepath.Base(repo), Repo: repo, Agent: o.Agent,
+		ID: id, Name: repoName, Repo: repoLabel, Repos: hostPaths, Agent: o.Agent,
 		Tmux: "quagent-" + filepath.Base(work), PID: os.Getpid(),
 	}); err != nil {
 		logf("meta.json を書けない (ctl list で名前などが出ない): %v", err)
@@ -360,8 +371,8 @@ func run(o runOpts) error {
 	var workImg string
 	var workDiskBytes int64
 	if o.Copy {
-		logf("コピー元の大きさを調べる: %s", repo)
-		size, data, err := workDiskSize(repo, o.WorkSize, o.MountTmp)
+		logf("コピー元の大きさを調べる: %s", repoLabel)
+		size, data, err := workDiskSizeMany(hostPaths, o.WorkSize, o.MountTmp && !multi)
 		if err != nil {
 			return err
 		}
@@ -372,10 +383,14 @@ func run(o runOpts) error {
 		workImg, workDiskBytes = img, size
 		disks = append(disks, vm.DataDisk{Serial: workSerial, Path: img, Format: "qcow2"})
 		logf("%s を VM の /work (容量 %s、実データ %s) へコピーする (host の原本は変更しない)",
-			repo, humanBytes(size), humanBytes(data))
+			repoLabel, humanBytes(size), humanBytes(data))
 	}
 	if o.MountTmp {
-		dir, img, err := prepareTmpAt(repo, work, !o.Copy)
+		tmpSrc, err := tmpSourceDir(targets)
+		if err != nil {
+			return err
+		}
+		dir, img, err := prepareTmpAt(tmpSrc, work, !o.Copy && !multi)
 		if err != nil {
 			return err
 		}
@@ -889,21 +904,10 @@ runcmd:
 	if o.Copy {
 		publisher = unavailablePublisher{reason: "「そのままコピー (--copy)」で起動しているので PR を作れない。git の履歴を渡すなら --copy を外す"}
 	} else {
-		forge, err := newPRForge(cfg, repo)
+		publisher, err = newWorkspacePublisher(cfg, targets, work, g, protected, string(markPub), o.PRApproval, con)
 		if err != nil {
 			return err
 		}
-		p := &pr.Publisher{
-			Repo: repo, Work: work, Protected: protected, Forge: forge,
-			GuestURL: g.gitURL(), GitConfig: []string{"protocol.ext.allow=always"},
-			MarkPub: strings.TrimSpace(string(markPub)), MinInterval: 10 * time.Second,
-		}
-		if o.PRApproval {
-			p.Approve = func(req pr.Request) error {
-				return con.AskPR(console.PRInfo{Branch: req.Branch, Base: req.Base, Title: req.Title, Body: req.Body, Draft: req.Draft})
-			}
-		}
-		publisher = p
 	}
 	// 外部ツールは通常エージェントには MCP で、remote agent には CLI で渡す。
 	// どちらも同じレジストリを見るため、選択の差し替えが両方へ効く。
@@ -945,17 +949,21 @@ runcmd:
 	}
 
 	if o.Copy {
-		logf("ディレクトリを /work へコピー: %s", repo)
-		st, err := copyDir(g, repo, tmpDir != "")
-		if err != nil {
-			return err
+		for _, t := range targets {
+			logf("ディレクトリを %s へコピー: %s", t.GuestPath, t.Host)
+			st, err := copyDirTo(g, t.Host, t.GuestPath, tmpDir != "" && !multi)
+			if err != nil {
+				return err
+			}
+			logf("%s へ %d ファイル / %d ディレクトリ / %d リンク (%s) をコピーした (スキップ: %d)",
+				t.GuestPath, st.Files, st.Dirs, st.Links, humanBytes(st.Bytes), st.Skipped)
 		}
-		logf("/work へ %d ファイル / %d ディレクトリ / %d リンク (%s) をコピーした (スキップ: %d)",
-			st.Files, st.Dirs, st.Links, humanBytes(st.Bytes), st.Skipped)
 	} else {
-		logf("repo を /work へコピー: %s", repo)
-		if err := copyRepo(g, repo, work, markKey, o.LocalHead); err != nil {
-			return err
+		for _, t := range targets {
+			logf("repo を %s へコピー: %s", t.GuestPath, t.Host)
+			if err := copyRepoTo(g, t.Host, t.GuestPath, work, markKey, o.LocalHead); err != nil {
+				return err
+			}
 		}
 	}
 	if tmpDir != "" {
@@ -1024,7 +1032,7 @@ runcmd:
 	themeFile := filepath.Join(work, "theme")
 	// Web 遠隔操作 (hub) への登録。登録はオプトインで、hub が居なくても run は続ける。
 	if o.Hub {
-		reg, err := hubRegister(session, work, repo, o.Agent, themeFile)
+		reg, err := hubRegisterAs(session, work, repoName, repoLabel, o.Agent, themeFile)
 		if err != nil {
 			logf("hub に登録できない: %v (quagent hub を起動してから再実行すると遠隔操作できる)", err)
 		} else {
@@ -1526,13 +1534,17 @@ func holdWindowName(pane string) func() {
 // hubRegister は Web 遠隔操作 (hub) にセッションを登録する。hub の socket が無ければ
 // エラーを返す (呼び出し側は警告して続行する)。
 func hubRegister(session, work, repo, agent, themeFile string) (*hub.Registration, error) {
+	return hubRegisterAs(session, work, filepath.Base(repo), repo, agent, themeFile)
+}
+
+func hubRegisterAs(session, work, name, repo, agent, themeFile string) (*hub.Registration, error) {
 	sock := paths.HubSocket()
 	if _, err := os.Stat(sock); err != nil {
 		return nil, fmt.Errorf("hub の socket が無い (%s)", sock)
 	}
 	req := hub.Request{
 		ID:        filepath.Base(work),
-		Name:      filepath.Base(repo),
+		Name:      name,
 		Repo:      repo,
 		Agent:     agent,
 		Session:   session,
@@ -1757,12 +1769,19 @@ func (p unavailablePublisher) Publish(pr.Request) (pr.Result, error) {
 }
 
 // copyRepo は host で checkout しているブランチを履歴ごと (git bundle) VM の /work に
-// 取り込み、同じ名前で checkout する。渡すのはそのブランチと origin の remote-tracking
-// (origin に公開済みのもの) だけで、ほかのローカルブランチやタグは渡さない。ブランチの
-// 先頭は既定では upstream (fetch 済みのもの) で、未 push のコミットは VM に見せない
-// (localHead のときだけローカルの先頭)。未コミットの変更も渡らない。/work が空でなくても
-// 取り込めるよう clone ではなく init + fetch にする (.tmp のマウント先があってもよい)。
+// 取り込み、同じ名前で checkout する。単一リポジトリ用の従来の入口。
 func copyRepo(g vmGuest, repo, work, markKey string, localHead bool) error {
+	return copyRepoTo(g, repo, "/work", work, markKey, localHead)
+}
+
+// copyRepoTo は host で checkout しているブランチを履歴ごと (git bundle) VM の
+// guestDir に取り込み、同じ名前で checkout する。渡すのはそのブランチと origin の
+// remote-tracking (origin に公開済みのもの) だけで、ほかのローカルブランチやタグは
+// 渡さない。ブランチの先頭は既定では upstream (fetch 済みのもの) で、未 push の
+// コミットは VM に見せない (localHead のときだけローカルの先頭)。未コミットの変更も
+// 渡らない。guestDir が空でなくても取り込めるよう clone ではなく init + fetch にする
+// (.tmp のマウント先があってもよい)。
+func copyRepoTo(g vmGuest, repo, guestDir, work, markKey string, localHead bool) error {
 	src, dst, checkout, err := pickHead(repo, localHead)
 	if err != nil {
 		return err
@@ -1810,6 +1829,10 @@ func copyRepo(g vmGuest, repo, work, markKey string, localHead bool) error {
 	if len(shallow) > 0 {
 		shallowCmd = "printf '%s' " + shellQuote(string(shallow)) + " > .git/shallow\n"
 	}
+	enter := "cd /work"
+	if guestDir != "/work" {
+		enter = "mkdir -p " + shellQuote(guestDir) + "\ncd " + shellQuote(guestDir)
+	}
 	script := `set -e
 git config --global user.name ` + shellQuote(name) + `
 git config --global user.email ` + shellQuote(email) + `
@@ -1818,13 +1841,15 @@ git config --global user.signingkey ~/.ssh/quagent-mark
 git config --global gpg.ssh.allowedSignersFile ~/.ssh/quagent-allowed-signers
 git config --global commit.gpgsign true
 git config --global tag.gpgsign false
-cd /work
+` + enter + `
 git init -q -b quagent-init
+git config user.name ` + shellQuote(name) + `
+git config user.email ` + shellQuote(email) + `
 ` + shallowCmd + `git fetch -q /tmp/repo.bundle '+refs/remotes/*:refs/remotes/*' ` + shellQuote("+"+src+":"+dst) + `
 git checkout -q ` + checkout + `
 rm /tmp/repo.bundle`
 	if out, err := g.sh(script, nil); err != nil {
-		return fmt.Errorf("VM 内での取り込みに失敗: %v: %s", err, out)
+		return fmt.Errorf("VM 内での取り込みに失敗 (%s): %v: %s", guestDir, err, out)
 	}
 	return nil
 }

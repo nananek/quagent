@@ -41,6 +41,9 @@ const (
 
 // Request はエージェントからの PR 作成・更新の依頼。
 type Request struct {
+	// Repo は複数リポジトリを /work/<名前> に渡したときのディレクトリ名。
+	// 単一リポジトリのときは空。
+	Repo   string
 	Branch string
 	Title  string
 	Body   string
@@ -53,6 +56,7 @@ type Request struct {
 
 // Result は依頼の結果。
 type Result struct {
+	Repo    string `json:"repo,omitempty"`
 	URL     string `json:"url,omitempty"`
 	Branch  string `json:"branch"`
 	Base    string `json:"base"`
@@ -150,6 +154,9 @@ func (p *Publisher) prepare() error {
 	}
 	if p.MarkPub == "" {
 		return fmt.Errorf("捨て鍵の公開鍵 (MarkPub) が無い")
+	}
+	if err := os.MkdirAll(p.Work, 0o700); err != nil {
+		return err
 	}
 	bare := filepath.Join(p.Work, "pr.git")
 	if _, err := p.git(p.Work, "init", "-q", "--bare", bare); err != nil {

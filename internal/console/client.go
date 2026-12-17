@@ -438,6 +438,9 @@ func (m model) handleSocketMsg(msg Msg) model {
 				}
 			case "prrequest":
 				entry.Target = fmt.Sprintf("%s → %s: %s", q.Branch, q.Base, q.Title)
+				if q.Repo != "" {
+					entry.Target = q.Repo + ": " + entry.Target
+				}
 				switch msg.Status {
 				case access.Approved:
 					entry.Result = "承認して push した"
@@ -1430,6 +1433,9 @@ func (m model) renderPendingTab(availHeight int) string {
 	case "clip":
 		sb.WriteString(Sanitize(r.Text) + "\n")
 	case "prrequest":
+		if r.Repo != "" {
+			sb.WriteString(fmt.Sprintf("%s %s\n", styleLabel.Render("リポジトリ:"), Sanitize(r.Repo)))
+		}
 		sb.WriteString(fmt.Sprintf("%s %s → %s\n", styleLabel.Render("ブランチ:"), Sanitize(r.Branch), Sanitize(r.Base)))
 		if r.Draft != nil {
 			state := "解除して通常の PR にする"

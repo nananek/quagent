@@ -97,8 +97,13 @@ func (g vmGuest) interactiveArgv(script, termTheme, themeFile string) []string {
 // gitURL は VM の /work を git で取り込むための URL (ext:: 転送で vsock を通す)。
 // 使うときは -c protocol.ext.allow=always が要る。
 func (g vmGuest) gitURL() string {
+	return g.gitURLAt("/work")
+}
+
+// gitURLAt は VM 内の guestDir を git で取り込むための URL を返す。
+func (g vmGuest) gitURLAt(guestDir string) string {
 	esc := func(s string) string { return strings.NewReplacer("%", "%%", " ", "% ").Replace(s) }
-	return fmt.Sprintf("ext::%s %s %d -- %%S /work", esc(g.self), execCommand, g.cid)
+	return fmt.Sprintf("ext::%s %s %d -- %%S %s", esc(g.self), execCommand, g.cid, esc(guestDir))
 }
 
 // cmdExec / cmdAttach は

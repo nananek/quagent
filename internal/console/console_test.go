@@ -91,8 +91,8 @@ func TestAskPR(t *testing.T) {
 		}
 	}
 
-	errCh, req := ask(PRInfo{Branch: "feature", Base: "main", Title: "t", Body: "b"})
-	if req.Branch != "feature" || req.Base != "main" || req.Title != "t" {
+	errCh, req := ask(PRInfo{Repo: "api", Branch: "feature", Base: "main", Title: "t", Body: "b"})
+	if req.Repo != "api" || req.Branch != "feature" || req.Base != "main" || req.Title != "t" {
 		t.Fatalf("承認に渡す内容が違う: %+v", req)
 	}
 	if err := enc.Encode(Msg{Type: "prdecide", ID: req.ID, Status: access.Approved}); err != nil {

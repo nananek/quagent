@@ -180,6 +180,95 @@ func TestDefaultTarget(t *testing.T) {
 	}
 }
 
+func TestTargetOptions(t *testing.T) {
+	// カレントが git リポジトリなら、カレント自身を初期選択する。
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "init", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	opts, defaults := targetOptions(repo)
+	if len(opts) != 2 || opts[0].value != repo || opts[1].value != filepath.Join(repo, "src") {
+		t.Fatalf("opts = %+v", opts)
+	}
+	if len(defaults) != 1 || defaults[0] != repo {
+		t.Fatalf("defaults = %v", defaults)
+	}
+
+	// 親ディレクトリでは、直下の git リポジトリをすべて初期選択する。
+	base := t.TempDir()
+	var children []string
+	for _, name := range []string{"one", "two"} {
+		dir := filepath.Join(base, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("git", "init", dir).CombinedOutput(); err != nil {
+			t.Fatalf("git init %s: %v: %s", dir, err, out)
+		}
+		children = append(children, dir)
+	}
+	if err := os.MkdirAll(filepath.Join(base, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	opts, defaults = targetOptions(base)
+	if len(opts) != 4 {
+		t.Fatalf("親の選択肢 = %+v", opts)
+	}
+	if len(defaults) != 2 || defaults[0] != children[0] || defaults[1] != children[1] {
+		t.Fatalf("親の初期選択 = %v", defaults)
+	}
+}
+
+func TestTargetOptionsSanitizesNamesAndSkipsSymlinks(t *testing.T) {
+	base := t.TempDir()
+	evil := "evil\x1b[2J\u202e\nnext"
+	if err := os.Mkdir(filepath.Join(base, evil), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	if out, err := exec.Command("git", "init", outside).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	if err := os.Symlink(outside, filepath.Join(base, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	opts, defaults := targetOptions(base)
+	for _, o := range opts {
+		for _, bad := range []string{"\x1b", "\u202e", "\n"} {
+			if strings.Contains(o.label, bad) {
+				t.Errorf("ラベルに生の制御文字 %q が残る: %q", bad, o.label)
+			}
+		}
+		if o.value == filepath.Join(base, "linked") || o.value == outside {
+			t.Errorf("シンボリックリンク先が選択肢に出た: %+v", o)
+		}
+	}
+	for _, d := range defaults {
+		if d == outside || d == filepath.Join(base, "linked") {
+			t.Errorf("シンボリックリンク先が初期選択された: %v", defaults)
+		}
+	}
+}
+
+func TestDefaultTargetWorkspaceDir(t *testing.T) {
+	base := t.TempDir()
+	for _, name := range []string{"one", "two"} {
+		dir := filepath.Join(base, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("git", "init", dir).CombinedOutput(); err != nil {
+			t.Fatalf("git init %s: %v: %s", dir, err, out)
+		}
+	}
+	if got, copyMode := defaultTarget(base, Launch{}); got != base || copyMode {
+		t.Errorf("親ディレクトリ: got (%q, %v), want (%q, false)", got, copyMode, base)
+	}
+}
+
 func TestHasAnyImage(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	// 初期状態: イメージなし

@@ -86,6 +86,7 @@ type HeaderListResult struct {
 
 // PRRequest は PR 作成・更新の依頼。
 type PRRequest struct {
+	Repo   string `json:"repo,omitempty"`
 	Branch string `json:"branch"`
 	Title  string `json:"title"`
 	Body   string `json:"body"`
@@ -257,7 +258,7 @@ func Handler(m *access.Manager, pub PRPublisher, logf func(string), tools *extto
 			return
 		}
 		res, err := pub.Publish(pr.Request{
-			Branch: in.Branch, Title: in.Title, Body: in.Body, Base: in.Base, Draft: in.Draft,
+			Repo: in.Repo, Branch: in.Branch, Title: in.Title, Body: in.Body, Base: in.Base, Draft: in.Draft,
 		})
 		if err != nil {
 			logf("PR の作成に失敗 (" + in.Branch + "): " + err.Error())

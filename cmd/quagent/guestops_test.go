@@ -173,6 +173,16 @@ func TestVMGuestGitURL(t *testing.T) {
 	}
 }
 
+func TestVMGuestGitURLAt(t *testing.T) {
+	g := vmGuest{cid: 5, self: "/path with spaces/%quagent"}
+	if got, want := g.gitURLAt("/work/my repo"), "ext::/path% with% spaces/%%quagent __exec 5 -- %S /work/my% repo"; got != want {
+		t.Errorf("gitURLAt = %q, want %q", got, want)
+	}
+	if got, want := g.gitURLAt("/work"), g.gitURL(); got != want {
+		t.Errorf("gitURLAt(/work) = %q, gitURL() = %q", got, want)
+	}
+}
+
 func TestCheckStatic(t *testing.T) {
 	// 存在しないファイル
 	if err := checkStatic(filepath.Join(t.TempDir(), "nonexistent")); err == nil {

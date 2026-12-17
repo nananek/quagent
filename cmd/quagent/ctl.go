@@ -49,12 +49,13 @@ func ctlExitCode(err error) int {
 // runMeta は run の作業ディレクトリに置く meta.json。古い run には無いので、
 // 読めなくても ctl は動くこと。
 type runMeta struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Repo  string `json:"repo"`
-	Agent string `json:"agent"`
-	Tmux  string `json:"tmux"`
-	PID   int    `json:"pid"`
+	ID    string   `json:"id"`
+	Name  string   `json:"name"`
+	Repo  string   `json:"repo"`
+	Repos []string `json:"repos,omitempty"`
+	Agent string   `json:"agent"`
+	Tmux  string   `json:"tmux"`
+	PID   int      `json:"pid"`
 }
 
 // runEntry は RunsDir の 1 つの run。
@@ -214,15 +215,16 @@ func ctlList(w io.Writer, args []string) error {
 		enc := json.NewEncoder(w)
 		for _, r := range runs {
 			row := struct {
-				ID    string `json:"id"`
-				Alive bool   `json:"alive"`
-				Name  string `json:"name,omitempty"`
-				Repo  string `json:"repo,omitempty"`
-				Agent string `json:"agent,omitempty"`
-				Tmux  string `json:"tmux,omitempty"`
-				PID   int    `json:"pid,omitempty"`
+				ID    string   `json:"id"`
+				Alive bool     `json:"alive"`
+				Name  string   `json:"name,omitempty"`
+				Repo  string   `json:"repo,omitempty"`
+				Repos []string `json:"repos,omitempty"`
+				Agent string   `json:"agent,omitempty"`
+				Tmux  string   `json:"tmux,omitempty"`
+				PID   int      `json:"pid,omitempty"`
 			}{
-				ID: r.ID, Alive: r.Alive, Name: r.Meta.Name, Repo: r.Meta.Repo,
+				ID: r.ID, Alive: r.Alive, Name: r.Meta.Name, Repo: r.Meta.Repo, Repos: r.Meta.Repos,
 				Agent: r.Meta.Agent, Tmux: r.Meta.Tmux, PID: r.Meta.PID,
 			}
 			if err := enc.Encode(row); err != nil {
@@ -434,8 +436,12 @@ func ctlEventLine(m console.Msg) string {
 		return fmt.Sprintf("[%s] %sid=%d  %s  %s  %s", now(), kind("relax"), m.ID,
 			console.Sanitize(m.RelaxHost), console.Sanitize(strings.Join(extra, " ")), console.Sanitize(m.Reason))
 	case "prrequest":
-		return fmt.Sprintf("[%s] %sid=%d  %s -> %s  %q", now(), kind("pr"), m.ID,
-			console.Sanitize(m.Branch), console.Sanitize(m.Base), console.Sanitize(m.Title))
+		repo := ""
+		if m.Repo != "" {
+			repo = console.Sanitize(m.Repo) + "  "
+		}
+		return fmt.Sprintf("[%s] %sid=%d  %s%s -> %s  %q", now(), kind("pr"), m.ID,
+			repo, console.Sanitize(m.Branch), console.Sanitize(m.Base), console.Sanitize(m.Title))
 	case "dockerrequest":
 		return fmt.Sprintf("[%s] %sid=%d  %s/%s:%s", now(), kind("docker"), m.ID,
 			console.Sanitize(m.DockerRegistry), console.Sanitize(m.DockerRepository), console.Sanitize(m.DockerReference))

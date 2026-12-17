@@ -389,6 +389,7 @@ func runPR(args []string, o Options) error {
 		return fmt.Errorf("pr: 不明なサブコマンド %q (create)", args[0])
 	}
 	fs := newFlags("pr create", o)
+	repo := fs.String("repo", "", "PR にするリポジトリ (/work 下のディレクトリ名。複数リポジトリのとき必要)")
 	branch := fs.String("branch", "", "PR にする /work のブランチ")
 	title := fs.String("title", "", "PR タイトル")
 	body := fs.String("body", "", "PR 本文")
@@ -433,7 +434,7 @@ func runPR(args []string, o Options) error {
 		return err
 	}
 	res, err := cl.PRCreate(control.PRRequest{
-		Branch: *branch, Title: *title, Body: text, Base: *base, Draft: draftPtr,
+		Repo: *repo, Branch: *branch, Title: *title, Body: text, Base: *base, Draft: draftPtr,
 	})
 	if err != nil {
 		return err
@@ -448,6 +449,9 @@ func runPR(args []string, o Options) error {
 	state := ""
 	if res.Draft {
 		state = " (ドラフト)"
+	}
+	if res.Repo != "" {
+		fmt.Fprintf(o.Stdout, "repo: %s\n", res.Repo)
 	}
 	fmt.Fprintf(o.Stdout, "PR を%s: %s%s\nbranch: %s\nbase: %s\nsigned: %d commits\n", verb, res.URL, state, res.Branch, res.Base, res.Signed)
 	return nil

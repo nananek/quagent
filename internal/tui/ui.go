@@ -87,8 +87,9 @@ type field struct {
 
 	yes, no string
 
-	validate func(string) error
-	err      error
+	validate       func(string) error
+	validateValues func([]string) error
+	err            error
 }
 
 var (
@@ -138,6 +139,13 @@ func (f *form) addMulti(title, desc string, values *[]string, opts ...option) *f
 		}
 	}
 	f.fields = append(f.fields, fl)
+	return fl
+}
+
+// addMultiCheck は複数選択の項目を足す。validate は選択内容の検証に使う。
+func (f *form) addMultiCheck(title, desc string, values *[]string, validate func([]string) error, opts ...option) *field {
+	fl := f.addMulti(title, desc, values, opts...)
+	fl.validateValues = validate
 	return fl
 }
 
@@ -632,6 +640,9 @@ func (fl *field) commit() {
 
 func (fl *field) check() error {
 	fl.commit()
+	if fl.kind == fieldMulti && fl.validateValues != nil && fl.values != nil {
+		return fl.validateValues(*fl.values)
+	}
 	if fl.validate == nil {
 		return nil
 	}

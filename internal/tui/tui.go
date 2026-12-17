@@ -15,6 +15,7 @@ import (
 
 	"github.com/nananek/quagent/internal/access"
 	"github.com/nananek/quagent/internal/config"
+	"github.com/nananek/quagent/internal/console"
 	"github.com/nananek/quagent/internal/image"
 	"github.com/nananek/quagent/internal/paths"
 	"github.com/nananek/quagent/internal/proxycache"
@@ -22,10 +23,13 @@ import (
 
 // Launch は TUI で決めた起動設定。
 type Launch struct {
-	Repo   string `json:"repo"`
-	Recipe string `json:"recipe"`
-	CPUs   int    `json:"cpus"`
-	MemMiB int    `json:"mem_mib"`
+	Repo string `json:"repo"`
+	// Repos は複数リポジトリを /work/<名前> に横並びに渡すときの指定。
+	// 単一リポジトリのときは空で Repo を使う。
+	Repos  []string `json:"repos,omitempty"`
+	Recipe string   `json:"recipe"`
+	CPUs   int      `json:"cpus"`
+	MemMiB int      `json:"mem_mib"`
 	// MountTmp は repo の .tmp と VM の /work/.tmp を受け渡す。
 	MountTmp bool `json:"mount_tmp"`
 	// Copy は git の履歴ではなく、Repo のディレクトリをそのまま /work へコピーする。
@@ -359,7 +363,91 @@ func defaultTarget(cwd string, saved Launch) (repo string, copyMode bool) {
 	if top := gitTop(cwd); top != "" {
 		return top, false
 	}
+	// git 管理外でも直下に git リポジトリが並ぶワークスペースなら git モード。
+	if len(gitTargets(cwd)) > 0 {
+		return cwd, false
+	}
 	return cwd, true
+}
+
+// gitTargets は dir が git リポジトリならその toplevel、そうでなければ直下の
+// git リポジトリの toplevel を返す。直下の探索ではシンボリックリンクを辿らない。
+func gitTargets(dir string) []string {
+	if top := gitTop(dir); top != "" {
+		return []string{top}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var roots []string
+	seen := map[string]bool{}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		child := filepath.Join(dir, e.Name())
+		top := gitTop(child)
+		if top != "" && !seen[top] {
+			seen[top] = true
+			roots = append(roots, top)
+		}
+	}
+	return roots
+}
+
+// safeOptionLabel はファイル名由来の文字列を TUI の 1 行ラベルに安全な形にする。
+func safeOptionLabel(s string) string {
+	s = console.Sanitize(s)
+	return strings.ReplaceAll(s, "\n", `\n`)
+}
+
+// launchTargets は保存済みの起動設定から対象ディレクトリ一覧を返す。
+func launchTargets(l Launch) []string {
+	if len(l.Repos) > 0 {
+		return l.Repos
+	}
+	if l.Repo != "" {
+		return []string{l.Repo}
+	}
+	return nil
+}
+
+// targetOptions は TUI の「対象ディレクトリ」に並べるチェック項目を作る。
+// カレントディレクトリ自身と、その直下のディレクトリ (隠しディレクトリを除く)
+// を選択肢にし、初期選択を返す。
+func targetOptions(cwd string) (opts []option, defaults []string) {
+	cwd, _ = filepath.Abs(cwd)
+	opts = append(opts, option{label: ". (カレントディレクトリ)", value: cwd})
+	var gitChildren []string
+	if entries, err := os.ReadDir(cwd); err == nil {
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".") || !e.IsDir() {
+				continue
+			}
+			child := filepath.Join(cwd, e.Name())
+			label := safeOptionLabel(e.Name()) + "/"
+			if gitTop(child) != "" {
+				label += " (git リポジトリ)"
+				gitChildren = append(gitChildren, child)
+			}
+			opts = append(opts, option{label: label, value: child})
+		}
+	}
+	if gitTop(cwd) != "" {
+		return opts, []string{cwd}
+	}
+	if len(gitChildren) > 0 {
+		return opts, gitChildren
+	}
+	return opts, []string{cwd}
+}
+
+func appendUnique(list []string, s string) []string {
+	if slices.Contains(list, s) {
+		return list
+	}
+	return append(list, s)
 }
 
 // recipeOptions は焼けるレシピの選択肢を返す。焼いていないレシピは目立たせない。
@@ -401,8 +489,10 @@ func startForm(agents []string, tools []config.ExternalTool) (Launch, error) {
 	for _, a := range agents {
 		agentOpts = append(agentOpts, option{label: agentLabel(a), value: a})
 	}
-	if cwd, err := os.Getwd(); err == nil {
+	cwd, cwdErr := os.Getwd()
+	if cwdErr == nil {
 		l.Repo, l.Copy = defaultTarget(cwd, l)
+		l.Repos = nil
 	}
 	opts, err := recipeOptions()
 	if err != nil {
@@ -439,16 +529,31 @@ func startForm(agents []string, tools []config.ExternalTool) (Launch, error) {
 		option{"git の履歴ごと (未コミットの変更は渡さない)", "git", false},
 		option{"ディレクトリをそのままコピー (DB やアップロードも含む)", "copy", false},
 	)
-	f.addInput("対象ディレクトリ", "VM の /work に渡すディレクトリ", &l.Repo, func(s string) error {
-		fi, err := os.Stat(s)
-		if err != nil || !fi.IsDir() {
-			return fmt.Errorf("ディレクトリではない")
+	var targetOpts []option
+	var selectedTargets []string
+	if cwdErr == nil {
+		targetOpts, selectedTargets = targetOptions(cwd)
+	} else {
+		for _, p := range launchTargets(l) {
+			targetOpts = append(targetOpts, option{label: safeOptionLabel(p), value: p})
+			selectedTargets = append(selectedTargets, p)
 		}
-		if mode == "git" && gitTop(s) == "" {
-			return fmt.Errorf("git repo ではない。そのままコピーするなら「渡し方」を切り替える")
+	}
+	f.addMultiCheck("対象ディレクトリ", "VM の /work に渡すディレクトリ (カレント下のチェックで選択。複数なら /work/<名前> に並べる)", &selectedTargets, func(paths []string) error {
+		if len(paths) == 0 {
+			return fmt.Errorf("ディレクトリを 1 つ以上選ぶ")
+		}
+		for _, p := range paths {
+			fi, err := os.Stat(p)
+			if err != nil || !fi.IsDir() {
+				return fmt.Errorf("%s: ディレクトリではない", p)
+			}
+			if mode == "git" && len(gitTargets(p)) == 0 {
+				return fmt.Errorf("%s: git repo ではない。そのままコピーするなら「渡し方」を切り替える", p)
+			}
 		}
 		return nil
-	})
+	}, targetOpts...)
 	f.addMulti("PR の作成", "エージェントの create_pull_request を承認コンソールで確認してから push する", &prApproval,
 		option{"PR を承認制にする", "pr", false},
 	)
@@ -484,17 +589,30 @@ func startForm(agents []string, tools []config.ExternalTool) (Launch, error) {
 
 	l.Copy = mode == "copy"
 	l.WorkSize = strings.TrimSpace(workSize)
-	if l.Copy {
-		if abs, err := filepath.Abs(l.Repo); err == nil {
-			l.Repo = abs
+	var resolved []string
+	for _, p := range selectedTargets {
+		if l.Copy {
+			if abs, err := filepath.Abs(p); err == nil {
+				p = abs
+			}
+			resolved = appendUnique(resolved, p)
+			continue
 		}
+		for _, root := range gitTargets(p) {
+			resolved = appendUnique(resolved, root)
+		}
+	}
+	if len(resolved) == 0 {
+		fmt.Println("git repo ではない。そのままコピーするなら「渡し方」を切り替える。")
+		pause()
+		return Launch{}, errBack
+	}
+	if len(resolved) == 1 {
+		l.Repo = resolved[0]
+		l.Repos = nil
 	} else {
-		l.Repo = gitTop(l.Repo)
-		if l.Repo == "" {
-			fmt.Println("git repo ではない。そのままコピーするなら「渡し方」を切り替える。")
-			pause()
-			return Launch{}, errBack
-		}
+		l.Repo = resolved[0]
+		l.Repos = resolved
 	}
 	l.MountTmp = slices.Contains(extras, "tmp")
 	l.NestedVirt = slices.Contains(extras, "nested")
