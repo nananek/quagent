@@ -70,14 +70,23 @@ func TestParseOutput(t *testing.T) {
 	}
 }
 
+// isolateTmux は利用者の tmux サーバーに触れないよう、TMUX を空にして
+// 専用の TMUX_TMPDIR を使う。TMUX が残っていると tmux は TMUX_TMPDIR を
+// 無視し、利用中のサーバー (kill-server を含む) に接続してしまう。
+func isolateTmux(t *testing.T) {
+	t.Helper()
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_PANE", "")
+	t.Setenv("TMUX_TMPDIR", t.TempDir())
+}
+
 // TestControlClient は実物の tmux で control mode クライアントを検証する。
 // tmux が無い環境ではスキップする。
 func TestControlClient(t *testing.T) {
 	if _, err := exec.LookPath(tmuxBinary); err != nil {
 		t.Skip("tmux が無いのでスキップ")
 	}
-	// 専用の tmux サーバーを使う (利用者のセッションに触らない)。
-	t.Setenv("TMUX_TMPDIR", t.TempDir())
+	isolateTmux(t)
 	// TERM が無い環境 (CI など) でも tmux が動くようにしておく。
 	if os.Getenv("TERM") == "" {
 		t.Setenv("TERM", "xterm-256color")
@@ -141,7 +150,7 @@ func TestControlClientPaste(t *testing.T) {
 	if _, err := exec.LookPath(tmuxBinary); err != nil {
 		t.Skip("tmux が無いのでスキップ")
 	}
-	t.Setenv("TMUX_TMPDIR", t.TempDir())
+	isolateTmux(t)
 	if os.Getenv("TERM") == "" {
 		t.Setenv("TERM", "xterm-256color")
 	}
