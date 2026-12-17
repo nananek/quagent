@@ -44,6 +44,7 @@ type Msg struct {
 	Error string `json:"error,omitempty"`
 
 	// PR の作成承認 (prrequest / prsettled) の内容。
+	Repo   string `json:"repo,omitempty"`
 	Branch string `json:"branch,omitempty"`
 	Base   string `json:"base,omitempty"`
 	Title  string `json:"title,omitempty"`
@@ -155,6 +156,9 @@ const maxBatchReview = 10
 
 // PRInfo は承認コンソールに諮る PR 作成の内容。
 type PRInfo struct {
+	// Repo は複数リポジトリのうちどのリポジトリか (/work 下のディレクトリ名)。
+	// 単一リポジトリのときは空。
+	Repo   string
 	Branch string
 	Base   string
 	Title  string
@@ -434,7 +438,7 @@ func (s *Server) settlePR(id int, status access.Status) {
 }
 
 func prRequestMsg(r *prRequest) Msg {
-	return Msg{Type: "prrequest", ID: r.id, Branch: r.info.Branch, Base: r.info.Base,
+	return Msg{Type: "prrequest", ID: r.id, Repo: r.info.Repo, Branch: r.info.Branch, Base: r.info.Base,
 		Title: r.info.Title, Body: r.info.Body, Draft: r.info.Draft,
 		Deadline: r.created.Add(access.DecisionTimeout).Format("15:04:05")}
 }

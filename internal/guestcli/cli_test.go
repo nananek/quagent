@@ -194,10 +194,10 @@ func TestPRCreateFlags(t *testing.T) {
 	}
 	var out bytes.Buffer
 	o.Stdout = &out
-	if err := Run([]string{"pr", "create", "--branch", "feat/x", "--title", "title", "--body-file", bodyFile, "--draft"}, o); err != nil {
+	if err := Run([]string{"pr", "create", "--repo", "api", "--branch", "feat/x", "--title", "title", "--body-file", bodyFile, "--draft"}, o); err != nil {
 		t.Fatal(err)
 	}
-	if got.Branch != "feat/x" || got.Title != "title" || got.Body != "body text\n" || got.Draft == nil || !*got.Draft {
+	if got.Repo != "api" || got.Branch != "feat/x" || got.Title != "title" || got.Body != "body text\n" || got.Draft == nil || !*got.Draft {
 		t.Fatalf("pr request = %+v", got)
 	}
 	if !strings.Contains(out.String(), "https://example.com/pr/1") {

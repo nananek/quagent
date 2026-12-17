@@ -180,6 +180,29 @@ func TestDefaultTarget(t *testing.T) {
 	}
 }
 
+func TestSplitTargetInput(t *testing.T) {
+	got := splitTargetInput(" /a/repo1 , /b/repo2 ,, ")
+	if len(got) != 2 || got[0] != "/a/repo1" || got[1] != "/b/repo2" {
+		t.Fatalf("splitTargetInput = %v", got)
+	}
+}
+
+func TestDefaultTargetWorkspaceDir(t *testing.T) {
+	base := t.TempDir()
+	for _, name := range []string{"one", "two"} {
+		dir := filepath.Join(base, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := exec.Command("git", "init", dir).CombinedOutput(); err != nil {
+			t.Fatalf("git init %s: %v: %s", dir, err, out)
+		}
+	}
+	if got, copyMode := defaultTarget(base, Launch{}); got != base || copyMode {
+		t.Errorf("親ディレクトリ: got (%q, %v), want (%q, false)", got, copyMode, base)
+	}
+}
+
 func TestHasAnyImage(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	// 初期状態: イメージなし

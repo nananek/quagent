@@ -124,12 +124,12 @@ func TestPRCreate(t *testing.T) {
 	h, _, pub := newTestHandler(t)
 	draft := true
 	rec := doJSON(t, h, http.MethodPost, Prefix+"/pr/create", PRRequest{
-		Branch: "feat/x", Title: "add", Body: "body", Base: "main", Draft: &draft,
+		Repo: "api", Branch: "feat/x", Title: "add", Body: "body", Base: "main", Draft: &draft,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if pub.got.Branch != "feat/x" || pub.got.Title != "add" || pub.got.Base != "main" || pub.got.Draft == nil || !*pub.got.Draft {
+	if pub.got.Repo != "api" || pub.got.Branch != "feat/x" || pub.got.Title != "add" || pub.got.Base != "main" || pub.got.Draft == nil || !*pub.got.Draft {
 		t.Fatalf("publisher got %+v", pub.got)
 	}
 	if !strings.Contains(rec.Body.String(), "https://example.com/pr/1") {

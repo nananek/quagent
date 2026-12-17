@@ -329,6 +329,9 @@ func approvalSummary(m console.Msg) (title, body string, ok bool) {
 		return "ヘッダ緩和の申請", "ホスト: " + m.RelaxHost + "\n理由: " + m.Reason, true
 	case "prrequest":
 		summary := m.Branch + " → " + m.Base + "\n" + m.Title
+		if m.Repo != "" {
+			summary = "リポジトリ: " + m.Repo + "\n" + summary
+		}
 		if m.Draft != nil {
 			if *m.Draft {
 				summary += "\nドラフトとして作成・維持"

@@ -36,8 +36,8 @@ const usage = `usage:
   quagent ctl list | watch | decide             承認の流れを読む・判断する (外部プロセス向け)
   quagent cache ls | clean [docker|go|cargo|npm|pypi|all]  ローカルキャッシュの一覧・削除
   quagent hub                                    Web 遠隔操作モードを起動 (Tailscale 越しにブラウザから操作)
-  quagent run [--repo DIR] [--copy] [--work-size SIZE] [--image RECIPE] [--cpus N] [--mem MiB] [--agent opencode|claude|agy|codex|remote] [--allow "d1 d2"] [--tools "a,b"|all|none] [--with-tool NAME] [--without-tool NAME] [--mount-tmp] [--nested-virt] [--local-head] [--pr-approval[=false]] [--hub]
-                                               VM を起動し、tmux でエージェントと承認コンソールを開く
+  quagent run [--repo DIR]... [--copy] [--work-size SIZE] [--image RECIPE] [--cpus N] [--mem MiB] [--agent opencode|claude|agy|codex|remote] [--allow "d1 d2"] [--tools "a,b"|all|none] [--with-tool NAME] [--without-tool NAME] [--mount-tmp] [--nested-virt] [--local-head] [--pr-approval[=false]] [--hub]
+                                               VM を起動し、tmux でエージェントと承認コンソールを開く (--repo を複数指定すると /work/<名前> に横並びで渡す)
 `
 
 func main() {
@@ -73,7 +73,7 @@ func dispatch(args []string) error {
 		if err != nil {
 			return err
 		}
-		return run(runOpts{Repo: l.Repo, Recipe: l.Recipe, CPUs: l.CPUs, MemMiB: l.MemMiB,
+		return run(runOpts{Repo: l.Repo, Repos: l.Repos, Recipe: l.Recipe, CPUs: l.CPUs, MemMiB: l.MemMiB,
 			MountTmp: l.MountTmp, Copy: l.Copy, WorkSize: l.WorkSize,
 			NestedVirt: l.NestedVirt, LocalHead: l.LocalHead, Agent: l.Agent, PRApproval: l.PRApproval, Interactive: true, Hub: l.Hub,
 			Tools: l.Tools, ToolsSet: l.ToolsSet,
@@ -223,7 +223,8 @@ func (f *stringListFlag) Set(v string) error {
 
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	repo := fs.String("repo", "", "VM に渡すディレクトリ (既定: cwd。git repo なら履歴ごと、--copy ならそのまま)")
+	var repos stringListFlag
+	fs.Var(&repos, "repo", "VM に渡すディレクトリ (既定: cwd。繰り返し指定すると /work/<名前> に横並び。git repo なら履歴ごと、--copy ならそのまま)")
 	cpus := fs.Int("cpus", 4, "VM の CPU 数")
 	mem := fs.Int("mem", 8192, "VM のメモリ (MiB)")
 	recipe := fs.String("image", image.DefaultRecipe, "使うベースイメージのレシピ (quagent image recipes)")
@@ -275,9 +276,14 @@ func cmdRun(args []string) error {
 			}
 		}
 	}
+	singleRepo := ""
+	if len(repos) == 1 {
+		singleRepo = repos[0]
+	}
 	interactive := isTerminal(os.Stdin)
 	o := runOpts{
-		Repo:         *repo,
+		Repo:         singleRepo,
+		Repos:        repos,
 		Recipe:       *recipe,
 		CPUs:         *cpus,
 		MemMiB:       *mem,

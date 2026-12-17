@@ -72,6 +72,23 @@ func TestWorkDiskSizeAutoAndExplicit(t *testing.T) {
 	}
 }
 
+func TestWorkDiskSizeManySumsSources(t *testing.T) {
+	a, b := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(a, "a.bin"), make([]byte, 2<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(b, "b.bin"), make([]byte, 3<<20), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, data, err := workDiskSizeMany([]string{a, b}, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data != 5<<20 {
+		t.Fatalf("data = %d, want %d", data, int64(5<<20))
+	}
+}
+
 func TestWorkDiskSizeSkipsTmp(t *testing.T) {
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "normal"), make([]byte, 1<<20), 0o644); err != nil {

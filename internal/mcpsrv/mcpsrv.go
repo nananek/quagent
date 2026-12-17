@@ -46,7 +46,9 @@ servers) that the human chose to pass to this session. They run on the host;
 use them when they fit the task.
 
 Environment: you work as an unprivileged user in /work and there is no sudo, so
-system packages cannot be installed. Rootless Docker is normally available
+system packages cannot be installed. When several repositories are passed, they
+are placed side by side under /work/<name>; pass repo to create_pull_request to
+choose which one. Rootless Docker is normally available
 (DOCKER_HOST is set): use containers for tools or services you would otherwise
 install system-wide. Pulling images needs network access to the registry
 (e.g. registry-1.docker.io and production.cloudflare.docker.com).`
@@ -154,7 +156,8 @@ func describeWith(r access.Result, requestTool, waitTool string, cooldown bool) 
 }
 
 type prIn struct {
-	Branch string `json:"branch" jsonschema:"Branch in /work that holds your commits. Must not be a protected branch (main, master, develop by default)."`
+	Repo   string `json:"repo,omitempty" jsonschema:"Repository directory name under /work when multiple repositories are passed (e.g. \"backend\"). Omit for a single repository."`
+	Branch string `json:"branch" jsonschema:"Branch in the repository that holds your commits. Must not be a protected branch (main, master, develop by default)."`
 	Title  string `json:"title" jsonschema:"Pull request title"`
 	Body   string `json:"body" jsonschema:"Pull request description (markdown). Pass the finalized text of your PR body file; an empty body is rejected."`
 	Base   string `json:"base,omitempty" jsonschema:"Branch to merge into. Defaults to the repository's default branch."`
@@ -306,7 +309,7 @@ func Handler(m *access.Manager, pub PRPublisher, logf func(string), tools *extto
 			"Call again with the same branch after adding commits to update the PR. Do not rewrite already-published commits. " +
 			"Set draft=true to create a draft PR or turn an existing PR back into a draft. Set draft=false to mark an existing draft PR ready for review; omit draft to keep its current state.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in prIn) (*mcp.CallToolResult, pr.Result, error) {
-		res, err := pub.Publish(pr.Request{Branch: in.Branch, Title: in.Title, Body: in.Body, Base: in.Base, Draft: in.Draft})
+		res, err := pub.Publish(pr.Request{Repo: in.Repo, Branch: in.Branch, Title: in.Title, Body: in.Body, Base: in.Base, Draft: in.Draft})
 		if err != nil {
 			logf("PR の作成に失敗 (" + in.Branch + "): " + err.Error())
 			return nil, pr.Result{}, err

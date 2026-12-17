@@ -231,6 +231,7 @@ func TestHandlerToolsIntegration(t *testing.T) {
 	prCall, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "create_pull_request",
 		Arguments: map[string]any{
+			"repo":   "api",
 			"branch": "feature/test",
 			"title":  "Test PR",
 			"body":   "PR body",
@@ -245,6 +246,9 @@ func TestHandlerToolsIntegration(t *testing.T) {
 	}
 	if lastReq.Draft == nil || !*lastReq.Draft {
 		t.Errorf("draft が Publisher に渡っていない: %+v", lastReq)
+	}
+	if lastReq.Repo != "api" {
+		t.Errorf("repo が Publisher に渡っていない: %+v", lastReq)
 	}
 	if len(logs) == 0 || !strings.Contains(logs[0], "PR を作成") {
 		t.Errorf("expected log message for PR creation, got %v", logs)

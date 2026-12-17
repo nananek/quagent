@@ -62,6 +62,8 @@ quagent image build arch       # ベースイメージのビルド (--refresh �
 quagent image ls / rm IMAGE    # ビルド済みイメージの一覧表示・削除
 quagent cache ls / clean       # キャッシュの一覧表示・全削除
 quagent run --image arch       # VM を起動 (--mount-tmp: .tmp をホスト・ゲスト間で同期)
+quagent run --repo ~/src/api --repo ~/src/web
+                               # 複数リポジトリを /work/api と /work/web に横並びで渡す
 quagent run --copy --work-size 20G
                                # git ではないディレクトリをデータごと /work へコピー
 quagent hub                    # Web 遠隔操作モードを起動 (Tailscale 越しにブラウザから操作)
@@ -69,6 +71,7 @@ quagent hub                    # Web 遠隔操作モードを起動 (Tailscale �
 ```
 
 - **対象ディレクトリの初期値:** TUI を実行したカレントディレクトリです。git 管理下なら toplevel を「git の履歴ごと」、そうでなければそのディレクトリを「そのままコピー」の初期値にします。前回の起動先は引き継ぎません（カレントディレクトリを取れないときだけ前回の値を使います）。
+- **複数リポジトリ:** `--repo` を繰り返し指定するか、TUI の「対象ディレクトリ」にカンマ区切りで指定します。git モードでは、複数の git リポジトリが直下に並ぶ親ディレクトリを 1 つ指定してまとめて渡すこともできます。1 つだけなら従来どおり `/work` 直下に、複数なら `/work/<ディレクトリ名>` に横並びに置きます。`--copy` で複数指定した場合も同じ並びになります。複数指定時の `--mount-tmp` は、全リポジトリが同じ親ディレクトリの下にあるときその親の `.tmp` と `/work/.tmp` を受け渡します。PR を作る場合は `create_pull_request` の `repo`（remote agent の CLI は `quagent pr create --repo`）でディレクトリ名を指定します。
 - **操作:** キーボードでもマウスでも操作できます。選択肢や「起動 / 戻る」のボタンはクリックで選べ、ホイールで一覧や説明を送れます。キーボードは Tab / ↑↓ で移動、Enter で決定、Space で複数選択の切り替え、Esc で戻る、Ctrl-C で中断です。
 - **イメージの管理:** 初回起動時など利用可能なイメージが存在しない場合は、管理画面（ベースイメージの管理）へ案内されます。CPU コア数やメモリ容量の指定、不要イメージの一括削除（prune）が可能です。ビルドは毎回レシピから新しく焼き直します。
 - **対応エージェント:** `quagent run` では `--agent` オプション（TUI でも選択可）でエージェントを指定します。
@@ -395,6 +398,7 @@ VM 内のエージェントが端末経由でクリップボードへ書き込�
 
 - **安全なコミット再署名:** VM 内では一時的な使い捨て鍵でコミットが作成され、ホスト側がこれを取り込んで正規の鍵で再署名した上で push します（GitHub / Gitea のトークンや秘密鍵は VM に渡りません）。
 - **PR 作成の承認:** 既定で承認制（`--pr-approval`）となっており、push 前に承認コンソール上でブランチ名・マージ先・タイトル・本文の確認を求めます。
+- **複数リポジトリ:** 複数のリポジトリを `/work/<名前>` に渡した場合、`create_pull_request` の `repo` にそのディレクトリ名を渡します（remote agent では `quagent pr create --repo <名前>`）。承認コンソールにもリポジトリ名が表示されます。
 - **ドラフト PR:** `create_pull_request` の `draft` で制御します。`draft: true` は新規作成時にドラフトにし、既存 PR はドラフトに戻します。既存のドラフト PR をレビュー可能にするには `draft: false` を渡します。`draft` を省くと、新規作成は通常の PR、既存 PR は現在のドラフト状態を維持します。GitHub でドラフトを解除するには `gh` 2.32 以降が必要です。
 - **対応する PR サービス:** 既定は GitHub で `gh` CLI を使います。`config.json` の `pr.forge` に `"gitea"` を指定すると、Gitea / Forgejo の REST API で PR を作成・更新します（`gh` も `tea` も不要）。`"auto"` にすると、origin のホストが `pr.gitea.url` と同じリポジトリだけ Gitea、それ以外は GitHub になり、両方を 1 つの設定で併用できます。
 

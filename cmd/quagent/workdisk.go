@@ -101,9 +101,19 @@ func measureDir(src string, skipTmp bool) (dirUsage, error) {
 // コピー元の見かけの大きさから余裕を見て自動で決める。spec が指定されたときは
 // コピー元が収まることを確かめる。
 func workDiskSize(src, spec string, skipTmp bool) (size, data int64, err error) {
-	u, err := measureDir(src, skipTmp)
-	if err != nil {
-		return 0, 0, fmt.Errorf("コピー元の大きさを調べられない: %w", err)
+	return workDiskSizeMany([]string{src}, spec, skipTmp)
+}
+
+// workDiskSizeMany は複数のコピー元の合計から /work ディスクの大きさを決める。
+func workDiskSizeMany(srcs []string, spec string, skipTmp bool) (size, data int64, err error) {
+	var u dirUsage
+	for _, src := range srcs {
+		one, err := measureDir(src, skipTmp)
+		if err != nil {
+			return 0, 0, fmt.Errorf("コピー元の大きさを調べられない: %w", err)
+		}
+		u.Bytes += one.Bytes
+		u.Files += one.Files
 	}
 	if spec != "" {
 		n, err := parseSize(spec)
@@ -241,8 +251,18 @@ type copyStats struct {
 // 直接マウントしないので、VM から host の他のパスへは触れない。リンクはリンクの
 // まま渡し、デバイス・FIFO・ソケットは渡さない。
 func copyDir(g vmGuest, src string, skipTmp bool) (copyStats, error) {
+	return copyDirTo(g, src, "/work", skipTmp)
+}
+
+// copyDirTo は src の内容を VM の guestDir へ流し込む。
+func copyDirTo(g vmGuest, src, guestDir string, skipTmp bool) (copyStats, error) {
 	if out, err := g.sh("grep -q ' /work ' /proc/mounts", nil); err != nil {
 		return copyStats{}, fmt.Errorf("/work が VM の作業ディスクとしてマウントされていない (cloud-init の準備に失敗): %v: %s\nVM 内の診断:\n%s", err, out, diagWorkMount(g))
+	}
+	if guestDir != "/work" {
+		if out, err := g.sh("mkdir -p "+shellQuote(guestDir), nil); err != nil {
+			return copyStats{}, fmt.Errorf("%s を作れない: %v: %s", guestDir, err, out)
+		}
 	}
 	var stats copyStats
 	pr, pw := io.Pipe()
@@ -257,14 +277,14 @@ func copyDir(g vmGuest, src string, skipTmp bool) (copyStats, error) {
 		done <- err
 	}()
 	out := &cappedBuffer{max: maxShOutput}
-	streamErr := g.stream("tar -x -C /work --no-same-owner --no-same-permissions --delay-directory-restore", pr, out, out)
+	streamErr := g.stream("tar -x -C "+shellQuote(guestDir)+" --no-same-owner --no-same-permissions --delay-directory-restore", pr, out, out)
 	pr.CloseWithError(errors.New("コピーを中断した"))
 	tarErr := <-done
 	if tarErr != nil && !errors.Is(tarErr, io.ErrClosedPipe) {
 		return stats, fmt.Errorf("コピー元の読み取りに失敗: %w", tarErr)
 	}
 	if streamErr != nil {
-		return stats, fmt.Errorf("VM の /work へ展開できない: %v: %s", streamErr, out.String())
+		return stats, fmt.Errorf("VM の %s へ展開できない: %v: %s", guestDir, streamErr, out.String())
 	}
 	return stats, nil
 }
