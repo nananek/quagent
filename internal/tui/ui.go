@@ -246,11 +246,19 @@ func (f *form) runPlain() (formState, error) {
 				}
 				fmt.Fprintf(out, "  [%s] %d) %s\n", mark, j+1, o.label)
 			}
-			s, ok := ask("切り替える番号 (空白区切り、空欄で決定): ")
+			s, ok := ask("切り替える番号 / a: 全選択 / n: 全解除 (空白区切り、空欄で決定): ")
 			if !ok {
 				return formAborted, nil
 			}
 			for _, tok := range strings.Fields(s) {
+				switch strings.ToLower(tok) {
+				case "a", "all":
+					fl.setAll(true)
+					continue
+				case "n", "none":
+					fl.setAll(false)
+					continue
+				}
 				n, err := strconv.Atoi(tok)
 				if err == nil && n >= 1 && n <= len(fl.opts) {
 					fl.chosen[n-1] = !fl.chosen[n-1]
@@ -414,6 +422,10 @@ func (f *form) handleKey(k tea.KeyMsg) tea.Cmd {
 			fl.to(len(fl.opts) - 1)
 		case " ", "x":
 			fl.toggle()
+		case "a", "A":
+			fl.setAll(true)
+		case "n", "N":
+			fl.setAll(false)
 		}
 	case fieldConfirm:
 		switch key {
@@ -605,6 +617,14 @@ func (fl *field) toggle() {
 		return
 	}
 	fl.chosen[fl.cursor] = !fl.chosen[fl.cursor]
+	fl.commit()
+}
+
+// setAll は選択肢をすべて選ぶ (v=true) か、すべて外す (v=false)。
+func (fl *field) setAll(v bool) {
+	for i := range fl.chosen {
+		fl.chosen[i] = v
+	}
 	fl.commit()
 }
 
@@ -835,20 +855,20 @@ func (f *form) help() string {
 	var hints []hint
 	switch f.fields[f.focus].kind {
 	case fieldSelect:
-		hints = append(hints, hint{"↑↓: 選ぶ", true}, hint{"Enter: 決定", false}, hint{"クリック: 選択", true})
+		hints = append(hints, hint{"↑↓:選ぶ", true}, hint{"Enter:決定", false}, hint{"クリック:選択", true})
 	case fieldMulti:
-		hints = append(hints, hint{"↑↓: 移動", true}, hint{"Space: 選択", true}, hint{"Enter: 決定", false}, hint{"クリック: 選択", true})
+		hints = append(hints, hint{"↑↓:移動", true}, hint{"Space:選択", true}, hint{"a:全選択", true}, hint{"n:全解除", true}, hint{"Enter:決定", false}, hint{"クリック:選択", true})
 	case fieldInput:
-		hints = append(hints, hint{"Enter: 次へ", false}, hint{"Tab: 移動", true})
+		hints = append(hints, hint{"Enter:次へ", false}, hint{"Tab:移動", true})
 	case fieldConfirm:
-		hints = append(hints, hint{"←→: 切り替え", true}, hint{"y / n: 決定", false}, hint{"クリック: 選択", true})
+		hints = append(hints, hint{"←→:切り替え", true}, hint{"y / n:決定", false}, hint{"クリック:選択", true})
 	}
 	if !f.noBack {
-		hints = append(hints, hint{"Esc: 戻る", false})
+		hints = append(hints, hint{"Esc:戻る", false})
 	}
-	hints = append(hints, hint{"Ctrl-C: 終了", false})
+	hints = append(hints, hint{"Ctrl-C:終了", false})
 	if f.noteOverflow() {
-		hints = append(hints, hint{"PgUp/PgDn: 説明", true})
+		hints = append(hints, hint{"PgUp/PgDn:説明", true})
 	}
 
 	w := f.widthOr80()
@@ -857,7 +877,7 @@ func (f *form) help() string {
 		for i, h := range hints {
 			parts[i] = h.text
 		}
-		return strings.Join(parts, "    ")
+		return strings.Join(parts, "  ")
 	}
 	// 幅に入らない注記から落とす (決定に要るものは残す)。
 	for runewidth.StringWidth(render()) > w {
