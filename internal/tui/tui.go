@@ -489,6 +489,11 @@ func startForm(agents []string, tools []config.ExternalTool) (Launch, error) {
 	for _, a := range agents {
 		agentOpts = append(agentOpts, option{label: agentLabel(a), value: a})
 	}
+	cwd, cwdErr := os.Getwd()
+	if cwdErr == nil {
+		l.Repo, l.Copy = defaultTarget(cwd, l)
+		l.Repos = nil
+	}
 	opts, err := recipeOptions()
 	if err != nil {
 		return Launch{}, err
@@ -524,11 +529,6 @@ func startForm(agents []string, tools []config.ExternalTool) (Launch, error) {
 		option{"git の履歴ごと (未コミットの変更は渡さない)", "git", false},
 		option{"ディレクトリをそのままコピー (DB やアップロードも含む)", "copy", false},
 	)
-	cwd, cwdErr := os.Getwd()
-	if cwdErr == nil {
-		l.Repo, l.Copy = defaultTarget(cwd, l)
-		l.Repos = nil
-	}
 	var targetOpts []option
 	var selectedTargets []string
 	if cwdErr == nil {
