@@ -212,8 +212,13 @@ func (p *Publisher) CheckBranch(branch string) error {
 	if branch == "" || strings.HasPrefix(branch, "-") {
 		return fmt.Errorf("ブランチ名が不正: %q", branch)
 	}
+	// この確認は承認前に行われるため、prepare が作る前でも Work が必要。
+	// 複数リポジトリでは Work が run ディレクトリ直下ではなく pr/<名前> になる。
+	if err := os.MkdirAll(p.Work, 0o700); err != nil {
+		return fmt.Errorf("ブランチ名を確認する作業ディレクトリを用意できない: %w", err)
+	}
 	if _, err := p.git(p.Work, "check-ref-format", "--branch", branch); err != nil {
-		return fmt.Errorf("ブランチ名が不正: %q", branch)
+		return fmt.Errorf("ブランチ名が不正: %q: %w", branch, err)
 	}
 	if slices.Contains(p.Protected, branch) {
 		return fmt.Errorf("%q は保護ブランチなので push できない。別のブランチで作業する", branch)

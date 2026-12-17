@@ -158,6 +158,26 @@ func TestPublishResignsVMCommitsIncrementally(t *testing.T) {
 	}
 }
 
+// Work がまだ無い複数リポジトリ構成 (work/pr/<名前>) でも、承認前の
+// ブランチ名確認が通って PR を作れる。
+func TestPublishCreatesMissingWorkDir(t *testing.T) {
+	f := newFixture(t)
+	f.p.Work = filepath.Join(t.TempDir(), "pr", "misskey")
+	run(t, f.guest, "git", "switch", "-q", "-c", "feature")
+	commit(t, f.guest, "a.txt", "a\n")
+
+	res, err := f.p.Publish(Request{Branch: "feature", Title: "t", Body: "b"})
+	if err != nil {
+		t.Fatalf("Work が無いときの Publish = %v", err)
+	}
+	if res.Signed != 1 {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if fi, err := os.Stat(f.p.Work); err != nil || !fi.IsDir() {
+		t.Fatalf("Work が作られていない: %v", err)
+	}
+}
+
 // host の repo だけに書いた署名の設定 (.git/config や includeIf) で署名し直す。
 func TestPublishUsesRepoSigningConfig(t *testing.T) {
 	f := newFixture(t)
