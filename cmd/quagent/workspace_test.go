@@ -64,6 +64,25 @@ func TestResolveRepoTargetsWorkspaceDir(t *testing.T) {
 	}
 }
 
+func TestResolveRepoTargetsWorkspaceSkipsSymlink(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	initRepoAt(t, real)
+	outside := t.TempDir()
+	outsideRepo := filepath.Join(outside, "secret")
+	initRepoAt(t, outsideRepo)
+	if err := os.Symlink(outsideRepo, filepath.Join(base, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := resolveRepoTargets([]string{base}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 1 || targets[0].Host != real {
+		t.Fatalf("シンボリックリンク先が混入した: %+v", targets)
+	}
+}
+
 func TestResolveRepoTargetsRejectsDuplicateName(t *testing.T) {
 	a := filepath.Join(t.TempDir(), "a", "repo")
 	b := filepath.Join(t.TempDir(), "b", "repo")

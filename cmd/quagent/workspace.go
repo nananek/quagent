@@ -134,11 +134,10 @@ func gitWorkspaceRepos(dir string) ([]string, error) {
 	}
 	var roots []string
 	for _, e := range entries {
-		child := filepath.Join(abs, e.Name())
-		info, err := os.Stat(child)
-		if err != nil || !info.IsDir() {
+		if !e.IsDir() {
 			continue
 		}
+		child := filepath.Join(abs, e.Name())
 		top, err := repoRoot(child)
 		if err != nil {
 			continue
