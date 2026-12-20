@@ -3,12 +3,25 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nananek/quagent/internal/remote"
 )
+
+// setRemoteColorEnv は上ペインの装飾を有効・無効に固定する。
+func setRemoteColorEnv(t *testing.T, enabled bool) {
+	t.Helper()
+	if enabled {
+		t.Setenv("NO_COLOR", "")
+		t.Setenv("TERM", "xterm-256color")
+		return
+	}
+	t.Setenv("NO_COLOR", "1")
+}
 
 func TestRemoteSSHDScript(t *testing.T) {
 	script := remoteSSHDWriteFile()
@@ -84,6 +97,7 @@ func (c *countingWriter) Write(p []byte) (int, error) {
 }
 
 func TestPrintRemoteStatus(t *testing.T) {
+	setRemoteColorEnv(t, true)
 	work := t.TempDir()
 	info := remote.Info{
 		Hostname: "quagent-test", DNSName: "test.tail.ts.net",
@@ -122,8 +136,142 @@ func TestPrintRemoteStatus(t *testing.T) {
 			t.Errorf("status output に %q が無い:\n%s", want, s)
 		}
 	}
+	for _, want := range []string{
+		"\x1b[1;36mquagent remote agent (Tailscale / SSH)\x1b[0m",
+		"\x1b[1mnode:\x1b[0m",
+		"\x1b[1mcli:\x1b[0m",
+		"\x1b[90mVM 内で quagent help を実行\x1b[0m",
+		"\x1b[1mSSH コマンド履歴:\x1b[0m",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("status output に装飾 %q が無い:\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "repo:") {
+		t.Errorf("meta.json が無いのに repo 行が出ている:\n%s", s)
+	}
 	if strings.Contains(s, "VM top") {
 		t.Errorf("status output に top が残っている:\n%s", s)
+	}
+}
+
+func TestWriteRemoteStatusRepos(t *testing.T) {
+	setRemoteColorEnv(t, false)
+	info := remote.Info{
+		Hostname: "quagent-test", SSHUser: "agent",
+		SSHCommand: "ssh agent@quagent-test", SSHPort: 22,
+	}
+
+	newWork := func(t *testing.T) string {
+		t.Helper()
+		work := t.TempDir()
+		if err := remote.WriteInfo(remote.InfoPath(work), info); err != nil {
+			t.Fatal(err)
+		}
+		return work
+	}
+	render := func(t *testing.T, work string) string {
+		t.Helper()
+		var out bytes.Buffer
+		writeRemoteStatus(&out, remote.InfoPath(work))
+		return out.String()
+	}
+
+	t.Run("single", func(t *testing.T) {
+		work := newWork(t)
+		if err := writeRunMeta(work, runMeta{Repo: "/srv/repos/foo"}); err != nil {
+			t.Fatal(err)
+		}
+		s := render(t, work)
+		if !strings.Contains(s, "\nrepo:     /srv/repos/foo\n") {
+			t.Errorf("単一リポジトリの repo 行が無い:\n%s", s)
+		}
+	})
+
+	t.Run("multiple", func(t *testing.T) {
+		work := newWork(t)
+		if err := writeRunMeta(work, runMeta{
+			Repo:  "/srv/repos/foo, /srv/repos/bar",
+			Repos: []string{"/srv/repos/foo", "/srv/repos/bar"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		s := render(t, work)
+		if !strings.Contains(s, "\nrepo:     /srv/repos/foo\n          /srv/repos/bar\n") {
+			t.Errorf("複数リポジトリが 1 行ずつそろって出ていない:\n%s", s)
+		}
+	})
+
+	t.Run("missing", func(t *testing.T) {
+		work := newWork(t)
+		s := render(t, work)
+		if strings.Contains(s, "repo:") {
+			t.Errorf("meta.json が無いのに repo 行が出ている:\n%s", s)
+		}
+		if !strings.Contains(s, "node:     quagent-test") {
+			t.Errorf("meta.json が無いと従来表示にならない:\n%s", s)
+		}
+	})
+
+	t.Run("broken", func(t *testing.T) {
+		work := newWork(t)
+		if err := os.WriteFile(filepath.Join(work, "meta.json"), []byte("{broken"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s := render(t, work)
+		if strings.Contains(s, "repo:") {
+			t.Errorf("壊れた meta.json で repo 行が出ている:\n%s", s)
+		}
+		if !strings.Contains(s, "node:     quagent-test") {
+			t.Errorf("壊れた meta.json で表示が続かない:\n%s", s)
+		}
+	})
+}
+
+func TestRemoteStatusNoColor(t *testing.T) {
+	work := t.TempDir()
+	if err := remote.WriteInfo(remote.InfoPath(work), remote.Info{
+		Hostname: "quagent-test", SSHUser: "agent",
+		SSHCommand: "ssh agent@quagent-test", SSHPort: 22,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeRunMeta(work, runMeta{Repo: "/srv/repos/foo"}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("TERM", "xterm-256color")
+	var noColor bytes.Buffer
+	writeRemoteStatus(&noColor, remote.InfoPath(work))
+	if strings.Contains(noColor.String(), "\x1b") {
+		t.Errorf("NO_COLOR なのに ANSI が入っている:\n%q", noColor.String())
+	}
+
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "dumb")
+	var dumb bytes.Buffer
+	writeRemoteStatus(&dumb, remote.InfoPath(work))
+	if strings.Contains(dumb.String(), "\x1b") {
+		t.Errorf("TERM=dumb なのに ANSI が入っている:\n%q", dumb.String())
+	}
+
+	t.Setenv("TERM", "xterm-256color")
+	var colored bytes.Buffer
+	writeRemoteStatus(&colored, remote.InfoPath(work))
+	if !strings.Contains(colored.String(), "\x1b[") {
+		t.Errorf("装飾ありなのに ANSI が入っていない:\n%q", colored.String())
+	}
+}
+
+func TestWriteRemoteHistoryColor(t *testing.T) {
+	setRemoteColorEnv(t, true)
+	var out bytes.Buffer
+	writeRemoteHistory(&out, "1700000000\techo hi\n")
+	ts := time.Unix(1700000000, 0).Local().Format("15:04:05")
+	want := "\x1b[90m" + ts + "\x1b[0m  echo hi\n"
+	if out.String() != want {
+		t.Errorf("writeRemoteHistory = %q, want %q", out.String(), want)
 	}
 }
 
@@ -145,6 +293,7 @@ func TestParseRemoteHistory(t *testing.T) {
 }
 
 func TestWriteRemoteHistory(t *testing.T) {
+	setRemoteColorEnv(t, false)
 	var empty bytes.Buffer
 	writeRemoteHistory(&empty, "")
 	if !strings.Contains(empty.String(), "まだコマンドはありません") {

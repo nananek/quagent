@@ -140,7 +140,7 @@ VM の中では `/work` がこのディレクトリのコピーになってい�
 
 ### remote agent
 
-TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコーディングエージェントを起動せず、**VM ごとに ephemeral な Tailscale ノード**をホスト側で起動し、SSH 接続を vsock 経由で VM に中継します。外部エージェントは Tailscale 経由で SSH し、VM 内の `quagent` コマンドで MCP 相当の操作 (通信許可・ヘッダ緩和・PR 作成・外部ツールの呼び出し) を行います。上部ペインには接続先と SSH で実行されたコマンド履歴 (最新 20 件、時刻付き) が表示され、下部の承認コンソールは従来どおり使えます。
+TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコーディングエージェントを起動せず、**VM ごとに ephemeral な Tailscale ノード**をホスト側で起動し、SSH 接続を vsock 経由で VM に中継します。外部エージェントは Tailscale 経由で SSH し、VM 内の `quagent` コマンドで MCP 相当の操作 (通信許可・ヘッダ緩和・PR 作成・外部ツールの呼び出し) を行います。上部ペインには開いているリポジトリと接続先、SSH で実行されたコマンド履歴 (最新 20 件、時刻付き) が表示され、下部の承認コンソールは従来どおり使えます。
 
 - **前提:** ホストに `tailscale` と `tailscaled` が必要です (userspace-networking で root 不要)。Tailscale の auth key はホスト側の `tailscaled` にだけ渡し、VM には置きません。auth key にはタグ (例: `tag:quagent-vm`) と ephemeral 属性を付け (ephemeral な auth key を使い)、ACL でそのタグから SSH ポートだけを許可してください。
 - **認証情報と接続先:** auth key は環境変数 `TS_AUTHKEY` (既定) または `remote.auth_key_env` / `auth_key_file` / `auth_key_command` で指定します。SSH の公開鍵は `remote.authorized_keys`、省略時は `~/.ssh/authorized_keys` を使います。
