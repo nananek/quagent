@@ -236,6 +236,8 @@ func filepathBase(p string) string {
 }
 
 // cmdRemoteStatus は remote agent の上ペインに接続情報と SSH コマンド履歴を出す。
+// 端末上ではマウス対応の TUI で表示し、--once・端末でない標準出力・TERM=dumb の
+// ときは従来のフレーム上書き表示を使う。
 func cmdRemoteStatus(args []string) error {
 	fs := flag.NewFlagSet("remote status", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -246,6 +248,9 @@ func cmdRemoteStatus(args []string) error {
 	}
 	if *work == "" {
 		return fmt.Errorf("--work が必要")
+	}
+	if !*once && isTerminal(os.Stdout) && os.Getenv("TERM") != "dumb" {
+		return runRemoteStatusTUI(*work)
 	}
 	path := remote.InfoPath(*work)
 	fmt.Fprint(os.Stdout, "\x1b[?25l")
@@ -369,38 +374,57 @@ func writeRemoteStatus(w io.Writer, infoPath string) {
 	if info.CID == 0 {
 		return
 	}
-	g := vmGuest{cid: info.CID}
-	out, err := g.sh("tail -n "+strconv.Itoa(remoteHistoryDisplay)+" $HOME/.quagent/ssh-commands.log 2>/dev/null || true", nil)
+	raw, err := fetchRemoteHistory(info.CID, remoteHistoryDisplay)
 	if err != nil {
 		fmt.Fprintf(w, "履歴を取得できない: %v\n", err)
 		return
 	}
-	writeRemoteHistory(w, string(out))
+	writeRemoteHistory(w, raw)
 }
 
 const remoteHistoryDisplay = 20
 
+// remoteHistoryCommand はゲストの SSH コマンド履歴を末尾から limit 行読むコマンド。
+func remoteHistoryCommand(limit int) string {
+	return "tail -n " + strconv.Itoa(limit) + " $HOME/.quagent/ssh-commands.log 2>/dev/null || true"
+}
+
+// fetchRemoteHistory はゲストの SSH コマンド履歴ログを limit 行読む。
+func fetchRemoteHistory(cid uint32, limit int) (string, error) {
+	g := vmGuest{cid: cid}
+	out, err := g.sh(remoteHistoryCommand(limit), nil)
+	return string(out), err
+}
+
 // writeRemoteHistory はゲストの履歴ログ (epoch<TAB>command 行) を上ペイン向けに整形する。
-// ゲストから渡される文字列は制御文字を無害化し、長すぎるコマンドは切り詰める。
 func writeRemoteHistory(w io.Writer, raw string) {
+	for _, line := range formatRemoteHistory(raw, remoteHistoryDisplay, remoteStatusColor()) {
+		fmt.Fprintln(w, line)
+	}
+}
+
+// formatRemoteHistory はゲストの履歴ログ (epoch<TAB>command 行) を表示行へ整形する。
+// limit が正なら末尾 limit 件だけを残す。ゲストから渡される文字列は制御文字を
+// 無害化し、長すぎるコマンドは切り詰める。
+func formatRemoteHistory(raw string, limit int, color bool) []string {
 	entries := parseRemoteHistory(raw)
 	if len(entries) == 0 {
-		fmt.Fprintln(w, "  (まだコマンドはありません)")
-		return
+		return []string{"  (まだコマンドはありません)"}
 	}
-	if len(entries) > remoteHistoryDisplay {
-		entries = entries[len(entries)-remoteHistoryDisplay:]
+	if limit > 0 && len(entries) > limit {
+		entries = entries[len(entries)-limit:]
 	}
-	color := remoteStatusColor()
+	lines := make([]string, 0, len(entries))
 	for _, e := range entries {
 		cmd := clipRunes(console.Sanitize(e.Command), 160)
 		if e.At.IsZero() {
-			fmt.Fprintf(w, "          %s\n", cmd)
+			lines = append(lines, "          "+cmd)
 		} else {
 			ts := remoteStyle(color, remoteANSIDim, e.At.Local().Format("15:04:05"))
-			fmt.Fprintf(w, "%s  %s\n", ts, cmd)
+			lines = append(lines, ts+"  "+cmd)
 		}
 	}
+	return lines
 }
 
 type remoteHistoryEntry struct {
