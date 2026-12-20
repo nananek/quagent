@@ -140,8 +140,9 @@ VM の中では `/work` がこのディレクトリのコピーになってい�
 
 ### remote agent
 
-TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコーディングエージェントを起動せず、**VM ごとに ephemeral な Tailscale ノード**をホスト側で起動し、SSH 接続を vsock 経由で VM に中継します。外部エージェントは Tailscale 経由で SSH し、VM 内の `quagent` コマンドで MCP 相当の操作 (通信許可・ヘッダ緩和・PR 作成・外部ツールの呼び出し) を行います。上部ペインには開いているリポジトリと接続先、SSH で実行されたコマンド履歴 (最新 20 件、時刻付き) が表示され、下部の承認コンソールは従来どおり使えます。
+TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコーディングエージェントを起動せず、**VM ごとに ephemeral な Tailscale ノード**をホスト側で起動し、SSH 接続を vsock 経由で VM に中継します。外部エージェントは Tailscale 経由で SSH し、VM 内の `quagent` コマンドで MCP 相当の操作 (通信許可・ヘッダ緩和・PR 作成・外部ツールの呼び出し) を行います。上部ペインは開いているリポジトリと接続先の情報、コピーボタン、区切り線を固定表示し、その下の SSH で実行されたコマンド履歴だけがスクロールします。下部の承認コンソールは従来どおり使えます。
 
+- **上部ペイン:** SSH コマンド履歴はホイール、`↑`/`↓`、`j`/`k`、`PgUp`/`PgDn`、`g`/`G` でスクロールできます。2 秒ごとに再取得しますがスクロール位置を保ち、最下部を見ているときだけ新しい履歴に追随します。`[接続情報をコピー]` / `[SSHコマンドをコピー]` ボタンのクリック、または `c` / `s` キーで、ホスト側の接続情報をクリップボードへコピーできます。コピーは OSC 52 を使うため、tmux 経由では `set-clipboard on` が必要な場合があります (`q` では終了しません。終了は `Ctrl-C`)。
 - **前提:** ホストに `tailscale` と `tailscaled` が必要です (userspace-networking で root 不要)。Tailscale の auth key はホスト側の `tailscaled` にだけ渡し、VM には置きません。auth key にはタグ (例: `tag:quagent-vm`) と ephemeral 属性を付け (ephemeral な auth key を使い)、ACL でそのタグから SSH ポートだけを許可してください。コマンドの場所は `remote.tailscale_bin` / `remote.tailscaled_bin` で指定できます (どちらも任意で、省略すると PATH から探します)。Debian では `tailscaled` が `/usr/sbin/tailscaled` にあり、一般ユーザーの PATH に `/usr/sbin` が入っていないことがあるため、その場合は `remote.tailscaled_bin` に `"/usr/sbin/tailscaled"` を指定してください。
 - **認証情報と接続先:** auth key は環境変数 `TS_AUTHKEY` (既定) または `remote.auth_key_env` / `auth_key_file` / `auth_key_command` で指定します。SSH の公開鍵は `remote.authorized_keys`、省略時は `~/.ssh/authorized_keys` を使います。
 - **VM 内の CLI:** `quagent help` でスキル (使い方) を表示します (同じ本文を [internal/guestcli/skill.md](internal/guestcli/skill.md) にも置いてあるので、外部エージェント側のスキルとしても登録できます)。`quagent net request/wait/release/list`、`quagent header request/wait/release/list`、`quagent pr create`、`quagent tool list/call` が使え、結果は `--json` にも対応します。通信許可と PR 作成は従来どおり承認コンソールで人間が判断します。
