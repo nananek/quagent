@@ -2,14 +2,16 @@
 //
 // quagent は外部依存を最小限に保ちたいため、hub が必要とする範囲 (HTTP からの
 // 昇格、テキスト・バイナリの送受信、ping/pong、close、分割フレーム、マスク解除、
-// 読み込み上限) だけを実装する。クライアント側や拡張 (permessage-deflate 等) は
-// 扱わない。
+// 読み込み上限) と、Discord Gateway に繋ぐための最小のクライアント側だけを
+// 実装する。拡張 (permessage-deflate 等) は扱わない。
 package ws
 
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/sha1"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -67,6 +69,9 @@ type Conn struct {
 	writeMu sync.Mutex
 
 	readLimit int64
+	// isClient はクライアント側の接続。クライアントは書き込みをマスクし、
+	// サーバーはマスクしない (RFC 6455)。
+	isClient bool
 
 	closeOnce sync.Once
 	done      chan struct{}
@@ -138,6 +143,120 @@ func AcceptOrigins(w http.ResponseWriter, r *http.Request, origins ...string) (*
 		conn:      conn,
 		br:        rw.Reader,
 		readLimit: defaultReadLimit,
+		done:      make(chan struct{}),
+	}, nil
+}
+
+// Dial は WebSocket サーバーへ接続する (クライアント側)。header は追加の
+// HTTP ヘッダ (Authorization など) で、Host / Upgrade / Connection /
+// Sec-WebSocket-* は無視する。
+func Dial(ctx context.Context, rawURL string, header http.Header) (*Conn, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	var useTLS bool
+	switch strings.ToLower(u.Scheme) {
+	case "ws", "http":
+		useTLS = false
+	case "wss", "https":
+		useTLS = true
+	default:
+		return nil, fmt.Errorf("websocket: スキームが非対応: %q", u.Scheme)
+	}
+	if u.Hostname() == "" {
+		return nil, errors.New("websocket: ホストが無い")
+	}
+	port := u.Port()
+	if port == "" {
+		if useTLS {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	addr := net.JoinHostPort(u.Hostname(), port)
+	d := &net.Dialer{Timeout: handshakeTimeout}
+	raw, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	var conn net.Conn = raw
+	if useTLS {
+		tc := tls.Client(raw, &tls.Config{
+			ServerName: u.Hostname(),
+			MinVersion: tls.VersionTLS12,
+		})
+		if err := tc.HandshakeContext(ctx); err != nil {
+			raw.Close()
+			return nil, err
+		}
+		conn = tc
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
+	}
+	fail := func(err error) (*Conn, error) {
+		conn.Close()
+		return nil, err
+	}
+
+	var keyRaw [16]byte
+	if _, err := rand.Read(keyRaw[:]); err != nil {
+		return fail(err)
+	}
+	key := base64.StdEncoding.EncodeToString(keyRaw[:])
+	path := u.RequestURI()
+	if path == "" {
+		path = "/"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"+
+		"Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n", path, u.Host, key)
+	for k, vs := range header {
+		switch strings.ToLower(k) {
+		case "host", "upgrade", "connection", "sec-websocket-key", "sec-websocket-version":
+			continue
+		}
+		for _, v := range vs {
+			if strings.ContainsAny(v, "\r\n") {
+				return fail(errors.New("websocket: ヘッダ値が不正"))
+			}
+			fmt.Fprintf(&b, "%s: %s\r\n", k, v)
+		}
+	}
+	b.WriteString("\r\n")
+	if _, err := io.WriteString(conn, b.String()); err != nil {
+		return fail(err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodGet})
+	if err != nil {
+		return fail(err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		_ = resp.Body.Close()
+		return fail(fmt.Errorf("websocket: 昇格に失敗した: %s", resp.Status))
+	}
+	if !headerHasToken(resp.Header.Get("Upgrade"), "websocket") ||
+		!headerHasToken(resp.Header.Get("Connection"), "upgrade") {
+		_ = resp.Body.Close()
+		return fail(errors.New("websocket: 昇格応答のヘッダが不正"))
+	}
+	sum := sha1.Sum([]byte(key + acceptGUID))
+	wantAccept := base64.StdEncoding.EncodeToString(sum[:])
+	if resp.Header.Get("Sec-WebSocket-Accept") != wantAccept {
+		_ = resp.Body.Close()
+		return fail(errors.New("websocket: Sec-WebSocket-Accept が一致しない"))
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return &Conn{
+		conn:      conn,
+		br:        br,
+		readLimit: defaultReadLimit,
+		isClient:  true,
 		done:      make(chan struct{}),
 	}, nil
 }
@@ -299,42 +418,68 @@ func (c *Conn) readFrame() (fin bool, op byte, payload []byte, err error) {
 		return false, 0, nil, errors.New("websocket: フレームが大きすぎる")
 	}
 
-	// クライアントからのフレームはマスクが必須 (RFC 6455)。
-	if !masked {
+	// クライアントからサーバーへのフレームはマスクが必須、逆にサーバーからの
+	// フレームはマスクされてはならない (RFC 6455)。
+	if c.isClient {
+		if masked {
+			return false, 0, nil, errors.New("websocket: サーバーのフレームがマスクされている")
+		}
+	} else if !masked {
 		return false, 0, nil, errors.New("websocket: マスクされていないフレーム")
 	}
 	var key [4]byte
-	if _, err := io.ReadFull(c.br, key[:]); err != nil {
-		return false, 0, nil, err
+	if masked {
+		if _, err := io.ReadFull(c.br, key[:]); err != nil {
+			return false, 0, nil, err
+		}
 	}
 	payload = make([]byte, length)
 	if _, err := io.ReadFull(c.br, payload); err != nil {
 		return false, 0, nil, err
 	}
-	for i := range payload {
-		payload[i] ^= key[i%4]
+	if masked {
+		for i := range payload {
+			payload[i] ^= key[i%4]
+		}
 	}
 	return fin, op, payload, nil
 }
 
 func (c *Conn) writeFrame(op byte, fin bool, payload []byte) error {
-	var hdr [10]byte
+	var hdr [14]byte
 	hdr[0] = op
 	if fin {
 		hdr[0] |= 0x80
 	}
+	maskBit := byte(0)
+	if c.isClient {
+		maskBit = 0x80
+	}
 	n := 2
 	switch {
 	case len(payload) < 126:
-		hdr[1] = byte(len(payload))
+		hdr[1] = maskBit | byte(len(payload))
 	case len(payload) <= 0xFFFF:
-		hdr[1] = 126
+		hdr[1] = maskBit | 126
 		binary.BigEndian.PutUint16(hdr[2:4], uint16(len(payload)))
 		n = 4
 	default:
-		hdr[1] = 127
+		hdr[1] = maskBit | 127
 		binary.BigEndian.PutUint64(hdr[2:10], uint64(len(payload)))
 		n = 10
+	}
+	if c.isClient {
+		var key [4]byte
+		if _, err := rand.Read(key[:]); err != nil {
+			return err
+		}
+		copy(hdr[n:n+4], key[:])
+		n += 4
+		masked := make([]byte, len(payload))
+		for i := range payload {
+			masked[i] = payload[i] ^ key[i%4]
+		}
+		payload = masked
 	}
 	if _, err := c.conn.Write(hdr[:n]); err != nil {
 		return err

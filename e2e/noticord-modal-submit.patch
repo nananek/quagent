@@ -1,0 +1,67 @@
+diff --git a/cmd/admin/bot.go b/cmd/admin/bot.go
+index 81623e6..2b79efa 100644
+--- a/cmd/admin/bot.go
++++ b/cmd/admin/bot.go
+@@ -1391,11 +1391,21 @@ func (s *server) interactMessage(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 	var body struct {
+-		CustomID string `json:"custom_id"`
++		CustomID   string          `json:"custom_id"`
++		Type       int             `json:"type,omitempty"`
++		Components json.RawMessage `json:"components,omitempty"`
+ 	}
+ 	if err := decodeJSON(w, r, &body, maxSmallBody); err != nil {
+ 		return
+ 	}
++	interactionType := body.Type
++	if interactionType == 0 {
++		interactionType = 3 // MESSAGE_COMPONENT (ボタン押下)
++	}
++	if interactionType != 3 && interactionType != 5 {
++		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unsupported_interaction_type"})
++		return
++	}
+ 	m, err := db.GetMessage(s.db, id)
+ 	if err != nil {
+ 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+@@ -1413,10 +1423,14 @@ func (s *server) interactMessage(w http.ResponseWriter, r *http.Request) {
+ 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "message not found"})
+ 		return
+ 	}
+-	if !messageHasCustomID(m.Components, body.CustomID) {
++	if interactionType == 3 && !messageHasCustomID(m.Components, body.CustomID) {
+ 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown_component"})
+ 		return
+ 	}
++	if interactionType == 5 && strings.TrimSpace(body.CustomID) == "" {
++		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "custom_id_required"})
++		return
++	}
+ 	hub := s.botHub()
+ 	if hub == nil || !hub.Connected() {
+ 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "bot_not_connected"})
+@@ -1465,6 +1479,23 @@ func (s *server) interactMessage(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 	payload := objs.InteractionPayload(rec, token, m)
++	if interactionType == 5 {
++		// MODAL_SUBMIT: custom_id はモーダルの ID。入力は data.components に
++		// action row の配列として返す (Discord API v10 と同じ形)。
++		var comps any = []any{}
++		if len(bytes.TrimSpace(body.Components)) > 0 {
++			if err := json.Unmarshal(body.Components, &comps); err != nil {
++				_ = db.DeleteInteraction(s.db, interactionID)
++				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad_components"})
++				return
++			}
++		}
++		payload["type"] = 5
++		payload["data"] = map[string]any{
++			"custom_id":  body.CustomID,
++			"components": comps,
++		}
++	}
+ 	if hub.DispatchToBot("INTERACTION_CREATE", targetBotID, payload) == 0 {
+ 		_ = db.DeleteInteraction(s.db, interactionID)
+ 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "bot_not_connected"})

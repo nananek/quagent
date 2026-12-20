@@ -34,6 +34,7 @@ import (
 	"github.com/nananek/quagent/internal/image"
 	"github.com/nananek/quagent/internal/mcpsrv"
 	"github.com/nananek/quagent/internal/netns"
+	"github.com/nananek/quagent/internal/notify"
 	"github.com/nananek/quagent/internal/paths"
 	"github.com/nananek/quagent/internal/pr"
 	"github.com/nananek/quagent/internal/proxycache"
@@ -810,6 +811,24 @@ runcmd:
 	}
 	defer con.Close()
 	con.SetNotifyCommand(cfg.NotifyCommand)
+	if cfg.Discord != nil && cfg.Discord.Configured() {
+		token, err := cfg.Discord.BotToken()
+		if err != nil {
+			return err
+		}
+		bot, err := notify.NewBot(notify.BotConfig{
+			Token:     token,
+			ChannelID: cfg.Discord.ChannelIDResolved(),
+			BaseURL:   cfg.Discord.BaseURLResolved(),
+		})
+		if err != nil {
+			return err
+		}
+		bridge := notify.StartBridge(bot, con, func(s string) { logf("%s", s) })
+		con.SetApprovalObserver(bridge)
+		defer bridge.Close()
+		logf("Discord 承認: 有効 (channel=%s, api=%s)", cfg.Discord.ChannelIDResolved(), cfg.Discord.BaseURLResolved())
+	}
 	if cacheSrv != nil {
 		cacheSrv.AskApproval = con.AskDockerDownload
 		cacheSrv.SetAskBatch(con.AskBatchDownload)
