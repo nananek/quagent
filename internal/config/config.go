@@ -69,6 +69,10 @@ type Config struct {
 	// NotifyCommand は承認待ちが発生したときにホスト側で実行するコマンド (引数の
 	// 配列)。シェルを介さず直接実行する。未指定なら通知しない。
 	NotifyCommand []string `json:"notify_command,omitempty"`
+	// NftBin は nft コマンドの場所。空なら PATH から探す。Debian では
+	// /usr/sbin/nft にあり、一般ユーザーの PATH に /usr/sbin が
+	// 入っていないことがあるため、その場合はここで指定する。
+	NftBin string `json:"nft_bin,omitempty"`
 	// SkillsDir はユーザー共通スキルの置き場 (ホスト側)。未指定なら paths.SkillsDir()。
 	SkillsDir string `json:"skills_dir,omitempty"`
 	// SkillsMaxMiB は VM へ渡す共通スキルの合計サイズ上限 (MiB, 既定: 16)。
@@ -86,6 +90,15 @@ func (c *Config) SkillsMaxBytes() int64 {
 		return int64(c.SkillsMaxMiB) << 20
 	}
 	return DefaultSkillsMaxMiB << 20
+}
+
+// NftBinResolved は nft コマンドの場所を返す (未指定なら空)。
+// チルダ (~/) で始まるパスはホームディレクトリに展開する。
+func (c *Config) NftBinResolved() string {
+	if c == nil {
+		return ""
+	}
+	return expandHome(strings.TrimSpace(c.NftBin))
 }
 
 // SkillsDirResolved は共通スキルのホスト側パスを返す (未指定なら paths.SkillsDir())。

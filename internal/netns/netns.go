@@ -64,6 +64,8 @@ type Spec struct {
 	MemMiB int `json:"mem_mib,omitempty"`
 	// MemoryOverheadMiB はホストメモリ許容オーバーヘッド。
 	MemoryOverheadMiB int `json:"memory_overhead_mib,omitempty"`
+	// NftBin は nft コマンドの場所。空なら PATH から探す。
+	NftBin string `json:"nft_bin,omitempty"`
 	// QemuArgv は子 netns 内で実行する qemu のコマンドライン。
 	QemuArgv []string `json:"qemu_argv"`
 }

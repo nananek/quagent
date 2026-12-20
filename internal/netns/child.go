@@ -82,7 +82,11 @@ func (c *child) inNS(args ...string) *exec.Cmd {
 }
 
 func (c *child) nft(script string) error {
-	cmd := c.inNS("nft", "-f", "-")
+	bin := c.spec.NftBin
+	if bin == "" {
+		bin = "nft"
+	}
+	cmd := c.inNS(bin, "-f", "-")
 	cmd.Stdin = strings.NewReader(script)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("nft: %v: %s", err, out)

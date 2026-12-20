@@ -33,6 +33,7 @@ quagent は、外向き通信をホスト側で厳格に遮断した使い捨て
 
 - **仮想化・名前空間:** `qemu-system-x86_64` (KVM), `qemu-img`, `xorriso`, `slirp4netns`, `unshare` / `nsenter` / `prlimit` (util-linux), `nft`, 非特権ユーザー名前空間, vsock (`/dev/vhost-vsock`)
 - **ツール・CLI:** `git`, `tmux` (GitHub へ PR を作る場合は `gh`。Gitea / Forgejo は追加の CLI 不要)
+- `nft` が PATH に無い環境 (Debian で `/usr/sbin/nft` にある場合など) では、設定ファイル最上位の `nft_bin` で場所を指定してください (任意。省略すると PATH から探します)
 - **イメージビルド時:** `gpg` / `gpgv` (全レシピで署名検証), OVMF (UEFI レシピを使う場合)
 
 ## インストール
