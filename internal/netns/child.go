@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -67,6 +68,18 @@ func (c *child) cleanup() {
 			_, _ = p.Process.Wait()
 		}
 	}
+}
+
+// unshareForwardSignals は unshare が --forward-signals (util-linux 2.42 以降)
+// に対応しているかを返す。対応していない環境では付けない。シグナルの転送は
+// 無くなるが、--kill-child で終了時の後始末は保たれる。
+var unshareForwardSignals = sync.OnceValue(func() bool {
+	out, err := exec.Command("unshare", "--help").CombinedOutput()
+	return err == nil && helpHasForwardSignals(string(out))
+})
+
+func helpHasForwardSignals(help string) bool {
+	return strings.Contains(help, "--forward-signals")
 }
 
 func deathCmd(name string, args ...string) *exec.Cmd {
@@ -281,9 +294,12 @@ func (c *child) run() error {
 		qemuArgs := []string{
 			"-t", pid, "-n",
 			"unshare", "-p", "-f", "--mount-proc", "-i", "-u",
-			"--forward-signals", "--kill-child",
-			self, hostsandbox.LauncherCommand, specPath,
 		}
+		if unshareForwardSignals() {
+			qemuArgs = append(qemuArgs, "--forward-signals")
+		}
+		qemuArgs = append(qemuArgs, "--kill-child",
+			self, hostsandbox.LauncherCommand, specPath)
 		c.qemu = deathCmd("nsenter", qemuArgs...)
 	}
 	c.qemu.Stdout, c.qemu.Stderr = os.Stderr, os.Stderr

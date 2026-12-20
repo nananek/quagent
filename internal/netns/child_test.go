@@ -125,3 +125,12 @@ func TestSpecSandboxFields(t *testing.T) {
 		t.Fatalf("Spec roundtrip mismatch: %+v", got)
 	}
 }
+
+func TestHelpHasForwardSignals(t *testing.T) {
+	if !helpHasForwardSignals(" --forward-signals   forward signals to the child") {
+		t.Fatal("--forward-signals を含むヘルプで false")
+	}
+	if helpHasForwardSignals(" --kill-child   kill the child") {
+		t.Fatal("--forward-signals を含まないヘルプで true")
+	}
+}
