@@ -820,6 +820,10 @@ type RemotePolicy struct {
 	HostnamePrefix string `json:"hostname_prefix,omitempty"`
 	// SSHPort は Tailscale ノード上で SSH を待ち受けるポート (既定: 22)。
 	SSHPort int `json:"ssh_port,omitempty"`
+	// TailscaleBin は tailscale コマンドの場所。空なら PATH から探す。
+	TailscaleBin string `json:"tailscale_bin,omitempty"`
+	// TailscaledBin は tailscaled コマンドの場所。空なら PATH から探す。
+	TailscaledBin string `json:"tailscaled_bin,omitempty"`
 }
 
 // AuthKey は Tailscale の auth key を取り出す。
@@ -871,6 +875,24 @@ func (r *RemotePolicy) AuthorizedKeysResolved() ([]string, error) {
 		return nil, fmt.Errorf("remote の SSH 公開鍵が空 (authorized_keys を設定する)")
 	}
 	return keys, nil
+}
+
+// TailscaleBinResolved は tailscale コマンドの場所を返す (未指定なら空)。
+// チルダ (~/) で始まるパスはホームディレクトリに展開する。
+func (r *RemotePolicy) TailscaleBinResolved() string {
+	if r == nil {
+		return ""
+	}
+	return expandHome(strings.TrimSpace(r.TailscaleBin))
+}
+
+// TailscaledBinResolved は tailscaled コマンドの場所を返す (未指定なら空)。
+// チルダ (~/) で始まるパスはホームディレクトリに展開する。
+func (r *RemotePolicy) TailscaledBinResolved() string {
+	if r == nil {
+		return ""
+	}
+	return expandHome(strings.TrimSpace(r.TailscaledBin))
 }
 
 // HostnamePrefixResolved は Tailscale ホスト名の接頭辞を返す。

@@ -842,3 +842,46 @@ func TestMCPServerAndExternalTools(t *testing.T) {
 		t.Fatalf("SocketPath = %q", got)
 	}
 }
+
+func TestRemotePolicyTailscaleBins(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	cfgFile := filepath.Join(tmp, "quagent", "config.json")
+	if err := os.MkdirAll(filepath.Dir(cfgFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"remote":{"tailscale_bin":"/usr/local/bin/tailscale","tailscaled_bin":"/opt/tailscale/tailscaled"}}`
+	if err := os.WriteFile(cfgFile, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Remote == nil {
+		t.Fatal("remote が読み込まれていない")
+	}
+	if got := cfg.Remote.TailscaleBinResolved(); got != "/usr/local/bin/tailscale" {
+		t.Errorf("TailscaleBinResolved = %q", got)
+	}
+	if got := cfg.Remote.TailscaledBinResolved(); got != "/opt/tailscale/tailscaled" {
+		t.Errorf("TailscaledBinResolved = %q", got)
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	p := &RemotePolicy{TailscaleBin: "~/bin/tailscale", TailscaledBin: "~/bin/tailscaled"}
+	if got, want := p.TailscaleBinResolved(), filepath.Join(home, "bin", "tailscale"); got != want {
+		t.Errorf("TailscaleBinResolved = %q, want %q", got, want)
+	}
+	if got, want := p.TailscaledBinResolved(), filepath.Join(home, "bin", "tailscaled"); got != want {
+		t.Errorf("TailscaledBinResolved = %q, want %q", got, want)
+	}
+	var nilPolicy *RemotePolicy
+	if got := nilPolicy.TailscaleBinResolved(); got != "" {
+		t.Errorf("nil TailscaleBinResolved = %q", got)
+	}
+	if got := nilPolicy.TailscaledBinResolved(); got != "" {
+		t.Errorf("nil TailscaledBinResolved = %q", got)
+	}
+}

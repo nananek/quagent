@@ -206,13 +206,15 @@ func startRemoteAccess(g vmGuest, cfg *config.Config, work string) (*remote.Acce
 	}
 	hostname := remote.Hostname(pol.HostnamePrefixResolved(), filepathBase(work))
 	access, err := remote.Start(context.Background(), remote.Config{
-		WorkDir:   work,
-		Hostname:  hostname,
-		AuthKey:   authKey,
-		SSHPort:   pol.SSHPortResolved(),
-		CID:       g.cid,
-		DialGuest: func() (net.Conn, error) { return guest.DialSSH(g.cid) },
-		Logf:      logf,
+		WorkDir:       work,
+		Hostname:      hostname,
+		AuthKey:       authKey,
+		SSHPort:       pol.SSHPortResolved(),
+		CID:           g.cid,
+		DialGuest:     func() (net.Conn, error) { return guest.DialSSH(g.cid) },
+		TailscaleBin:  pol.TailscaleBinResolved(),
+		TailscaledBin: pol.TailscaledBinResolved(),
+		Logf:          logf,
 	})
 	if err != nil {
 		return nil, err
