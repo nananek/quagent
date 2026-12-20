@@ -9,9 +9,11 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nananek/quagent/internal/config"
@@ -310,7 +312,9 @@ func remoteStyle(enabled bool, code, s string) string {
 }
 
 // readRemoteRepoPaths は infoPath と同じディレクトリの meta.json から、開いている
-// リポジトリのホスト側パスを読む。meta.json が無い・壊れているときは nil を返す。
+// リポジトリの表示名を読む。表示名はリモート (origin) の URL で、取れないときは
+// ディレクトリ名だけにする。ホスト側のパス (ローカルのユーザー名を含む) は
+// 表示にもコピーにも出さない。meta.json が無い・壊れているときは nil を返す。
 func readRemoteRepoPaths(infoPath string) []string {
 	b, err := os.ReadFile(filepath.Join(filepath.Dir(infoPath), "meta.json"))
 	if err != nil {
@@ -327,10 +331,47 @@ func readRemoteRepoPaths(infoPath string) []string {
 	var out []string
 	for _, p := range paths {
 		if p != "" {
-			out = append(out, p)
+			out = append(out, repoDisplayName(p))
 		}
 	}
 	return out
+}
+
+var repoDisplayCache sync.Map // ホスト側パス -> 表示名
+
+// repoDisplayName はリポジトリの表示名を返す。origin の URL が取れればそれを
+// (資格情報を除いて) 使い、取れなければディレクトリ名だけにする。
+func repoDisplayName(path string) string {
+	if v, ok := repoDisplayCache.Load(path); ok {
+		return v.(string)
+	}
+	name := filepath.Base(path)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "git", "-C", path, "remote", "get-url", "origin").Output()
+	if err == nil {
+		if url := stripURLCredentials(strings.TrimSpace(string(out))); url != "" {
+			name = url
+		}
+	}
+	repoDisplayCache.Store(path, name)
+	return name
+}
+
+// stripURLCredentials は URL のユーザー情報 (user:pass@) を除く。
+// git@github.com:owner/repo.git のような scp 形式はそのまま返す。
+func stripURLCredentials(url string) string {
+	i := strings.Index(url, "://")
+	if i < 0 {
+		return url
+	}
+	rest := url[i+3:]
+	at := strings.LastIndex(rest, "@")
+	slash := strings.Index(rest, "/")
+	if at < 0 || (slash >= 0 && at > slash) {
+		return url
+	}
+	return url[:i+3] + rest[at+1:]
 }
 
 func writeRemoteStatus(w io.Writer, infoPath string) {

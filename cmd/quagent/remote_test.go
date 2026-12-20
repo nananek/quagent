@@ -183,7 +183,7 @@ func TestWriteRemoteStatusRepos(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := render(t, work)
-		if !strings.Contains(s, "\nrepo:     /srv/repos/foo\n") {
+		if !strings.Contains(s, "\nrepo:     foo\n") || strings.Contains(s, "/srv/repos/foo") {
 			t.Errorf("単一リポジトリの repo 行が無い:\n%s", s)
 		}
 	})
@@ -197,7 +197,7 @@ func TestWriteRemoteStatusRepos(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := render(t, work)
-		if !strings.Contains(s, "\nrepo:     /srv/repos/foo\n          /srv/repos/bar\n") {
+		if !strings.Contains(s, "\nrepo:     foo\n          bar\n") || strings.Contains(s, "/srv/repos/") {
 			t.Errorf("複数リポジトリが 1 行ずつそろって出ていない:\n%s", s)
 		}
 	})
