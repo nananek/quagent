@@ -748,8 +748,12 @@ runcmd:
 	for _, d := range disks {
 		dataDiskPaths = append(dataDiskPaths, d.Path)
 	}
+	nftBin, err := remote.ResolveBin("nft", "nft_bin", cfg.NftBinResolved())
+	if err != nil {
+		return fmt.Errorf("VM の起動には nft コマンドが必要: %w", err)
+	}
 	spec := netns.Spec{
-		WorkDir: work, DNS: dns, Allow: o.Allow, QemuArgv: qemu,
+		WorkDir: work, DNS: dns, Allow: o.Allow, QemuArgv: qemu, NftBin: nftBin,
 		BaseDisk: base, DataDiskPaths: dataDiskPaths,
 		Nice:              resPolicy.Nice,
 		OOMScoreAdj:       resPolicy.OOMScoreAdj,
