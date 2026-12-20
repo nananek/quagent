@@ -257,9 +257,12 @@ func run(o runOpts) error {
 		if _, err := cfg.Remote.AuthorizedKeysResolved(); err != nil {
 			return err
 		}
-		for _, bin := range []string{"tailscale", "tailscaled"} {
-			if _, err := exec.LookPath(bin); err != nil {
-				return fmt.Errorf("remote agent には %s コマンドが必要: %w", bin, err)
+		for _, b := range []struct{ name, setting, path string }{
+			{"tailscale", "remote.tailscale_bin", cfg.Remote.TailscaleBinResolved()},
+			{"tailscaled", "remote.tailscaled_bin", cfg.Remote.TailscaledBinResolved()},
+		} {
+			if _, err := remote.ResolveBin(b.name, b.setting, b.path); err != nil {
+				return fmt.Errorf("remote agent には %s コマンドが必要: %w", b.name, err)
 			}
 		}
 	}
@@ -802,6 +805,7 @@ runcmd:
 		return err
 	}
 	defer con.Close()
+	con.SetNotifyCommand(cfg.NotifyCommand)
 	if cacheSrv != nil {
 		cacheSrv.AskApproval = con.AskDockerDownload
 		cacheSrv.SetAskBatch(con.AskBatchDownload)

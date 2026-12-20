@@ -112,6 +112,24 @@ type Config struct {
 	ReadyTimeout time.Duration
 }
 
+// ResolveBin はコマンドの場所を返す。configured に設定で指定された場所があれば
+// それを実行できるか確かめて使い、空なら PATH から探す。setting はエラーに出す
+// 設定項目名 (例: remote.tailscaled_bin)。
+func ResolveBin(name, setting, configured string) (string, error) {
+	if configured != "" {
+		path, err := exec.LookPath(configured)
+		if err != nil {
+			return "", fmt.Errorf("%s に指定した %s を実行できない: %w", setting, configured, err)
+		}
+		return path, nil
+	}
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return "", fmt.Errorf("%s コマンドが見つからない (%s で場所を指定できる): %w", name, setting, err)
+	}
+	return path, nil
+}
+
 // Access は起動した sidecar のハンドル。
 type Access struct {
 	Info  Info
@@ -157,21 +175,13 @@ func Start(ctx context.Context, cfg Config) (*Access, error) {
 	if timeout <= 0 {
 		timeout = 90 * time.Second
 	}
-	tsBin := cfg.TailscaleBin
-	if tsBin == "" {
-		var err error
-		tsBin, err = exec.LookPath("tailscale")
-		if err != nil {
-			return nil, fmt.Errorf("tailscale コマンドが見つからない: %w", err)
-		}
+	tsBin, err := ResolveBin("tailscale", "remote.tailscale_bin", cfg.TailscaleBin)
+	if err != nil {
+		return nil, err
 	}
-	tsdBin := cfg.TailscaledBin
-	if tsdBin == "" {
-		var err error
-		tsdBin, err = exec.LookPath("tailscaled")
-		if err != nil {
-			return nil, fmt.Errorf("tailscaled コマンドが見つからない: %w", err)
-		}
+	tsdBin, err := ResolveBin("tailscaled", "remote.tailscaled_bin", cfg.TailscaledBin)
+	if err != nil {
+		return nil, err
 	}
 
 	dir := filepath.Join(cfg.WorkDir, "remote")

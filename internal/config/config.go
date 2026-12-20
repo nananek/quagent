@@ -66,6 +66,9 @@ type Config struct {
 	// VM を提供する) の設定。未指定なら環境変数 TS_AUTHKEY と
 	// ~/.ssh/authorized_keys を使う。
 	Remote *RemotePolicy `json:"remote,omitempty"`
+	// NotifyCommand は承認待ちが発生したときにホスト側で実行するコマンド (引数の
+	// 配列)。シェルを介さず直接実行する。未指定なら通知しない。
+	NotifyCommand []string `json:"notify_command,omitempty"`
 	// SkillsDir はユーザー共通スキルの置き場 (ホスト側)。未指定なら paths.SkillsDir()。
 	SkillsDir string `json:"skills_dir,omitempty"`
 	// SkillsMaxMiB は VM へ渡す共通スキルの合計サイズ上限 (MiB, 既定: 16)。
@@ -509,7 +512,23 @@ func Load() (*Config, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", Path(), err)
 	}
+	if err := c.validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", Path(), err)
+	}
 	return &c, nil
+}
+
+// validate は設定の値を検証する。
+func (c *Config) validate() error {
+	if len(c.NotifyCommand) > 0 && c.NotifyCommand[0] == "" {
+		return fmt.Errorf("notify_command の先頭要素が空です")
+	}
+	for _, arg := range c.NotifyCommand {
+		if strings.ContainsRune(arg, '\x00') {
+			return fmt.Errorf("notify_command に NUL 文字は使えません")
+		}
+	}
+	return nil
 }
 
 // OpencodeZenProviderID は OpenCode Zen (Free モデル等を含む) の provider ID。
@@ -801,6 +820,10 @@ type RemotePolicy struct {
 	HostnamePrefix string `json:"hostname_prefix,omitempty"`
 	// SSHPort は Tailscale ノード上で SSH を待ち受けるポート (既定: 22)。
 	SSHPort int `json:"ssh_port,omitempty"`
+	// TailscaleBin は tailscale コマンドの場所。空なら PATH から探す。
+	TailscaleBin string `json:"tailscale_bin,omitempty"`
+	// TailscaledBin は tailscaled コマンドの場所。空なら PATH から探す。
+	TailscaledBin string `json:"tailscaled_bin,omitempty"`
 }
 
 // AuthKey は Tailscale の auth key を取り出す。
@@ -852,6 +875,24 @@ func (r *RemotePolicy) AuthorizedKeysResolved() ([]string, error) {
 		return nil, fmt.Errorf("remote の SSH 公開鍵が空 (authorized_keys を設定する)")
 	}
 	return keys, nil
+}
+
+// TailscaleBinResolved は tailscale コマンドの場所を返す (未指定なら空)。
+// チルダ (~/) で始まるパスはホームディレクトリに展開する。
+func (r *RemotePolicy) TailscaleBinResolved() string {
+	if r == nil {
+		return ""
+	}
+	return expandHome(strings.TrimSpace(r.TailscaleBin))
+}
+
+// TailscaledBinResolved は tailscaled コマンドの場所を返す (未指定なら空)。
+// チルダ (~/) で始まるパスはホームディレクトリに展開する。
+func (r *RemotePolicy) TailscaledBinResolved() string {
+	if r == nil {
+		return ""
+	}
+	return expandHome(strings.TrimSpace(r.TailscaledBin))
 }
 
 // HostnamePrefixResolved は Tailscale ホスト名の接頭辞を返す。

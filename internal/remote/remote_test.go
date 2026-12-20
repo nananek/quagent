@@ -291,3 +291,63 @@ func TestTailscaledDiesWithParent(t *testing.T) {
 		t.Fatalf("親の終了後も tailscaled (pid %d) が生存している", tpid)
 	}
 }
+
+func TestResolveBin(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "custom-tailscaled")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ResolveBin("tailscaled", "remote.tailscaled_bin", exe)
+	if err != nil {
+		t.Fatalf("指定した実行ファイルが使えない: %v", err)
+	}
+	if got != exe {
+		t.Errorf("ResolveBin = %q, want %q", got, exe)
+	}
+
+	missing := filepath.Join(dir, "missing")
+	if _, err := ResolveBin("tailscaled", "remote.tailscaled_bin", missing); err == nil || !strings.Contains(err.Error(), "remote.tailscaled_bin") {
+		t.Errorf("存在しない指定のエラー = %v (remote.tailscaled_bin を含むこと)", err)
+	}
+
+	notExec := filepath.Join(dir, "not-exec")
+	if err := os.WriteFile(notExec, []byte("#!/bin/sh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveBin("tailscale", "remote.tailscale_bin", notExec); err == nil || !strings.Contains(err.Error(), "remote.tailscale_bin") {
+		t.Errorf("実行できない指定のエラー = %v (remote.tailscale_bin を含むこと)", err)
+	}
+
+	t.Setenv("PATH", dir)
+	if _, err := ResolveBin("tailscale", "remote.tailscale_bin", ""); err == nil || !strings.Contains(err.Error(), "remote.tailscale_bin") {
+		t.Errorf("PATH に無いときのエラー = %v (remote.tailscale_bin を含むこと)", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "tailscale"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err = ResolveBin("tailscale", "remote.tailscale_bin", "")
+	if err != nil {
+		t.Fatalf("PATH から探せない: %v", err)
+	}
+	if got != filepath.Join(dir, "tailscale") {
+		t.Errorf("PATH の ResolveBin = %q", got)
+	}
+}
+
+func TestStartRejectsInvalidTailscaleBin(t *testing.T) {
+	dir := t.TempDir()
+	work := filepath.Join(dir, "work")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Start(context.Background(), Config{
+		WorkDir: work, Hostname: "quagent-test", AuthKey: "tskey-auth-test",
+		DialGuest:     func() (net.Conn, error) { return nil, errors.New("unused") },
+		TailscaleBin:  filepath.Join(dir, "missing-tailscale"),
+		TailscaledBin: filepath.Join(dir, "missing-tailscaled"),
+	})
+	if err == nil || !strings.Contains(err.Error(), "remote.tailscale_bin") {
+		t.Fatalf("エラー = %v (remote.tailscale_bin を含むこと)", err)
+	}
+}

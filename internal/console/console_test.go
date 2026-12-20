@@ -40,6 +40,213 @@ func TestSanitize(t *testing.T) {
 	}
 }
 
+// TestNotifyCommandHelper は notify_command のテスト用に、自分自身へ渡された
+// 引数をファイルへ 1 行ずつ追記して終了するサブプロセス。
+func TestNotifyCommandHelper(t *testing.T) {
+	if os.Getenv("QUAGENT_NOTIFY_HELPER") != "1" {
+		return
+	}
+	out := os.Getenv("QUAGENT_NOTIFY_OUT")
+	b, err := json.Marshal(os.Args[1:])
+	if err != nil {
+		os.Exit(2)
+	}
+	f, err := os.OpenFile(out, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		os.Exit(3)
+	}
+	_, werr := f.Write(append(b, '\n'))
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		os.Exit(4)
+	}
+	os.Exit(0)
+}
+
+func readNotifyCalls(t *testing.T, path string) [][]string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls [][]string
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if line == "" {
+			continue
+		}
+		var args []string
+		if err := json.Unmarshal([]byte(line), &args); err != nil {
+			t.Fatalf("通知ログの行が壊れている: %q: %v", line, err)
+		}
+		calls = append(calls, args)
+	}
+	return calls
+}
+
+func waitNotifyCalls(t *testing.T, path string, want int) [][]string {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		calls := readNotifyCalls(t, path)
+		if len(calls) >= want {
+			return calls
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("notify_command が %d 回実行されない (今 %d 回)", want, len(calls))
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// TestServerNotifyCommand は新しい承認待ちでコマンドが引数配列のまま 1 回だけ
+// 実行され、batch の合流 (同じ ID の再送) では増えず、決着後は次の申請で
+// また実行されることを確かめる。
+func TestServerNotifyCommand(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "notify.log")
+	t.Setenv("QUAGENT_NOTIFY_HELPER", "1")
+	t.Setenv("QUAGENT_NOTIFY_OUT", out)
+	const helperFlag = "-test.run=^TestNotifyCommandHelper$"
+	sock := filepath.Join(t.TempDir(), "console-notify.sock")
+	m, err := access.NewManager(noApply{}, filepath.Join(t.TempDir(), "always.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewServer(m, sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	s.SetNotifyCommand([]string{os.Args[0], helperFlag, "arg with space", "a;b"})
+
+	c, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	enc, dec := json.NewEncoder(c), json.NewDecoder(c)
+	if err := enc.Encode(Msg{Type: "ui"}); err != nil {
+		t.Fatal(err)
+	}
+
+	type batchAnswer struct {
+		kind access.Kind
+		err  error
+	}
+	start := func(name string) chan batchAnswer {
+		ch := make(chan batchAnswer, 1)
+		go func() {
+			kind, err := s.AskBatchDownload(BatchDownloadInfo{
+				Ecosystem: "npm",
+				Items:     []BatchItem{{Ecosystem: "npm", Name: name}},
+			})
+			ch <- batchAnswer{kind: kind, err: err}
+		}()
+		return ch
+	}
+	readBatch := func() Msg {
+		for {
+			_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
+			var msg Msg
+			if err := dec.Decode(&msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.Type == "batchrequest" {
+				return msg
+			}
+		}
+	}
+	waitAnswer := func(ch chan batchAnswer, wantErr bool) {
+		t.Helper()
+		select {
+		case ans := <-ch:
+			if (ans.err != nil) != wantErr {
+				t.Fatalf("batch の結果が違う: kind=%q err=%v", ans.kind, ans.err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("AskBatchDownload が返らない")
+		}
+	}
+
+	first := start("pkg-a")
+	req := readBatch()
+	calls := waitNotifyCalls(t, out, 1)
+	if len(calls) != 1 {
+		t.Fatalf("通知回数 = %d, want 1: %v", len(calls), calls)
+	}
+	last := calls[0][len(calls[0])-2:]
+	if len(calls[0]) != 3 || last[0] != "arg with space" || last[1] != "a;b" {
+		t.Fatalf("引数配列のまま渡っていない: %v", calls[0])
+	}
+
+	// 合流 (同じ ID で再送) では通知が増えない。
+	second := start("pkg-b")
+	merged := readBatch()
+	for merged.ID == req.ID && merged.BatchRevision <= req.BatchRevision {
+		merged = readBatch()
+	}
+	if merged.ID != req.ID || len(merged.BatchItems) != 2 {
+		t.Fatalf("合流していない: first=%+v merged=%+v", req, merged)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if got := readNotifyCalls(t, out); len(got) != 1 {
+		t.Fatalf("batch の再送で通知が増えた: %v", got)
+	}
+	if err := enc.Encode(Msg{
+		Type: "batchdecide", ID: merged.ID, Status: access.Approved,
+		Kind: access.Once, BatchRevision: merged.BatchRevision,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitAnswer(first, false)
+	waitAnswer(second, false)
+
+	// 決着後は次の承認待ちでまた 1 回鳴る。
+	third := start("pkg-c")
+	next := readBatch()
+	calls = waitNotifyCalls(t, out, 2)
+	if len(calls) != 2 {
+		t.Fatalf("決着後の通知回数 = %d, want 2", len(calls))
+	}
+	if err := enc.Encode(Msg{
+		Type: "batchdecide", ID: next.ID, Status: access.Denied,
+		Kind: access.Once, BatchRevision: next.BatchRevision,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitAnswer(third, true)
+}
+
+// TestServerNotifyCommandUnset は notify_command が未設定なら何も実行しないことを確かめる。
+func TestServerNotifyCommandUnset(t *testing.T) {
+	out := filepath.Join(t.TempDir(), "notify-unset.log")
+	t.Setenv("QUAGENT_NOTIFY_HELPER", "1")
+	t.Setenv("QUAGENT_NOTIFY_OUT", out)
+	sock := filepath.Join(t.TempDir(), "console-notify-unset.sock")
+	m, err := access.NewManager(noApply{}, filepath.Join(t.TempDir(), "always.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewServer(m, sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	s.Clipboard = func([]byte) error { return nil }
+
+	s.onClipboard(Msg{Data: []byte("copy")})
+	if s.clip.pending == nil {
+		t.Fatal("クリップボードの承認待ちが作られていない")
+	}
+	s.clipDecide(s.clip.pending.id, true)
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("未設定なのに通知コマンドが実行された (stat err=%v)", err)
+	}
+}
+
 // AskPR は承認コンソールの y/n で決着し、承認なら nil、拒否ならエラーを返す。
 func TestAskPR(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "console.sock")

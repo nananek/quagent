@@ -140,9 +140,9 @@ VM の中では `/work` がこのディレクトリのコピーになってい�
 
 ### remote agent
 
-TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコーディングエージェントを起動せず、**VM ごとに ephemeral な Tailscale ノード**をホスト側で起動し、SSH 接続を vsock 経由で VM に中継します。外部エージェントは Tailscale 経由で SSH し、VM 内の `quagent` コマンドで MCP 相当の操作 (通信許可・ヘッダ緩和・PR 作成・外部ツールの呼び出し) を行います。上部ペインには接続先と SSH で実行されたコマンド履歴 (最新 20 件、時刻付き) が表示され、下部の承認コンソールは従来どおり使えます。
+TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコーディングエージェントを起動せず、**VM ごとに ephemeral な Tailscale ノード**をホスト側で起動し、SSH 接続を vsock 経由で VM に中継します。外部エージェントは Tailscale 経由で SSH し、VM 内の `quagent` コマンドで MCP 相当の操作 (通信許可・ヘッダ緩和・PR 作成・外部ツールの呼び出し) を行います。上部ペインには開いているリポジトリと接続先、SSH で実行されたコマンド履歴 (最新 20 件、時刻付き) が表示され、下部の承認コンソールは従来どおり使えます。
 
-- **前提:** ホストに `tailscale` と `tailscaled` が必要です (userspace-networking で root 不要)。Tailscale の auth key はホスト側の `tailscaled` にだけ渡し、VM には置きません。auth key にはタグ (例: `tag:quagent-vm`) と ephemeral 属性を付け (ephemeral な auth key を使い)、ACL でそのタグから SSH ポートだけを許可してください。
+- **前提:** ホストに `tailscale` と `tailscaled` が必要です (userspace-networking で root 不要)。Tailscale の auth key はホスト側の `tailscaled` にだけ渡し、VM には置きません。auth key にはタグ (例: `tag:quagent-vm`) と ephemeral 属性を付け (ephemeral な auth key を使い)、ACL でそのタグから SSH ポートだけを許可してください。コマンドの場所は `remote.tailscale_bin` / `remote.tailscaled_bin` で指定できます (どちらも任意で、省略すると PATH から探します)。Debian では `tailscaled` が `/usr/sbin/tailscaled` にあり、一般ユーザーの PATH に `/usr/sbin` が入っていないことがあるため、その場合は `remote.tailscaled_bin` に `"/usr/sbin/tailscaled"` を指定してください。
 - **認証情報と接続先:** auth key は環境変数 `TS_AUTHKEY` (既定) または `remote.auth_key_env` / `auth_key_file` / `auth_key_command` で指定します。SSH の公開鍵は `remote.authorized_keys`、省略時は `~/.ssh/authorized_keys` を使います。
 - **VM 内の CLI:** `quagent help` でスキル (使い方) を表示します (同じ本文を [internal/guestcli/skill.md](internal/guestcli/skill.md) にも置いてあるので、外部エージェント側のスキルとしても登録できます)。`quagent net request/wait/release/list`、`quagent header request/wait/release/list`、`quagent pr create`、`quagent tool list/call` が使え、結果は `--json` にも対応します。通信許可と PR 作成は従来どおり承認コンソールで人間が判断します。
 - **隔離:** ゲストの sshd は `127.0.0.1:22` だけで待ち受け、ホストの SSH ブリッジが vsock 経由で中継します。ゲストから tailnet やインターネットへ直接出る経路は追加されず、外向き通信は従来の許可制のままです。
@@ -156,11 +156,14 @@ TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコー
     "auth_key_env": "TS_AUTHKEY",
     "authorized_keys_file": "~/.ssh/authorized_keys",
     "hostname_prefix": "quagent",
-    "ssh_port": 22
+    "ssh_port": 22,
+    "tailscale_bin": "/usr/bin/tailscale",
+    "tailscaled_bin": "/usr/sbin/tailscaled"
   }
 }
 ```
 
+- `tailscale_bin` と `tailscaled_bin` は任意です。省略すると `tailscale` / `tailscaled` を PATH から探します。上の例のパスは Debian での一例で、環境に無い場合はその項目を削除するか、実際のパス (例: `~/.local/bin/tailscaled`) に書き換えてください。
 - `tailscale` ノード名は `quagent-<run id>` の形になり、起動ログと上部ペインに `ssh agent@<node>.<tailnet>.ts.net` が表示されます。
 - `auth_key_command` で `pass` などから都度取り出すこともできます。OAuth クライアントからの auth key 発行には現在対応していません。
 - remote agent から通常のエージェントへ切り替えると同じ VM は使えますが、remote への切り替えは VM 起動時に選んだ場合のみです。
@@ -203,6 +206,20 @@ quagent run --hub               # `--hub` を付けた run (または TUI の「
 
 - `listen` は `"tailscale"`（既定）または `"127.0.0.1:8787"` のような明示アドレスを指定します。`base_url` を指定すると、通知や URL 生成に使う基点を上書きできます。
 - Webhook の URL は `discord_webhook_command` のほか `discord_webhook_env` / `discord_webhook_file` でも指定できます（設定ファイルに生の URL を書かずに済みます）。
+
+**デスクトップ通知 (`notify_command`)**
+
+承認待ち (接続先申請・ヘッダ緩和・PR 作成・Docker 取得・パッケージ一括取得・クリップボード) が発生したときに、ホスト側でデスクトップ通知などを実行できます。設定ファイルの最上位にコマンドと引数を配列で指定します。
+
+```json
+{
+  "notify_command": ["notify-send", "quagent", "承認待ちのリクエストがあります"]
+}
+```
+
+- 新しい承認待ちが発生したときに実行されます。シェルを介さず、引数配列のまま直接実行します。
+- 承認内容 (ドメイン、理由、コマンドなど) は含めません。設定した引数をそのまま実行するだけです。
+- 実行は承認処理を止めません (5 秒で打ち切り、失敗しても承認処理は続けます)。Discord への通知 (`hub.notify`) とは別物です。
 
 **常駐させる（systemd user unit）**
 

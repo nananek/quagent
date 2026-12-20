@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -204,13 +206,15 @@ func startRemoteAccess(g vmGuest, cfg *config.Config, work string) (*remote.Acce
 	}
 	hostname := remote.Hostname(pol.HostnamePrefixResolved(), filepathBase(work))
 	access, err := remote.Start(context.Background(), remote.Config{
-		WorkDir:   work,
-		Hostname:  hostname,
-		AuthKey:   authKey,
-		SSHPort:   pol.SSHPortResolved(),
-		CID:       g.cid,
-		DialGuest: func() (net.Conn, error) { return guest.DialSSH(g.cid) },
-		Logf:      logf,
+		WorkDir:       work,
+		Hostname:      hostname,
+		AuthKey:       authKey,
+		SSHPort:       pol.SSHPortResolved(),
+		CID:           g.cid,
+		DialGuest:     func() (net.Conn, error) { return guest.DialSSH(g.cid) },
+		TailscaleBin:  pol.TailscaleBinResolved(),
+		TailscaledBin: pol.TailscaledBinResolved(),
+		Logf:          logf,
 	})
 	if err != nil {
 		return nil, err
@@ -273,25 +277,95 @@ func printRemoteStatus(w io.Writer, infoPath string) {
 	_, _ = w.Write(frame.Bytes())
 }
 
+// 上ペインの装飾。承認コンソール (internal/console/client.go) と同じく、
+// 見出しは太字＋シアン、ラベルは太字、補足はグレーの淡色にする。
+const (
+	remoteANSIReset      = "\x1b[0m"
+	remoteANSIBold       = "\x1b[1m"
+	remoteANSIBoldCyan   = "\x1b[1;36m"
+	remoteANSIDim        = "\x1b[90m"
+	remoteStatusLabelLen = 10
+	remoteRepoMaxRunes   = 160
+)
+
+// remoteStatusColor は上ペインの装飾を出すかを返す。NO_COLOR が設定されている
+// ときと TERM=dumb のときは装飾しない。
+func remoteStatusColor() bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
+	}
+	return os.Getenv("TERM") != "dumb"
+}
+
+func remoteStyle(enabled bool, code, s string) string {
+	if !enabled || s == "" {
+		return s
+	}
+	return code + s + remoteANSIReset
+}
+
+// readRemoteRepoPaths は infoPath と同じディレクトリの meta.json から、開いている
+// リポジトリのホスト側パスを読む。meta.json が無い・壊れているときは nil を返す。
+func readRemoteRepoPaths(infoPath string) []string {
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(infoPath), "meta.json"))
+	if err != nil {
+		return nil
+	}
+	var m runMeta
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil
+	}
+	paths := m.Repos
+	if len(paths) == 0 && m.Repo != "" {
+		paths = []string{m.Repo}
+	}
+	var out []string
+	for _, p := range paths {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func writeRemoteStatus(w io.Writer, infoPath string) {
+	color := remoteStatusColor()
+	title := func(s string) string { return remoteStyle(color, remoteANSIBoldCyan, s) }
+	bold := func(s string) string { return remoteStyle(color, remoteANSIBold, s) }
+	dim := func(s string) string { return remoteStyle(color, remoteANSIDim, s) }
+
 	info, err := remote.ReadInfo(infoPath)
 	if err != nil {
-		fmt.Fprintf(w, "quagent remote agent\n\nremote.json を読めない: %v\n", err)
+		fmt.Fprintln(w, title("quagent remote agent"))
+		fmt.Fprintln(w)
+		fmt.Fprintf(w, "remote.json を読めない: %v\n", err)
 		return
 	}
-	fmt.Fprintln(w, "quagent remote agent (Tailscale / SSH)")
-	fmt.Fprintln(w, "----------------------------------------")
-	fmt.Fprintf(w, "node:     %s\n", info.Hostname)
+	fmt.Fprintln(w, title("quagent remote agent (Tailscale / SSH)"))
+	fmt.Fprintln(w, dim(strings.Repeat("-", 40)))
+	labelCol := func(label string) string {
+		l := label + ":"
+		return bold(l) + strings.Repeat(" ", max(0, remoteStatusLabelLen-len(l)))
+	}
+	for i, p := range readRemoteRepoPaths(infoPath) {
+		val := clipRunes(console.Sanitize(p), remoteRepoMaxRunes)
+		if i == 0 {
+			fmt.Fprintf(w, "%s%s\n", labelCol("repo"), val)
+		} else {
+			fmt.Fprintf(w, "%s%s\n", strings.Repeat(" ", remoteStatusLabelLen), val)
+		}
+	}
+	fmt.Fprintf(w, "%s%s\n", labelCol("node"), info.Hostname)
 	if info.DNSName != "" {
-		fmt.Fprintf(w, "dns:      %s\n", info.DNSName)
+		fmt.Fprintf(w, "%s%s\n", labelCol("dns"), info.DNSName)
 	}
 	if len(info.IPs) > 0 {
-		fmt.Fprintf(w, "ip:       %s\n", strings.Join(info.IPs, ", "))
+		fmt.Fprintf(w, "%s%s\n", labelCol("ip"), strings.Join(info.IPs, ", "))
 	}
-	fmt.Fprintf(w, "ssh:      %s\n", info.SSHCommand)
-	fmt.Fprintln(w, "cli:      VM 内で quagent help を実行")
+	fmt.Fprintf(w, "%s%s\n", labelCol("ssh"), info.SSHCommand)
+	fmt.Fprintf(w, "%s%s\n", labelCol("cli"), dim("VM 内で quagent help を実行"))
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, "SSH コマンド履歴:")
+	fmt.Fprintln(w, bold("SSH コマンド履歴:"))
 	if info.CID == 0 {
 		return
 	}
@@ -317,12 +391,14 @@ func writeRemoteHistory(w io.Writer, raw string) {
 	if len(entries) > remoteHistoryDisplay {
 		entries = entries[len(entries)-remoteHistoryDisplay:]
 	}
+	color := remoteStatusColor()
 	for _, e := range entries {
 		cmd := clipRunes(console.Sanitize(e.Command), 160)
 		if e.At.IsZero() {
 			fmt.Fprintf(w, "          %s\n", cmd)
 		} else {
-			fmt.Fprintf(w, "%s  %s\n", e.At.Local().Format("15:04:05"), cmd)
+			ts := remoteStyle(color, remoteANSIDim, e.At.Local().Format("15:04:05"))
+			fmt.Fprintf(w, "%s  %s\n", ts, cmd)
 		}
 	}
 }

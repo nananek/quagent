@@ -96,6 +96,53 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestLoadNotifyCommand(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	cfgFile := filepath.Join(tmp, "quagent", "config.json")
+	if err := os.MkdirAll(filepath.Dir(cfgFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(cfgFile, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 正常: 引数配列のまま読み込める。
+	write(`{"notify_command":["notify-send","quagent","承認待ちのリクエストがあります"]}`)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("正常な notify_command が失敗した: %v", err)
+	}
+	want := []string{"notify-send", "quagent", "承認待ちのリクエストがあります"}
+	if len(cfg.NotifyCommand) != len(want) {
+		t.Fatalf("NotifyCommand = %v, want %v", cfg.NotifyCommand, want)
+	}
+	for i := range want {
+		if cfg.NotifyCommand[i] != want[i] {
+			t.Fatalf("NotifyCommand = %v, want %v", cfg.NotifyCommand, want)
+		}
+	}
+
+	// 先頭要素が空ならエラー。
+	write(`{"notify_command":["","arg"]}`)
+	if _, err := Load(); err == nil {
+		t.Fatal("先頭要素が空なのにエラーにならない")
+	} else if !strings.Contains(err.Error(), "notify_command") {
+		t.Errorf("エラーに notify_command が無い: %v", err)
+	}
+
+	// 要素に NUL が含まれていたらエラー。
+	write(`{"notify_command":["notify-send","a\u0000b"]}`)
+	if _, err := Load(); err == nil {
+		t.Fatal("NUL を含むのにエラーにならない")
+	} else if !strings.Contains(err.Error(), "notify_command") {
+		t.Errorf("エラーに notify_command が無い: %v", err)
+	}
+}
+
 func TestProviderHeaderNameAndPrefix(t *testing.T) {
 	// デフォルト: HeaderName="Authorization", HeaderPrefix="Bearer "
 	p1 := Provider{}
@@ -793,5 +840,48 @@ func TestMCPServerAndExternalTools(t *testing.T) {
 	t.Setenv("HOME", home)
 	if got := decoded.ToolServers["oa"].SocketPath(); got != filepath.Join(home, "run/api.sock") {
 		t.Fatalf("SocketPath = %q", got)
+	}
+}
+
+func TestRemotePolicyTailscaleBins(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	cfgFile := filepath.Join(tmp, "quagent", "config.json")
+	if err := os.MkdirAll(filepath.Dir(cfgFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"remote":{"tailscale_bin":"/usr/local/bin/tailscale","tailscaled_bin":"/opt/tailscale/tailscaled"}}`
+	if err := os.WriteFile(cfgFile, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if cfg.Remote == nil {
+		t.Fatal("remote が読み込まれていない")
+	}
+	if got := cfg.Remote.TailscaleBinResolved(); got != "/usr/local/bin/tailscale" {
+		t.Errorf("TailscaleBinResolved = %q", got)
+	}
+	if got := cfg.Remote.TailscaledBinResolved(); got != "/opt/tailscale/tailscaled" {
+		t.Errorf("TailscaledBinResolved = %q", got)
+	}
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	p := &RemotePolicy{TailscaleBin: "~/bin/tailscale", TailscaledBin: "~/bin/tailscaled"}
+	if got, want := p.TailscaleBinResolved(), filepath.Join(home, "bin", "tailscale"); got != want {
+		t.Errorf("TailscaleBinResolved = %q, want %q", got, want)
+	}
+	if got, want := p.TailscaledBinResolved(), filepath.Join(home, "bin", "tailscaled"); got != want {
+		t.Errorf("TailscaledBinResolved = %q, want %q", got, want)
+	}
+	var nilPolicy *RemotePolicy
+	if got := nilPolicy.TailscaleBinResolved(); got != "" {
+		t.Errorf("nil TailscaleBinResolved = %q", got)
+	}
+	if got := nilPolicy.TailscaledBinResolved(); got != "" {
+		t.Errorf("nil TailscaledBinResolved = %q", got)
 	}
 }

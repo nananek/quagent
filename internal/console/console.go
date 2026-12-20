@@ -7,10 +7,12 @@
 package console
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"time"
@@ -115,6 +117,12 @@ type Server struct {
 	// 登録したときに設定する (nil なら hub 未登録)。s.mu で保護する。
 	hubReissue func() (string, error)
 
+	// notifyCommand は承認待ちが発生したときに実行するコマンド (引数配列)。
+	// notified は通知済みの申請を kind:id で覚え、決着したら消す。
+	notifyMu      sync.Mutex
+	notifyCommand []string
+	notified      map[string]bool
+
 	mu         sync.Mutex
 	clients    map[*client]bool
 	shown      map[int]bool // UI に送った申請
@@ -204,7 +212,8 @@ func NewServer(m *access.Manager, sock string) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{m: m, sock: sock, l: l, Quit: make(chan struct{}),
-		clients: map[*client]bool{}, shown: map[int]bool{}, shownRelax: map[int]bool{}}
+		clients: map[*client]bool{}, shown: map[int]bool{}, shownRelax: map[int]bool{},
+		notified: map[string]bool{}}
 	m.Log = s.Log
 	go s.accept()
 	go s.watch()
@@ -313,6 +322,52 @@ func (s *Server) SetHubReissue(f func() (string, error)) {
 	s.mu.Unlock()
 }
 
+// SetNotifyCommand は承認待ちが発生したときに実行するコマンド (引数配列) を設定する。
+// スライスはコピーして保持する。
+func (s *Server) SetNotifyCommand(argv []string) {
+	s.notifyMu.Lock()
+	if len(argv) == 0 {
+		s.notifyCommand = nil
+	} else {
+		s.notifyCommand = append([]string(nil), argv...)
+	}
+	s.notifyMu.Unlock()
+}
+
+const notifyCommandTimeout = 5 * time.Second
+
+// notifyApproval は新しい承認待ちについて notify_command を 1 回だけ非同期に実行する。
+// 同じ種別・ID の再送 (batch の合流など) では鳴らさない。承認内容は渡さない。
+func (s *Server) notifyApproval(kind string, id int) {
+	key := fmt.Sprintf("%s:%d", kind, id)
+	s.notifyMu.Lock()
+	if len(s.notifyCommand) == 0 || s.notified[key] {
+		s.notifyMu.Unlock()
+		return
+	}
+	s.notified[key] = true
+	argv := append([]string(nil), s.notifyCommand...)
+	s.notifyMu.Unlock()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), notifyCommandTimeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		// 標準入出力はつながず、失敗しても承認処理は止めない。
+		cmd.Stdin = nil
+		cmd.Stdout = nil
+		cmd.Stderr = nil
+		_ = cmd.Run()
+	}()
+}
+
+// clearNotifyApproval は決着した承認待ちの重複防止の記録を消す。
+func (s *Server) clearNotifyApproval(kind string, id int) {
+	key := fmt.Sprintf("%s:%d", kind, id)
+	s.notifyMu.Lock()
+	delete(s.notified, key)
+	s.notifyMu.Unlock()
+}
+
 // reissueHubURL は UI からの要求で hub のアクセス URL を再発行し、結果を全 UI に配る。
 func (s *Server) reissueHubURL() {
 	s.mu.Lock()
@@ -392,6 +447,7 @@ func (s *Server) AskPR(info PRInfo) error {
 	req.id = s.prNextID
 	s.prPending = append(s.prPending, req)
 	s.prMu.Unlock()
+	s.notifyApproval("prrequest", req.id)
 	s.broadcast(prRequestMsg(req))
 
 	t := time.NewTimer(access.DecisionTimeout)
@@ -433,6 +489,7 @@ func (s *Server) settlePR(id int, status access.Status) {
 	req.status = status
 	req.approved = status == access.Approved
 	s.prMu.Unlock()
+	s.clearNotifyApproval("prrequest", id)
 	close(req.done)
 	s.broadcast(Msg{Type: "prsettled", ID: id, Status: status})
 }
@@ -451,6 +508,7 @@ func (s *Server) AskDockerDownload(info DockerImageInfo) error {
 	req.id = s.dockerNextID
 	s.dockerPending = append(s.dockerPending, req)
 	s.dockerMu.Unlock()
+	s.notifyApproval("dockerrequest", req.id)
 	s.broadcast(dockerRequestMsg(req))
 
 	t := time.NewTimer(access.DecisionTimeout)
@@ -492,6 +550,7 @@ func (s *Server) settleDocker(id int, status access.Status) {
 	req.status = status
 	req.approved = status == access.Approved
 	s.dockerMu.Unlock()
+	s.clearNotifyApproval("dockerrequest", id)
 	close(req.done)
 	s.broadcast(Msg{Type: "dockersettled", ID: id, Status: status})
 }
@@ -542,6 +601,9 @@ func (s *Server) AskBatchDownload(info BatchDownloadInfo) (access.Kind, error) {
 // askBatchChunk は 1 枚分の項目を未決ダイアログへ合流させ、判断を待つ。
 func (s *Server) askBatchChunk(info BatchDownloadInfo) (access.Kind, error) {
 	req, msg, merged := s.addOrMergeBatch(info)
+	if !merged {
+		s.notifyApproval("batchrequest", req.id)
+	}
 	// 新規でも合流でも、表示中のダイアログを最新の内容に更新する (同じ ID で再送)。
 	s.broadcast(msg)
 	return s.waitBatch(req, merged)
@@ -567,6 +629,7 @@ func (s *Server) askBatchMetadata(info BatchDownloadInfo) (access.Kind, error) {
 	}
 	s.batchPending = append(s.batchPending, req)
 	s.batchMu.Unlock()
+	s.notifyApproval("batchrequest", req.id)
 	s.broadcast(batchRequestMsg(req))
 
 	if _, err := s.waitBatch(req, false); err != nil {
@@ -718,6 +781,7 @@ func (s *Server) settleBatch(id int, status access.Status, kind access.Kind, rev
 		req.kind = access.Session
 	}
 	s.batchMu.Unlock()
+	s.clearNotifyApproval("batchrequest", id)
 	close(req.done)
 	s.broadcast(Msg{Type: "batchsettled", ID: id, Status: status, Kind: req.kind})
 }
@@ -753,6 +817,7 @@ func (s *Server) watch() {
 			s.shown[r.ID] = true
 			s.mu.Unlock()
 			if isNew {
+				s.notifyApproval("request", r.ID)
 				s.broadcast(requestMsg(r))
 			}
 		}
@@ -766,6 +831,7 @@ func (s *Server) watch() {
 		}
 		s.mu.Unlock()
 		for _, id := range settled {
+			s.clearNotifyApproval("request", id)
 			msg := Msg{Type: "settled", ID: id}
 			if res, ok := s.m.Settled(id); ok {
 				msg.Status, msg.Kind = res.Status, res.Kind
@@ -781,6 +847,7 @@ func (s *Server) watch() {
 			s.shownRelax[r.ID] = true
 			s.mu.Unlock()
 			if isNew {
+				s.notifyApproval("relaxrequest", r.ID)
 				s.broadcast(relaxRequestMsg(r))
 			}
 		}
@@ -794,6 +861,7 @@ func (s *Server) watch() {
 		}
 		s.mu.Unlock()
 		for _, id := range settledRelax {
+			s.clearNotifyApproval("relaxrequest", id)
 			msg := Msg{Type: "relaxsettled", ID: id}
 			if res, ok := s.m.SettledRelaxation(id); ok {
 				msg.Status, msg.Kind = res.Status, res.Kind
