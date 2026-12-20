@@ -360,20 +360,32 @@ func (s *Server) SetNotifyCommand(argv []string) {
 // SetApprovalObserver は承認の発生・更新・決着を受け取る外部フックを設定する。
 // 設定時点で保留中の申請があれば、それらもすぐに通知する。
 func (s *Server) SetApprovalObserver(o ApprovalObserver) {
-	s.mu.Lock()
-	s.observer = o
-	s.mu.Unlock()
 	if o == nil {
+		s.mu.Lock()
+		s.observer = nil
+		s.mu.Unlock()
 		return
 	}
+	// 保留中の申請を流すだけでなく、watch が流したのと同じく提示済み (shown) に
+	// 記録する。watch は shown にある申請が pending から消えたのを見て settled を
+	// 流すので、ここで記録しないと set 直後に決着した申請の settled が届かない。
+	pending := s.m.Pending()
+	pendingRelax := s.m.PendingRelaxations()
 	var msgs []Msg
-	for _, r := range s.m.Pending() {
+	for _, r := range pending {
 		msgs = append(msgs, requestMsg(r))
 	}
-	for _, r := range s.m.PendingRelaxations() {
+	for _, r := range pendingRelax {
 		msgs = append(msgs, relaxRequestMsg(r))
 	}
 	s.mu.Lock()
+	s.observer = o
+	for _, r := range pending {
+		s.shown[r.ID] = true
+	}
+	for _, r := range pendingRelax {
+		s.shownRelax[r.ID] = true
+	}
 	if s.clip.pending != nil {
 		msgs = append(msgs, clipMsg(s.clip.pending))
 	}
