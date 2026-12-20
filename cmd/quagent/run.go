@@ -802,6 +802,7 @@ runcmd:
 		return err
 	}
 	defer con.Close()
+	con.SetNotifyCommand(cfg.NotifyCommand)
 	if cacheSrv != nil {
 		cacheSrv.AskApproval = con.AskDockerDownload
 		cacheSrv.SetAskBatch(con.AskBatchDownload)

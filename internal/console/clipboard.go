@@ -88,6 +88,7 @@ func (s *Server) onClipboard(m Msg) {
 	if dropped > 0 {
 		s.Log(fmt.Sprintf("クリップボード: 確認待ちの間などに来た %d 件の書き込み要求を捨てた", dropped))
 	}
+	s.notifyApproval("clip", id)
 	s.broadcast(clipMsg(c))
 }
 
@@ -110,6 +111,7 @@ func (s *Server) clipSettle(id int, ok bool, text string) {
 	s.clip.pending = nil
 	c.timer.Stop()
 	s.mu.Unlock()
+	s.clearNotifyApproval("clip", id)
 	if ok {
 		sink := s.Clipboard
 		if sink == nil {

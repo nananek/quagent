@@ -204,6 +204,20 @@ quagent run --hub               # `--hub` を付けた run (または TUI の「
 - `listen` は `"tailscale"`（既定）または `"127.0.0.1:8787"` のような明示アドレスを指定します。`base_url` を指定すると、通知や URL 生成に使う基点を上書きできます。
 - Webhook の URL は `discord_webhook_command` のほか `discord_webhook_env` / `discord_webhook_file` でも指定できます（設定ファイルに生の URL を書かずに済みます）。
 
+**デスクトップ通知 (`notify_command`)**
+
+承認待ち (接続先申請・ヘッダ緩和・PR 作成・Docker 取得・パッケージ一括取得・クリップボード) が発生したときに、ホスト側でデスクトップ通知などを実行できます。設定ファイルの最上位にコマンドと引数を配列で指定します。
+
+```json
+{
+  "notify_command": ["notify-send", "quagent", "承認待ちのリクエストがあります"]
+}
+```
+
+- 新しい承認待ちが発生したときに実行されます。シェルを介さず、引数配列のまま直接実行します。
+- 承認内容 (ドメイン、理由、コマンドなど) は含めません。設定した引数をそのまま実行するだけです。
+- 実行は承認処理を止めません (5 秒で打ち切り、失敗しても承認処理は続けます)。Discord への通知 (`hub.notify`) とは別物です。
+
 **常駐させる（systemd user unit）**
 
 hub は run と同じユーザーで動かす必要があります（`hub.sock` は 0600、tmux サーバーはユーザーごとに 1 つ）。`systemd --user` ならこの条件を満たします。サンプルは [contrib/systemd/quagent-hub.service](contrib/systemd/quagent-hub.service) です。

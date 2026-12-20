@@ -96,6 +96,53 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestLoadNotifyCommand(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	cfgFile := filepath.Join(tmp, "quagent", "config.json")
+	if err := os.MkdirAll(filepath.Dir(cfgFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(cfgFile, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 正常: 引数配列のまま読み込める。
+	write(`{"notify_command":["notify-send","quagent","承認待ちのリクエストがあります"]}`)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("正常な notify_command が失敗した: %v", err)
+	}
+	want := []string{"notify-send", "quagent", "承認待ちのリクエストがあります"}
+	if len(cfg.NotifyCommand) != len(want) {
+		t.Fatalf("NotifyCommand = %v, want %v", cfg.NotifyCommand, want)
+	}
+	for i := range want {
+		if cfg.NotifyCommand[i] != want[i] {
+			t.Fatalf("NotifyCommand = %v, want %v", cfg.NotifyCommand, want)
+		}
+	}
+
+	// 先頭要素が空ならエラー。
+	write(`{"notify_command":["","arg"]}`)
+	if _, err := Load(); err == nil {
+		t.Fatal("先頭要素が空なのにエラーにならない")
+	} else if !strings.Contains(err.Error(), "notify_command") {
+		t.Errorf("エラーに notify_command が無い: %v", err)
+	}
+
+	// 要素に NUL が含まれていたらエラー。
+	write(`{"notify_command":["notify-send","a\u0000b"]}`)
+	if _, err := Load(); err == nil {
+		t.Fatal("NUL を含むのにエラーにならない")
+	} else if !strings.Contains(err.Error(), "notify_command") {
+		t.Errorf("エラーに notify_command が無い: %v", err)
+	}
+}
+
 func TestProviderHeaderNameAndPrefix(t *testing.T) {
 	// デフォルト: HeaderName="Authorization", HeaderPrefix="Bearer "
 	p1 := Provider{}

@@ -66,6 +66,9 @@ type Config struct {
 	// VM を提供する) の設定。未指定なら環境変数 TS_AUTHKEY と
 	// ~/.ssh/authorized_keys を使う。
 	Remote *RemotePolicy `json:"remote,omitempty"`
+	// NotifyCommand は承認待ちが発生したときにホスト側で実行するコマンド (引数の
+	// 配列)。シェルを介さず直接実行する。未指定なら通知しない。
+	NotifyCommand []string `json:"notify_command,omitempty"`
 	// SkillsDir はユーザー共通スキルの置き場 (ホスト側)。未指定なら paths.SkillsDir()。
 	SkillsDir string `json:"skills_dir,omitempty"`
 	// SkillsMaxMiB は VM へ渡す共通スキルの合計サイズ上限 (MiB, 既定: 16)。
@@ -509,7 +512,23 @@ func Load() (*Config, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", Path(), err)
 	}
+	if err := c.validate(); err != nil {
+		return nil, fmt.Errorf("%s: %w", Path(), err)
+	}
 	return &c, nil
+}
+
+// validate は設定の値を検証する。
+func (c *Config) validate() error {
+	if len(c.NotifyCommand) > 0 && c.NotifyCommand[0] == "" {
+		return fmt.Errorf("notify_command の先頭要素が空です")
+	}
+	for _, arg := range c.NotifyCommand {
+		if strings.ContainsRune(arg, '\x00') {
+			return fmt.Errorf("notify_command に NUL 文字は使えません")
+		}
+	}
+	return nil
 }
 
 // OpencodeZenProviderID は OpenCode Zen (Free モデル等を含む) の provider ID。
