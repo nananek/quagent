@@ -426,7 +426,7 @@ hub はセッションの `console.sock` へ `{"type":"ui"}` として接続し�
 
 - **共通ヘッダ:** ログイン後の画面 (セッション一覧 `/`、アカウント・パスキー設定 `/account`、端末 `/session/<ID>`、セッション詳細 `/session/<ID>/detail`) に共通のナビゲーションを置き、セッション一覧とアカウント・パスキー設定へのリンク、現在位置 (`active` / `aria-current="page"`) を示します。既存の Cookie・WebAuthn (RP ID / Origin)・tsnet の `base_url` 導出は変えません。
 - **セッション詳細:** `GET /api/sessions/<ID>` (既存の `/api/session?session=<ID>` も同じ内容) がリポジトリ、状態 (`running` / `terminating`)、開始時刻 (`started_at`)、run の識別子、エージェント種別、登録プロトコルの版と確認結果 (`hub_version` / `run_version` / `version_status`) を返します。画面は読み込み中・対象なし (404)・取得失敗 (通信エラー/5xx) を出し分けます。詳細画面は運用者とそのセッションの Cookie だけが開けます。
-- **終了操作:** `POST /api/sessions/<ID>/terminate` は run の `console.sock` へ既存のコンソール終了操作と同じ `{"type":"quit"}` を送ります。run は `runTmux` の `waitSession` で tmux セッションを閉じ、`run` 本体が終了して VM を破棄します (エージェントのプロセス終了だけでなく VM の停止まで含む)。画面は実行前に確認ダイアログを出し、要求後は状態 (`terminating`) を反映して登録が消える (404) までポーリングします。hub が `run.sock` 経由で再発見した接続でも、登録時に受け取った `console.sock` を使うため同じように終了できます。既に終了要求済みのセッションへの再要求は 2 回目の `quit` を送らず状態だけ返します。
+- **終了操作:** `POST /api/sessions/<ID>/terminate` は、状態を変更する要求として `Origin` があれば許可した基点 (基点 URL と実際の待ち受け、ポートまで比較) と照合し、一致しなければ拒否します (Cookie はポートに紐づかないため、同一ホストの別ポートのページからの要求も拒否します)。そのうえで run の `console.sock` へ既存のコンソール終了操作と同じ `{"type":"quit"}` を送ります。run は `runTmux` の `waitSession` で tmux セッションを閉じ、`run` 本体が終了して VM を破棄します (エージェントのプロセス終了だけでなく VM の停止まで含む)。画面は実行前に確認ダイアログを出し、要求後は状態 (`terminating`) を反映して登録が消える (404) までポーリングします。hub が `run.sock` 経由で再発見した接続でも、登録時に受け取った `console.sock` を使うため同じように終了できます。既に終了要求済みのセッションへの再要求は 2 回目の `quit` を送らず状態だけ返します。
 
 ### 6. 設定と起動
 

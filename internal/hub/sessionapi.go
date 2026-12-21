@@ -125,6 +125,9 @@ func (s *Server) handleSessionAPI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "POST で呼んでください", http.StatusMethodNotAllowed)
 			return
 		}
+		if !s.checkOrigin(w, r) {
+			return
+		}
 		sess, ok := s.authSessionByID(w, r, id)
 		if !ok {
 			return
@@ -142,6 +145,54 @@ func (s *Server) handleSessionAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, sessionDetailInfo(sess))
 	}
+}
+
+// checkOrigin は状態を変更するリクエストの Origin を、許可した基点
+// (設定した基点 URL と実際の待ち受け) と照合する。Cookie はポートに
+// 紐づかないため、同一ホストの別ポートで配信されたページからでも
+// Cookie 付きのリクエストが届く。ポートまで含めて比べるのは
+// WebSocket の Origin 検査 (acceptWS) と同じ理由である。Origin が
+// 無いリクエスト (ブラウザ以外) は判定せず通す。
+func (s *Server) checkOrigin(w http.ResponseWriter, r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	if got, ok := originKey(origin); ok {
+		for _, allowed := range s.allowedOrigins() {
+			if want, ok := originKey(allowed); ok && got == want {
+				return true
+			}
+		}
+	}
+	http.Error(w, "Origin が許可されていない", http.StatusForbidden)
+	return false
+}
+
+// originKey は "scheme://host[:port]" を scheme://host:port に正規化する。
+// 既定ポートを補い、ホストは小文字にする。パスや userinfo は受け付けない。
+func originKey(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Path != "" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", false
+	}
+	port := u.Port()
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, port), true
 }
 
 // terminateSession は run の承認コンソールへ quit を送る。run はコンソール TUI の
