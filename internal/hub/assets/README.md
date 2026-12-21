@@ -1,9 +1,11 @@
 # hub のブラウザ資産
 
 `index.html` / `sessions.html` / `login.html` / `app.css` / `app.js` / `login.js` /
-`theme.js` は quagent 本体に同梱しています (`internal/hub/assets.go` の
+`passkey.js` / `theme.js` は quagent 本体に同梱しています (`internal/hub/assets.go` の
 `//go:embed`)。`theme.js` は描画前にテーマを確定するための自前スクリプトです
-(CSP でインライン script を使えないため外部ファイルにしています)。`login.js` は
+(CSP でインライン script を使えないため外部ファイルにしています)。`passkey.js` は
+WebAuthn の challenge / credential id の base64url 変換と応答の組み立てを
+ログイン (`login.js`) とパスキー登録 (`app.js`) で共有します。`login.js` は
 ログイン画面のパスワードログインとパスキーログインを扱います。端末表示に使う
 次のファイルは本体の実装とは独立に更新できるよう、
 `make hub-assets` で取得して同梱しています。

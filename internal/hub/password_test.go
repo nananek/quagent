@@ -85,6 +85,10 @@ func TestPasswordLoginSuccess(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(page, "alpha") {
 		t.Errorf("ログイン後の / = %d: %s", status, page)
 	}
+	// パスワードログイン直後のセッション一覧からもパスキーを登録できる。
+	if !strings.Contains(page, `id="passkey-register"`) {
+		t.Errorf("パスワードログイン後の一覧にパスキー登録ボタンが無い: %s", page)
+	}
 	status, page = getBodyStatus(t, c, ts.URL+"/api/session?session=r1")
 	if status != http.StatusOK || !strings.Contains(page, `"name":"alpha"`) {
 		t.Errorf("ログイン後の /api/session = %d: %s", status, page)

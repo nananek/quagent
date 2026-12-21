@@ -181,6 +181,7 @@ var assetContentType = map[string]string{
 	"app.css":      "text/css; charset=utf-8",
 	"app.js":       "text/javascript; charset=utf-8",
 	"login.js":     "text/javascript; charset=utf-8",
+	"passkey.js":   "text/javascript; charset=utf-8",
 	"theme.js":     "text/javascript; charset=utf-8",
 	"xterm.js":     "text/javascript; charset=utf-8",
 	"xterm.css":    "text/css; charset=utf-8",

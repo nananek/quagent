@@ -277,7 +277,7 @@ func TestPasskeyRegisterAndLogin(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("ログイン後の / = %d: %s", status, page)
 	}
-	for _, want := range []string{"repo-one", `href="/session/r1"`} {
+	for _, want := range []string{"repo-one", `href="/session/r1"`, `id="passkey-register"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("セッション一覧に %q が無い: %s", want, page)
 		}
@@ -374,12 +374,62 @@ func TestSessionPageAssets(t *testing.T) {
 		}
 	}
 	list := readAsset(t, "assets/sessions.html")
-	for _, want := range []string{"session-list", "{{.Name}}", "{{.Href}}"} {
+	for _, want := range []string{
+		"session-list", "{{.Name}}", "{{.Href}}",
+		// ログイン済みの運用者がパスキーを登録する導線 (パスワードでもパスキーでも同じ一覧画面)。
+		`id="passkey-register"`, "パスキーを登録", `id="register-status"`,
+		"/assets/passkey.js", "/assets/app.js",
+	} {
 		if !strings.Contains(list, want) {
 			t.Errorf("sessions.html に %s が無い", want)
 		}
 	}
-	if strings.Contains(list, "<script") || strings.Contains(list, "<style") {
+	if strings.Contains(list, "<script>") || strings.Contains(list, "<script type") || strings.Contains(list, "<style") {
 		t.Error("sessions.html にインラインの script/style がある (CSP に反する)")
+	}
+}
+
+// TestPasskeyRegisterAssets はセッション一覧画面のパスキー登録が
+// register/begin と register/finish を呼び、ログイン側と変換処理を共有することを
+// 確かめる (画面から登録できず運用者がパスキーを追加できない回帰ガード)。
+func TestPasskeyRegisterAssets(t *testing.T) {
+	appJS := readAsset(t, "assets/app.js")
+	for _, want := range []string{
+		"initPasskeyRegister", "passkey-register",
+		"/api/webauthn/register/begin", "/api/webauthn/register/finish",
+		"navigator.credentials.create({ publicKey: publicKey })",
+		"decodeCreationOptions", "encodeAttestation",
+		"window.quagentPasskey",
+	} {
+		if !strings.Contains(appJS, want) {
+			t.Errorf("app.js に %s が無い", want)
+		}
+	}
+
+	// begin の応答 (go-webauthn の CredentialCreation) は challenge と user.id と
+	// excludeCredentials[].id が base64url。create() に渡す前に ArrayBuffer へ戻す。
+	passkeyJS := readAsset(t, "assets/passkey.js")
+	for _, want := range []string{
+		"fromB64url", "toB64url",
+		"decodeCreationOptions", "out.challenge = fromB64url",
+		"opts.user.id", "excludeCredentials",
+		"encodeAttestation", "clientDataJSON", "attestationObject", "transports", "getTransports",
+		"decodeRequestOptions", "encodeAssertion", "window.quagentPasskey",
+	} {
+		if !strings.Contains(passkeyJS, want) {
+			t.Errorf("passkey.js に %s が無い", want)
+		}
+	}
+
+	// ログイン側は共有モジュールを使い、変換処理を二重に持たない。
+	loginJS := readAsset(t, "assets/login.js")
+	if !strings.Contains(loginJS, "window.quagentPasskey") {
+		t.Error("login.js が passkey.js の変換処理を使っていない")
+	}
+	if strings.Contains(loginJS, "function fromB64url") || strings.Contains(loginJS, "function toB64url") {
+		t.Error("login.js に base64url 変換が重複している")
+	}
+	if login := readAsset(t, "assets/login.html"); !strings.Contains(login, "/assets/passkey.js") {
+		t.Error("login.html が passkey.js を読み込んでいない")
 	}
 }

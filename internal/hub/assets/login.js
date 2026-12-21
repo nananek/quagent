@@ -66,48 +66,9 @@
   }
 
   // --- パスキーログイン ---
-  function fromB64url(s) {
-    let b64 = String(s).replace(/-/g, "+").replace(/_/g, "/");
-    while (b64.length % 4) b64 += "=";
-    const bin = atob(b64);
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out.buffer;
-  }
-
-  function toB64url(buf) {
-    const bytes = new Uint8Array(buf);
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  }
-
-  function decodeRequestOptions(opts) {
-    const out = Object.assign({}, opts);
-    out.challenge = fromB64url(opts.challenge);
-    if (opts.allowCredentials) {
-      out.allowCredentials = opts.allowCredentials.map((c) =>
-        Object.assign({}, c, { id: fromB64url(c.id) })
-      );
-    }
-    return out;
-  }
-
-  function encodeAssertion(cred) {
-    const r = cred.response;
-    const response = {
-      clientDataJSON: toB64url(r.clientDataJSON),
-      authenticatorData: toB64url(r.authenticatorData),
-      signature: toB64url(r.signature),
-    };
-    if (r.userHandle) response.userHandle = toB64url(r.userHandle);
-    return {
-      id: cred.id,
-      rawId: toB64url(cred.rawId),
-      type: cred.type,
-      response: response,
-    };
-  }
+  // challenge や credential id の base64url 変換はパスキー登録 (app.js) と共有する
+  // (passkey.js が window.quagentPasskey として公開する)。
+  const passkey = window.quagentPasskey;
 
   const passkeyBtn = document.getElementById("passkey-login");
   if (passkeyBtn) {
@@ -133,7 +94,7 @@
             return;
           }
           const optionsJSON = await begin.json();
-          const publicKey = decodeRequestOptions(optionsJSON.publicKey || optionsJSON);
+          const publicKey = passkey.decodeRequestOptions(optionsJSON.publicKey || optionsJSON);
           const cred = await navigator.credentials.get({ publicKey: publicKey });
           if (!cred) {
             setStatus("パスキーの操作がキャンセルされました。", false);
@@ -143,7 +104,7 @@
             method: "POST",
             credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(encodeAssertion(cred)),
+            body: JSON.stringify(passkey.encodeAssertion(cred)),
           });
           if (finish.ok) {
             location.replace("/");

@@ -311,6 +311,7 @@ func TestAssetServing(t *testing.T) {
 		{"/assets/app.css", "text/css"},
 		{"/assets/app.js", "javascript"},
 		{"/assets/login.js", "javascript"},
+		{"/assets/passkey.js", "javascript"},
 		{"/assets/theme.js", "javascript"},
 		{"/assets/xterm.js", "javascript"},
 		{"/assets/xterm.css", "text/css"},
