@@ -42,7 +42,11 @@ func cmdHub(args []string) error {
 	srv := hub.New(hub.Config{
 		Addr:    addr,
 		BaseURL: base,
-		Logger:  func(s string) { logf("%s", s) },
+		WebAuthn: hub.WebAuthnConfig{
+			RPID:      pol.WebAuthnRPID(),
+			RPOrigins: pol.WebAuthnOrigins(),
+		},
+		Logger: func(s string) { logf("%s", s) },
 	})
 
 	sig := make(chan os.Signal, 1)
