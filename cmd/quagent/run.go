@@ -814,8 +814,14 @@ runcmd:
 	if cfg.Discord != nil && cfg.Discord.Configured() {
 		// Bot トークンと Gateway 接続は discord-hub だけが持つ。run は
 		// Unix domain socket で hub に登録し、承認依頼だけを送る。
+		// カード冒頭に出すリポジトリは origin の URL (取れなければ名前) を使う。
+		cardRepos := make([]string, 0, len(targets))
+		for _, t := range targets {
+			cardRepos = append(cardRepos, repoDisplayName(t.Host))
+		}
 		bridge := notifyhub.StartBridge(notifyhub.BridgeConfig{
 			Socket: paths.DiscordHubSocket(),
+			Repo:   strings.Join(cardRepos, "\n"),
 		}, con, func(s string) { logf("%s", s) })
 		con.SetApprovalObserver(bridge)
 		defer bridge.Close()

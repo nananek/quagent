@@ -15,6 +15,9 @@ type clientMessage struct {
 	Type      string `json:"type"` // "register" / "update" / "ack"
 	SessionID string `json:"session_id,omitempty"`
 	Secret    string `json:"secret,omitempty"`
+	// Repo は run が開いているリポジトリ (origin の URL など) を登録時に添える
+	// 任意項目。旧い hub は未知の項目を無視し、旧い bridge が送らなくても動く。
+	Repo string `json:"repo,omitempty"`
 
 	// run 側の承認キー (kind:id)。hub が発行する request_id とは別物。
 	Key       string       `json:"key,omitempty"`
@@ -47,6 +50,7 @@ type storedResult struct {
 type sessionState struct {
 	ID         string         `json:"id"`
 	SecretHash string         `json:"secret_hash"`
+	Repo       string         `json:"repo,omitempty"`
 	NextSeq    uint64         `json:"next_seq,omitempty"`
 	Results    []storedResult `json:"results,omitempty"`
 
@@ -79,9 +83,12 @@ type requestRecord struct {
 	ResolvedBy string      `json:"resolved_by,omitempty"` // hub / run / restart / timeout / stale
 	ChannelID  string      `json:"channel_id"`
 	MessageID  string      `json:"message_id,omitempty"`
-	Deadline   time.Time   `json:"deadline"`
-	Revision   int         `json:"revision,omitempty"`
-	CreatedAt  time.Time   `json:"created_at"`
+	// ExtraMessageIDs は本文を分割して投稿した続きのメッセージ ID。
+	// 分割しない設定では空。古い状態ファイルでも省略可能。
+	ExtraMessageIDs []string  `json:"extra_message_ids,omitempty"`
+	Deadline        time.Time `json:"deadline"`
+	Revision        int       `json:"revision,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
 
 	// 実行時のワーカー状態 (永続化しない)。
 	dirty    bool
@@ -108,21 +115,32 @@ func applyMsgForKind(kind string, id int, status access.Status, approveKind acce
 	return console.Msg{}, false
 }
 
-func decisionForButton(kind string, id int, approve bool, metadata bool, revision int) (console.Msg, bool) {
-	if !approve {
+// decisionForButton は押されたボタンの action から (Status, Kind) を決める。
+// "a" は今回のみの承認、"s" はこのセッションの承認、"w" は以後確認しない
+// 承認、"d" は拒否。batch の BatchMetadata も専用の分岐を設けず、押された
+// 明示ボタンの kind をそのまま使う (メタデータ参照のカードはセッション承認
+// だけを出す)。
+func decisionForButton(kind string, id int, action string, revision int) (console.Msg, bool) {
+	switch action {
+	case "d":
 		return applyMsgForKind(kind, id, access.Denied, "", "", revision)
-	}
-	switch kind {
-	case "request", "relaxrequest":
-		return applyMsgForKind(kind, id, access.Approved, access.Once, "", revision)
-	case "batchrequest":
-		k := access.Once
-		if metadata {
-			k = access.Session
+	case "a":
+		switch kind {
+		case "request", "relaxrequest", "batchrequest":
+			return applyMsgForKind(kind, id, access.Approved, access.Once, "", revision)
+		case "prrequest", "dockerrequest", "clip":
+			// Kind を持たない種別。承認は 1 回だけの意味で Kind は空のまま。
+			return applyMsgForKind(kind, id, access.Approved, "", "", revision)
 		}
-		return applyMsgForKind(kind, id, access.Approved, k, "", revision)
-	case "prrequest", "dockerrequest", "clip":
-		return applyMsgForKind(kind, id, access.Approved, "", "", revision)
+	case "s":
+		switch kind {
+		case "request", "relaxrequest", "batchrequest":
+			return applyMsgForKind(kind, id, access.Approved, access.Session, "", revision)
+		}
+	case "w":
+		if kind == "request" {
+			return applyMsgForKind(kind, id, access.Approved, access.Always, "", revision)
+		}
 	}
 	return console.Msg{}, false
 }

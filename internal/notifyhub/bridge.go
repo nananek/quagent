@@ -28,6 +28,9 @@ type BridgeConfig struct {
 	// SessionID / Secret は run ごとに発行する認証情報。空なら自動生成する。
 	SessionID string
 	Secret    string
+	// Repo はこの run が開いているリポジトリの表示名 (origin の URL など)。
+	// 承認カードの冒頭に出す任意項目で、空でも登録できる。
+	Repo string
 	// ReconnectMin / ReconnectMax は再接続の待ち時間。
 	ReconnectMin time.Duration
 	ReconnectMax time.Duration
@@ -39,6 +42,7 @@ type Bridge struct {
 	socket    string
 	sessionID string
 	secret    string
+	repo      string
 	srv       *console.Server
 	logf      func(string)
 	recMin    time.Duration
@@ -101,7 +105,8 @@ func StartBridge(cfg BridgeConfig, srv *console.Server, logf func(string)) *Brid
 	ctx, cancel := context.WithCancel(context.Background())
 	b := &Bridge{
 		socket: strings.TrimSpace(cfg.Socket), sessionID: sessionID, secret: secret,
-		srv: srv, logf: logf, recMin: recMin, recMax: recMax,
+		repo: strings.TrimSpace(cfg.Repo),
+		srv:  srv, logf: logf, recMin: recMin, recMax: recMax,
 		ctx: ctx, cancel: cancel,
 		states: map[string]*approvalState{},
 		wake:   make(chan struct{}, 1),
@@ -298,7 +303,7 @@ func (b *Bridge) connect(ctx context.Context) (net.Conn, *json.Decoder, error) {
 	dec := json.NewDecoder(conn)
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	if err := writeClientMessage(conn, clientMessage{
-		Type: "register", SessionID: b.sessionID, Secret: b.secret,
+		Type: "register", SessionID: b.sessionID, Secret: b.secret, Repo: b.repo,
 	}); err != nil {
 		_ = conn.Close()
 		return nil, nil, err

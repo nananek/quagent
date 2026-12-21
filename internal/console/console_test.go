@@ -1719,6 +1719,9 @@ func TestRequestMsg(t *testing.T) {
 	if msg.Deadline != want {
 		t.Fatalf("Deadline = %q, want %q", msg.Deadline, want)
 	}
+	if wantUnix := created.Add(access.DecisionTimeout).Unix(); msg.DeadlineUnix != wantUnix {
+		t.Fatalf("DeadlineUnix = %d, want %d", msg.DeadlineUnix, wantUnix)
+	}
 }
 
 // TestSanitizeBidiControls は、書字方向を入れ替える制御文字 (U+061C を含む) が

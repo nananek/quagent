@@ -518,7 +518,7 @@ type e2eSession struct {
 
 // startE2ESession は run 側の承認コンソールと discord-hub クライアントを
 // 1 セッション分起動する。Bot トークンも Gateway 接続も持たない。
-func startE2ESession(t *testing.T, hubSock, sessionID, secret string, logs *lockedBuffer) *e2eSession {
+func startE2ESession(t *testing.T, hubSock, sessionID, secret, repo string, logs *lockedBuffer) *e2eSession {
 	t.Helper()
 	dir := shortTempDir(t)
 	sock := filepath.Join(dir, "console.sock")
@@ -532,7 +532,7 @@ func startE2ESession(t *testing.T, hubSock, sessionID, secret string, logs *lock
 	}
 	t.Cleanup(srv.Close)
 	bridge := notifyhub.StartBridge(notifyhub.BridgeConfig{
-		Socket: hubSock, SessionID: sessionID, Secret: secret,
+		Socket: hubSock, SessionID: sessionID, Secret: secret, Repo: repo,
 		ReconnectMin: 100 * time.Millisecond, ReconnectMax: time.Second,
 	}, srv, func(s string) {
 		_, _ = logs.Write([]byte(sessionID + ": " + s + "\n"))
@@ -621,7 +621,8 @@ func TestNoticordApprovalE2E(t *testing.T) {
 	}
 	t.Cleanup(hub.Close)
 
-	sess := startE2ESession(t, hubSock, "e2e-session-1", "e2e-secret-0123456789abcdef-1", logs)
+	const repoURL = "https://github.com/nananek/quagent"
+	sess := startE2ESession(t, hubSock, "e2e-session-1", "e2e-secret-0123456789abcdef-1", repoURL, logs)
 	mgr, sock := sess.mgr, sess.sock
 
 	// 1. 承認: 投稿された embed + ボタンを noticord のクライアント API で押す。
@@ -636,15 +637,25 @@ func TestNoticordApprovalE2E(t *testing.T) {
 	if len(embeds) != 1 || embeds[0].Title != "quagent: 接続先の申請" || !strings.Contains(embeds[0].Description, "E2E 承認の確認") {
 		t.Fatalf("承認依頼の embed が不正: %s", msgApprove.Embeds)
 	}
+	for _, want := range []string{
+		"**リポジトリ**\n```\n" + repoURL + "\n```\n",
+		"**ドメイン**\n```\napprove.example.com\n```\n",
+		"<t:",
+		":R>",
+	} {
+		if !strings.Contains(embeds[0].Description, want) {
+			t.Errorf("承認依頼の本文に %q が無い: %s", want, embeds[0].Description)
+		}
+	}
 	buttons := componentButtons(parseComponents(t, msgApprove.Components))
-	if len(buttons) != 3 {
-		t.Fatalf("ボタンが 3 個でない: %s", msgApprove.Components)
+	if len(buttons) != 5 {
+		t.Fatalf("ボタンが 5 個でない: %s", msgApprove.Components)
 	}
 	labels := map[string]bool{}
 	for _, b := range buttons {
 		labels[b.Label] = true
 	}
-	for _, want := range []string{"承認", "拒否", "質問"} {
+	for _, want := range []string{"承認（今回のみ）", "承認（このセッション）", "承認（以後確認しない）", "拒否", "質問"} {
 		if !labels[want] {
 			t.Errorf("ボタン %q が無い: %s", want, msgApprove.Components)
 		}
@@ -782,7 +793,7 @@ func TestNoticordApprovalE2E(t *testing.T) {
 
 	// 6. 2 セッション同時実行: 別々の run からの申請が同時に未決でも混ざらず、
 	// それぞれのメッセージへ振り分けられる。
-	sessB := startE2ESession(t, hubSock, "e2e-session-2", "e2e-secret-0123456789abcdef-2", logs)
+	sessB := startE2ESession(t, hubSock, "e2e-session-2", "e2e-secret-0123456789abcdef-2", "https://github.com/nananek/quagent-b", logs)
 	reqTwoA, err := mgr.Submit([]string{"two-a.example.com"}, "2 セッション A の確認")
 	if err != nil {
 		t.Fatal(err)

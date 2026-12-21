@@ -47,6 +47,7 @@ type fakeDiscord struct {
 	seq       int64
 	messages  map[string]discordMessagePayload
 	created   []string
+	deleted   []string
 	edits     map[string][]discordMessagePayload
 	callbacks []fakeCallback
 	identify  map[string]any
@@ -255,6 +256,16 @@ func (f *fakeDiscord) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.edits[id] = append(f.edits[id], p)
 		f.mu.Unlock()
 		f.writeJSON(w, http.StatusOK, map[string]any{"id": id, "channel_id": f.channelID})
+	case r.Method == http.MethodDelete && strings.HasPrefix(rest, "/channels/"+f.channelID+"/messages/"):
+		if !f.requireAuth(w, r) {
+			return
+		}
+		id := strings.TrimPrefix(rest, "/channels/"+f.channelID+"/messages/")
+		f.mu.Lock()
+		delete(f.messages, id)
+		f.deleted = append(f.deleted, id)
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
 	case r.Method == http.MethodPost && strings.HasPrefix(rest, "/interactions/") && strings.HasSuffix(rest, "/callback"):
 		parts := strings.Split(strings.Trim(rest, "/"), "/")
 		if len(parts) != 4 || parts[0] != "interactions" || parts[3] != "callback" {
@@ -465,6 +476,22 @@ func startHubEnv(t *testing.T) *hubTestEnv {
 
 func startHubEnvWithSessions(t *testing.T, n int) (*hubTestEnv, []*hubSession) {
 	t.Helper()
+	return startHubEnvWithSessionRepos(t, n, nil)
+}
+
+func startHubEnvWithSessionRepos(t *testing.T, n int, repos []string) (*hubTestEnv, []*hubSession) {
+	t.Helper()
+	return startHubEnvWithConfig(t, n, repos, Config{})
+}
+
+// startHubEnvSplit は本文を複数メッセージへ分割する設定で hub を起動する。
+func startHubEnvSplit(t *testing.T, n int) (*hubTestEnv, []*hubSession) {
+	t.Helper()
+	return startHubEnvWithConfig(t, n, nil, Config{SplitLongCards: true})
+}
+
+func startHubEnvWithConfig(t *testing.T, n int, repos []string, cfg Config) (*hubTestEnv, []*hubSession) {
+	t.Helper()
 	const token = "test-bot-token-secret"
 	const channel = "chan-1"
 	f := newFakeDiscord(t, token, channel)
@@ -479,10 +506,11 @@ func startHubEnvWithSessions(t *testing.T, n int) (*hubTestEnv, []*hubSession) {
 	}
 	logs := &logBuffer{}
 	sock := filepath.Join(dir, "discord-hub.sock")
-	hub, err := New(Config{
-		Socket: sock, StateFile: filepath.Join(dir, "discord-hub.state"),
-		Bot: bot, Logger: logs.logf,
-	})
+	cfg.Socket = sock
+	cfg.StateFile = filepath.Join(dir, "discord-hub.state")
+	cfg.Bot = bot
+	cfg.Logger = logs.logf
+	hub, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,13 +527,23 @@ func startHubEnvWithSessions(t *testing.T, n int) (*hubTestEnv, []*hubSession) {
 
 	var sessions []*hubSession
 	for i := 0; i < n; i++ {
-		sr, mg, br, cs := newRunSession(t, sock, fmt.Sprintf("sess-%d", i+1), fmt.Sprintf("secret-%d-0123456789abcdef", i+1), logs)
+		repo := ""
+		if i < len(repos) {
+			repo = repos[i]
+		}
+		sr, mg, br, cs := newRunSessionWithRepo(t, sock,
+			fmt.Sprintf("sess-%d", i+1), fmt.Sprintf("secret-%d-0123456789abcdef", i+1), repo, logs)
 		sessions = append(sessions, &hubSession{srv: sr, mgr: mg, bridge: br, sock: cs})
 	}
 	return &hubTestEnv{f: f, hub: hub, srv: sessions[0].srv, mgr: sessions[0].mgr, bridge: sessions[0].bridge, logs: logs, sock: sessions[0].sock, token: token}, sessions
 }
 
 func newRunSession(t *testing.T, hubSock, sessionID, secret string, logs *logBuffer) (*console.Server, *access.Manager, *Bridge, string) {
+	t.Helper()
+	return newRunSessionWithRepo(t, hubSock, sessionID, secret, "", logs)
+}
+
+func newRunSessionWithRepo(t *testing.T, hubSock, sessionID, secret, repo string, logs *logBuffer) (*console.Server, *access.Manager, *Bridge, string) {
 	t.Helper()
 	dir := t.TempDir()
 	mgr, err := access.NewManager(hubTestApply{}, filepath.Join(dir, "always.json"))
@@ -519,7 +557,7 @@ func newRunSession(t *testing.T, hubSock, sessionID, secret string, logs *logBuf
 	}
 	t.Cleanup(srv.Close)
 	bridge := StartBridge(BridgeConfig{
-		Socket: hubSock, SessionID: sessionID, Secret: secret,
+		Socket: hubSock, SessionID: sessionID, Secret: secret, Repo: repo,
 		ReconnectMin: 150 * time.Millisecond, ReconnectMax: time.Second,
 	}, srv, logs.logf)
 	t.Cleanup(bridge.Close)

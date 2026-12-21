@@ -33,6 +33,7 @@ const (
 	stateVersion     = 1
 	maxHubSessions   = 256
 	maxHubRequests   = 2048
+	maxSessionRepo   = 500
 	hubMaxAttempts   = 3
 	hubHTTPTimeout   = 11 * time.Second
 	hubAuthTimeout   = 10 * time.Second
@@ -54,6 +55,10 @@ type Config struct {
 	Now    func() time.Time
 	// RequestTimeout はリクエスト表に記録する期限 (既定: access.DecisionTimeout)。
 	RequestTimeout time.Duration
+	// SplitLongCards は本文が 1 通の embed に収まらないとき、省略せずに
+	// 続きのメッセージへ分割して投稿する。既定 (false) は分割せず、省略
+	// 記号と閉じフェンスで省略したことを明示する。
+	SplitLongCards bool
 }
 
 // Server は Discord Bot 集約 hub 本体。
@@ -64,6 +69,7 @@ type Server struct {
 	logf       func(string)
 	now        func() time.Time
 	requestTTL time.Duration
+	splitCards bool
 
 	mu        sync.Mutex
 	sessions  map[string]*sessionState
@@ -111,7 +117,7 @@ func New(cfg Config) (*Server, error) {
 	}
 	s := &Server{
 		socket: socket, statePath: statePath, bot: cfg.Bot,
-		logf: logf, now: now, requestTTL: ttl,
+		logf: logf, now: now, requestTTL: ttl, splitCards: cfg.SplitLongCards,
 		sessions:  map[string]*sessionState{},
 		requests:  map[string]*requestRecord{},
 		byKey:     map[string]string{},
@@ -406,6 +412,10 @@ func (s *Server) authenticate(c net.Conn, dec *json.Decoder) (*sessionState, err
 	}
 	sum := sha256.Sum256([]byte(secret))
 	hash := hex.EncodeToString(sum[:])
+	repo := strings.TrimSpace(m.Repo)
+	if repo != "" {
+		repo = truncateRunesStrict(repo, maxSessionRepo)
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -418,11 +428,15 @@ func (s *Server) authenticate(c net.Conn, dec *json.Decoder) (*sessionState, err
 		if sess.conn != nil {
 			_ = sess.conn.Close()
 		}
+		if repo != "" && sess.Repo != repo {
+			sess.Repo = repo
+			s.saveLocked()
+		}
 	} else {
 		if len(s.sessions) >= maxHubSessions {
 			return nil, errors.New("セッション数が上限に達した")
 		}
-		sess = &sessionState{ID: id, SecretHash: hash}
+		sess = &sessionState{ID: id, SecretHash: hash, Repo: repo}
 		s.sessions[id] = sess
 		s.saveLocked()
 	}
@@ -773,7 +787,7 @@ func (s *Server) handleInteraction(ctx context.Context, in notify.Interaction) {
 	}
 	if in.Type == notify.InteractionTypeMessageComponent {
 		switch action {
-		case "a", "d":
+		case "a", "s", "w", "d":
 			s.handleDecisionButton(ctx, in, reqID, action)
 		case "q":
 			s.handleQuestionButton(ctx, in, reqID)
@@ -802,7 +816,7 @@ func (s *Server) handleDecisionButton(ctx context.Context, in notify.Interaction
 		s.respondNotice(ctx, in, "既に処理済みです")
 		return
 	}
-	apply, ok := decisionForButton(rec.Kind, rec.Msg.ID, action == "a", rec.Msg.BatchMetadata, rec.Revision)
+	apply, ok := decisionForButton(rec.Kind, rec.Msg.ID, action, rec.Revision)
 	if !ok {
 		s.mu.Unlock()
 		s.respondNotice(ctx, in, "既に処理済みです")
@@ -970,15 +984,19 @@ func (s *Server) respondNotice(ctx context.Context, in notify.Interaction, text 
 // ---- ワーカー ----
 
 type workItem struct {
-	recID     string
-	action    string
-	msg       console.Msg
-	kind      string
-	requestID string
-	settled   bool
-	settleMsg console.Msg
-	messageID string
-	gen       uint64
+	recID        string
+	action       string
+	msg          console.Msg
+	kind         string
+	requestID    string
+	settled      bool
+	settleMsg    console.Msg
+	messageID    string
+	extraIDs     []string
+	gen          uint64
+	repo         string
+	sessionID    string
+	deadlineUnix int64
 }
 
 func (s *Server) workerLoop(ctx context.Context) {
@@ -1076,38 +1094,116 @@ func (s *Server) nextWork() (*workItem, time.Duration) {
 		item = &workItem{
 			recID: rec.ID, action: action, msg: rec.Msg, kind: rec.Kind,
 			requestID: rec.ID, settled: rec.State == stateResolved,
-			settleMsg: rec.SettleMsg, messageID: rec.MessageID, gen: rec.gen,
+			settleMsg: rec.SettleMsg, messageID: rec.MessageID,
+			extraIDs: append([]string(nil), rec.ExtraMessageIDs...), gen: rec.gen,
+			repo: sessionRepoLocked(s, rec.SessionID), sessionID: rec.SessionID,
+			deadlineUnix: cardDeadlineUnix(rec),
 		}
 		break
 	}
 	return item, minWait
 }
 
+// sessionRepoLocked はセッションに登録されたリポジトリを返す (s.mu 保持中)。
+func sessionRepoLocked(s *Server, sessionID string) string {
+	if sess := s.sessions[sessionID]; sess != nil {
+		return sess.Repo
+	}
+	return ""
+}
+
+// cardDeadlineUnix はカードに出す期限の UNIX 秒を返す。run から届いた
+// Msg の値を優先し、古い run や再起動で欠けている場合は hub が記録した
+// Deadline (既存のデータ) を期限の算出元にする。
+func cardDeadlineUnix(rec *requestRecord) int64 {
+	if rec.Msg.DeadlineUnix != 0 {
+		return rec.Msg.DeadlineUnix
+	}
+	if !rec.Deadline.IsZero() {
+		return rec.Deadline.Unix()
+	}
+	return 0
+}
+
 func (s *Server) runWork(ctx context.Context, item *workItem) {
-	payload := buildMessagePayload(item.kind, item.msg, item.requestID, item.settled, item.settleMsg)
+	meta := approvalCardMeta{
+		Repo: item.repo, SessionID: item.sessionID,
+		DeadlineUnix: item.deadlineUnix, Settled: item.settled,
+	}
+	payloads := buildMessagePayloadsWithMeta(item.kind, item.msg, item.requestID,
+		item.settled, item.settleMsg, meta, s.splitCards)
 	callCtx, cancel := context.WithTimeout(ctx, hubHTTPTimeout)
 	defer cancel()
 	var err error
 	messageID := item.messageID
+	extraIDs := append([]string(nil), item.extraIDs...)
 	if item.action == "post" {
-		messageID, err = s.bot.CreateMessage(callCtx, payload)
+		messageID, err = s.bot.CreateMessage(callCtx, payloads[0])
+		if err == nil {
+			// 本文が収まらないときの続きを順に投稿する。
+			for i := 1; i < len(payloads); i++ {
+				id, cerr := s.bot.CreateMessage(callCtx, payloads[i])
+				if cerr != nil {
+					err = cerr
+					break
+				}
+				extraIDs = append(extraIDs, id)
+			}
+		}
 	} else {
-		err = s.bot.EditMessage(callCtx, item.messageID, payload)
+		err = s.bot.EditMessage(callCtx, item.messageID, payloads[0])
+		if err == nil {
+			err = s.reconcileExtras(callCtx, &extraIDs, payloads[1:])
+		}
 	}
-	s.finishWork(item, messageID, err)
+	s.finishWork(item, messageID, extraIDs, err)
 }
 
-func (s *Server) finishWork(item *workItem, messageID string, err error) {
+// reconcileExtras は本文を分割した続きのメッセージを、望ましい通数と内容へ
+// 揃える。編集で足りない分は投稿し、余った分は削除する。
+func (s *Server) reconcileExtras(ctx context.Context, ids *[]string, want []discordMessagePayload) error {
+	for i := 0; i < len(want) || i < len(*ids); i++ {
+		switch {
+		case i < len(want) && i < len(*ids):
+			if err := s.bot.EditMessage(ctx, (*ids)[i], want[i]); err != nil {
+				return err
+			}
+		case i < len(want):
+			id, err := s.bot.CreateMessage(ctx, want[i])
+			if err != nil {
+				return err
+			}
+			*ids = append(*ids, id)
+		default:
+			if err := s.bot.DeleteMessage(ctx, (*ids)[i]); err != nil {
+				return err
+			}
+			*ids = (*ids)[:i]
+		}
+	}
+	return nil
+}
+
+func (s *Server) finishWork(item *workItem, messageID string, extraIDs []string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec := s.requests[item.recID]
 	if rec == nil {
 		return
 	}
+	// 途中まで投稿できた分は失敗しても記録し、再試行で二重投稿しないようにする。
+	rec.ExtraMessageIDs = extraIDs
 	if err != nil {
+		if item.action == "post" && messageID != "" && rec.MessageID == "" {
+			rec.MessageID = messageID
+			s.byMessage[messageID] = rec.ID
+			// 続きが残っているので、再試行では編集として揃える。
+			rec.dirty = true
+		}
 		rec.attempts++
 		if rec.attempts < hubMaxAttempts {
 			rec.retryAt = s.now().Add(time.Duration(rec.attempts) * 500 * time.Millisecond)
+			s.saveLocked()
 			s.signal()
 			return
 		}

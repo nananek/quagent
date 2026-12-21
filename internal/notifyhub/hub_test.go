@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nananek/quagent/internal/access"
 	"github.com/nananek/quagent/internal/console"
@@ -23,7 +24,7 @@ func TestParseCustomID(t *testing.T) {
 	if !ok || gotID != reqID || action != "a" {
 		t.Fatalf("parseCustomID = %q %q %v", gotID, action, ok)
 	}
-	for _, act := range []string{"a", "d", "q", "m"} {
+	for _, act := range []string{"a", "s", "w", "d", "q", "m"} {
 		if _, a, ok := parseCustomID(customID(reqID, act)); !ok || a != act {
 			t.Errorf("action %q が解釈できない", act)
 		}
@@ -91,6 +92,9 @@ func TestApprovalPayloadTruncatesAndSanitizes(t *testing.T) {
 	if strings.ContainsRune(p.Embeds[0].Description, 0x1b) {
 		t.Error("description に制御文字が残っている")
 	}
+	if strings.Count(p.Embeds[0].Description, "```")%2 != 0 {
+		t.Errorf("description のコードブロックが閉じていない: %q", p.Embeds[0].Description)
+	}
 	if len(p.Components) != 1 || len(p.Components[0].Components) != 2 {
 		t.Errorf("PR 承認のボタン = %+v", p.Components)
 	}
@@ -110,6 +114,594 @@ func TestApprovalPayloadTruncatesAndSanitizes(t *testing.T) {
 	}
 	if supportsQuestion("request") != true || supportsQuestion("relaxrequest") != true || supportsQuestion("prrequest") {
 		t.Error("supportsQuestion が不正")
+	}
+}
+
+func TestRenderApprovalBodyFormats(t *testing.T) {
+	const deadline = int64(1760000000)
+	const repoURL = "https://github.com/nananek/quagent"
+	meta := approvalCardMeta{Repo: repoURL, DeadlineUnix: deadline}
+	repoHead := "**リポジトリ**\n```\n" + repoURL + "\n```\n"
+
+	request := renderApprovalBodyWithMeta(console.Msg{
+		Type: "request", Domains: []string{"a.example.com", "b.example.com"}, Reason: "接続の理由",
+	}, meta)
+	if !strings.HasPrefix(request, repoHead) {
+		t.Errorf("request の冒頭にリポジトリが無い: %q", request)
+	}
+	if !strings.Contains(request, "**ドメイン**\n```\na.example.com\nb.example.com\n```\n") {
+		t.Errorf("ドメインが 1 行に 1 つ並んでいない: %q", request)
+	}
+	if strings.Contains(request, "a.example.com, b.example.com") || strings.Contains(request, "ドメイン:") {
+		t.Errorf("ドメインが平文のカンマ区切りで残っている: %q", request)
+	}
+	if !strings.Contains(request, "**理由**\n接続の理由\n") {
+		t.Errorf("理由の見出しが不正: %q", request)
+	}
+	if !strings.Contains(request, "**期限**\n<t:1760000000:R> (<t:1760000000:f>)\n") {
+		t.Errorf("期限の時刻マークアップが不正: %q", request)
+	}
+
+	relax := renderApprovalBodyWithMeta(console.Msg{
+		Type: "relaxrequest", RelaxHost: "api.example.com",
+		RelaxHeaders: []string{"Authorization", "X-Trace"}, RelaxMethods: []string{"GET", "POST"},
+		AllowBody: true, Reason: "認証するため",
+	}, meta)
+	for _, want := range []string{
+		"**ホスト**\n```\napi.example.com\n```\n",
+		"**ヘッダ**\n```\nAuthorization\nX-Trace\n```\n",
+		"**メソッド**\n```\nGET\nPOST\n```\n",
+		"**リクエスト本文**\n許可\n",
+		"**理由**\n認証するため\n",
+	} {
+		if !strings.Contains(relax, want) {
+			t.Errorf("relaxrequest に %q が無い: %q", want, relax)
+		}
+	}
+
+	batch := renderApprovalBodyWithMeta(console.Msg{
+		Type: "batchrequest", BatchEcosystem: "go",
+		BatchItems: []console.BatchItem{{Ecosystem: "go", Name: "github.com/a/b", Version: "v1.0.0"}, {Ecosystem: "go", Name: "example.com/c", Version: "v2"}},
+	}, meta)
+	if !strings.Contains(batch, "**エコシステム**\n```\ngo\n```\n") {
+		t.Errorf("batchrequest のエコシステムが不正: %q", batch)
+	}
+	if !strings.Contains(batch, "**パッケージ (2 件)**\n```\ngo github.com/a/b v1.0.0\ngo example.com/c v2\n```\n") {
+		t.Errorf("batchrequest の項目が不正: %q", batch)
+	}
+	metaBatch := renderApprovalBodyWithMeta(console.Msg{
+		Type: "batchrequest", BatchEcosystem: "npm", BatchMetadata: true,
+	}, meta)
+	if !strings.Contains(metaBatch, "**対象**\nパッケージのメタデータ参照\n") {
+		t.Errorf("メタデータ参照の本文が不正: %q", metaBatch)
+	}
+
+	pr := renderApprovalBodyWithMeta(console.Msg{
+		Type: "prrequest", Repo: "quagent", Branch: "feat/x", Base: "main",
+		Title: "PR の題", Body: "本文です", Draft: nil,
+	}, meta)
+	for _, want := range []string{
+		"**対象リポジトリ**\n```\nquagent\n```\n",
+		"**ブランチ**\n```\nfeat/x → main\n```\n",
+		"**タイトル**\nPR の題\n",
+		"**本文**\n本文です\n",
+	} {
+		if !strings.Contains(pr, want) {
+			t.Errorf("prrequest に %q が無い: %q", want, pr)
+		}
+	}
+	draft := true
+	prDraft := renderApprovalBodyWithMeta(console.Msg{Type: "prrequest", Branch: "feat/x", Base: "main", Draft: &draft}, approvalCardMeta{Repo: repoURL})
+	if !strings.Contains(prDraft, "**ドラフト**\n作成して維持\n") {
+		t.Errorf("prrequest のドラフト表示が不正: %q", prDraft)
+	}
+
+	docker := renderApprovalBodyWithMeta(console.Msg{
+		Type: "dockerrequest", DockerRegistry: "docker.io", DockerRepository: "library/golang", DockerReference: "1.27.5",
+	}, meta)
+	if !strings.Contains(docker, "**イメージ**\n```\ndocker.io/library/golang:1.27.5\n```\n") {
+		t.Errorf("dockerrequest のイメージが不正: %q", docker)
+	}
+
+	clip := renderApprovalBodyWithMeta(console.Msg{Type: "clip", Size: 7, Text: "echo hi"}, meta)
+	if !strings.Contains(clip, "**サイズ**\n7 バイト\n") || !strings.Contains(clip, "**プレビュー**\necho hi\n") {
+		t.Errorf("clip の本文が不正: %q", clip)
+	}
+}
+
+func TestRenderApprovalBodyRepoFallbackAndSettledDeadline(t *testing.T) {
+	fallback := renderApprovalBodyWithMeta(console.Msg{Type: "request", Domains: []string{"x.example.com"}},
+		approvalCardMeta{SessionID: "sess-1"})
+	if !strings.Contains(fallback, "**リポジトリ**\n```\n未登録 (セッション: sess-1)\n```\n") {
+		t.Errorf("repo 未登録時のフォールバックが不正: %q", fallback)
+	}
+	if got := renderApprovalBodyWithMeta(console.Msg{Type: "request", Domains: []string{"x.example.com"}}, approvalCardMeta{}); strings.Contains(got, "**リポジトリ**") {
+		t.Errorf("識別情報が無いのにリポジトリ見出しが出た: %q", got)
+	}
+
+	const deadline = int64(1760000000)
+	pending := buildMessagePayloadWithMeta("request", console.Msg{Type: "request", Domains: []string{"x.example.com"}},
+		"req-id", false, console.Msg{}, approvalCardMeta{Repo: "owner/repo", DeadlineUnix: deadline})
+	pendingDesc := embedDescription(t, pending)
+	if !strings.Contains(pendingDesc, "<t:1760000000:R>") || !strings.Contains(pendingDesc, "<t:1760000000:f>") {
+		t.Errorf("未決の期限に相対・絶対の両方が無い: %q", pendingDesc)
+	}
+	settled := buildMessagePayloadWithMeta("request", console.Msg{Type: "request", Domains: []string{"x.example.com"}},
+		"req-id", true, console.Msg{Type: "settled", Status: access.Approved, Kind: access.Once},
+		approvalCardMeta{Repo: "owner/repo", DeadlineUnix: deadline})
+	settledDesc := embedDescription(t, settled)
+	if strings.Contains(settledDesc, ":R>") {
+		t.Errorf("決着後に相対時刻が残っている: %q", settledDesc)
+	}
+	if !strings.Contains(settledDesc, "<t:1760000000:f>") {
+		t.Errorf("決着後の期限が絶対表示でない: %q", settledDesc)
+	}
+	if !strings.Contains(settledDesc, "**結果:** 承認 (今回のみ)") {
+		t.Errorf("決着後の結果が消えた: %q", settledDesc)
+	}
+}
+
+func TestTruncateRunesStrictClosesCodeFence(t *testing.T) {
+	body := "**リポジトリ**\n```\nrepo\n```\n\n**ドメイン**\n```\n" +
+		strings.Repeat("a.example.com\n", 200) + "```\n"
+	for _, n := range []int{60, 100, 500} {
+		got := truncateRunesStrict(body, n)
+		if utf8.RuneCountInString(got) > n {
+			t.Errorf("n=%d: 長さ %d が上限を超えた", n, utf8.RuneCountInString(got))
+		}
+		if strings.Count(got, "```")%2 != 0 {
+			t.Errorf("n=%d: コードブロックが閉じていない: %q", n, got)
+		}
+		if !strings.HasSuffix(got, "…\n```") {
+			t.Errorf("n=%d: 省略記号の後に閉じフェンスが無い: %q", n, got)
+		}
+	}
+	if got := truncateRunesStrict(strings.Repeat("あ", 20), 5); got != "ああああ…" {
+		t.Errorf("フェンスの無い切り詰め = %q", got)
+	}
+}
+
+func TestHubShowsRegisteredRepoAndFallback(t *testing.T) {
+	t.Run("登録した repo", func(t *testing.T) {
+		const repoURL = "https://github.com/nananek/quagent"
+		env, _ := startHubEnvWithSessionRepos(t, 1, []string{repoURL})
+		if _, err := env.mgr.Submit([]string{"repo-card.example.com"}, "リポジトリ表示の確認"); err != nil {
+			t.Fatal(err)
+		}
+		posted := env.f.waitPosted(t, 1)[0]
+		desc := embedDescription(t, posted.Payload)
+		if !strings.HasPrefix(desc, "**リポジトリ**\n```\n"+repoURL+"\n```\n") {
+			t.Errorf("登録した repo が本文冒頭に無い: %q", desc)
+		}
+		if !strings.Contains(desc, "<t:") || !strings.Contains(desc, ":R>") {
+			t.Errorf("期限の時刻マークアップが無い: %q", desc)
+		}
+	})
+
+	t.Run("repo 未登録", func(t *testing.T) {
+		env := startHubEnv(t)
+		if _, err := env.mgr.Submit([]string{"fallback-card.example.com"}, "フォールバックの確認"); err != nil {
+			t.Fatal(err)
+		}
+		posted := env.f.waitPosted(t, 1)[0]
+		desc := embedDescription(t, posted.Payload)
+		want := "**リポジトリ**\n```\n未登録 (セッション: " + env.bridge.SessionID() + ")\n```\n"
+		if !strings.HasPrefix(desc, want) {
+			t.Errorf("repo 未登録時の識別情報が冒頭に無い: %q", desc)
+		}
+	})
+
+	t.Run("複数 repo", func(t *testing.T) {
+		const repoA = "https://github.com/nananek/quagent"
+		const repoB = "https://github.com/nananek/noticord"
+		body := renderApprovalBodyWithMeta(console.Msg{
+			Type: "request", Domains: []string{"multi.example.com"}, Reason: "複数 repo の確認",
+		}, approvalCardMeta{Repo: repoA + "\n" + repoB, DeadlineUnix: 1760000000})
+		want := "**リポジトリ**\n```\n" + repoA + "\n" + repoB + "\n```\n"
+		if !strings.HasPrefix(body, want) {
+			t.Errorf("複数 repo が 1 行 1 件で冒頭に無い: %q", body)
+		}
+	})
+}
+
+func TestApprovalCardOmissionAndSplit(t *testing.T) {
+	const deadline = int64(1760000000)
+	meta := approvalCardMeta{Repo: "https://github.com/nananek/quagent", DeadlineUnix: deadline}
+	domains := make([]string, 300)
+	for i := range domains {
+		domains[i] = fmt.Sprintf("d%03d.example.com", i)
+	}
+	msg := console.Msg{Type: "request", Domains: domains, Reason: "長い承認カードの確認"}
+	checkCard := func(t *testing.T, p discordMessagePayload) string {
+		t.Helper()
+		desc := embedDescription(t, p)
+		if n := utf8.RuneCountInString(desc); n > maxEmbedDescription {
+			t.Errorf("description の長さ = %d (上限 %d)", n, maxEmbedDescription)
+		}
+		if strings.Count(desc, "```")%2 != 0 {
+			t.Errorf("コードブロックが閉じていない: %q", desc)
+		}
+		return desc
+	}
+
+	t.Run("既定は分割せず省略を明示する", func(t *testing.T) {
+		payloads := buildMessagePayloadsWithMeta("request", msg, "req-id", false, console.Msg{}, meta, false)
+		if len(payloads) != 1 {
+			t.Fatalf("既定で分割された: %d 通", len(payloads))
+		}
+		desc := checkCard(t, payloads[0])
+		if !strings.HasPrefix(desc, "**リポジトリ**\n```\n"+meta.Repo+"\n```\n") {
+			t.Errorf("リポジトリが冒頭に無い: %q", desc)
+		}
+		if !strings.HasSuffix(desc, "…\n```") {
+			t.Errorf("省略記号と閉じフェンスで終わっていない: %q", desc)
+		}
+		if strings.Contains(desc, splitContinuationHeading) {
+			t.Errorf("続きの見出しが混ざっている: %q", desc)
+		}
+	})
+
+	t.Run("分割オプションは続きへ分割する", func(t *testing.T) {
+		payloads := buildMessagePayloadsWithMeta("request", msg, "req-id", false, console.Msg{}, meta, true)
+		if len(payloads) < 2 || len(payloads) > maxCardMessages {
+			t.Fatalf("分割数 = %d, want 2..%d", len(payloads), maxCardMessages)
+		}
+		first := checkCard(t, payloads[0])
+		if !strings.HasPrefix(first, "**リポジトリ**\n```\n"+meta.Repo+"\n```\n") {
+			t.Errorf("1 通目の冒頭にリポジトリが無い: %q", first)
+		}
+		if len(payloads[0].Components) == 0 {
+			t.Error("1 通目にボタンが無い")
+		}
+		if strings.Contains(first, "…") {
+			t.Errorf("分割できるのに省略された: %q", first)
+		}
+		for i, p := range payloads[1:] {
+			desc := checkCard(t, p)
+			if !strings.HasPrefix(desc, splitContinuationHeading) {
+				t.Errorf("続き %d 通目に見出しが無い: %q", i+2, desc)
+			}
+			if len(p.Components) != 0 {
+				t.Errorf("続き %d 通目にボタンが付いた: %+v", i+2, p.Components)
+			}
+			if strings.Contains(desc, "…") {
+				t.Errorf("続き %d 通目で省略された: %q", i+2, desc)
+			}
+		}
+		last := embedDescription(t, payloads[len(payloads)-1])
+		if !strings.Contains(last, domains[len(domains)-1]) {
+			t.Errorf("最後のドメインが末尾の通に無い: %q", last)
+		}
+	})
+
+	t.Run("分割上限を超えた分は省略する", func(t *testing.T) {
+		many := make([]string, 1500)
+		for i := range many {
+			many[i] = fmt.Sprintf("d%04d.example.com", i)
+		}
+		payloads := buildMessagePayloadsWithMeta("request",
+			console.Msg{Type: "request", Domains: many, Reason: "上限超過"},
+			"req-id", false, console.Msg{}, meta, true)
+		if len(payloads) != maxCardMessages {
+			t.Fatalf("分割数 = %d, want %d", len(payloads), maxCardMessages)
+		}
+		last := checkCard(t, payloads[len(payloads)-1])
+		if !strings.HasSuffix(last, "…\n```") {
+			t.Errorf("上限超過の最後で省略が明示されていない: %q", last)
+		}
+	})
+}
+
+func TestHubSplitLongCardsPostsContinuations(t *testing.T) {
+	env, _ := startHubEnvSplit(t, 1)
+	body := strings.Repeat("説明の行です。\n", 550) + "末尾の目印\n"
+	done := make(chan error, 1)
+	go func() {
+		done <- env.srv.AskPR(console.PRInfo{
+			Repo: "quagent", Branch: "feat/long", Base: "main", Title: "分割の確認", Body: body,
+		})
+	}()
+	env.f.waitPosted(t, 2)
+	msgs := env.f.postedMessages()
+	if len(msgs) != 2 {
+		t.Fatalf("分割投稿の通数 = %d, want 2", len(msgs))
+	}
+	for i, m := range msgs {
+		desc := embedDescription(t, m.Payload)
+		if n := utf8.RuneCountInString(desc); n > maxEmbedDescription {
+			t.Errorf("%d 通目の長さ = %d", i+1, n)
+		}
+		if strings.Count(desc, "```")%2 != 0 {
+			t.Errorf("%d 通目のコードブロックが閉じていない: %q", i+1, desc)
+		}
+		if i > 0 {
+			if !strings.HasPrefix(desc, splitContinuationHeading) {
+				t.Errorf("%d 通目に続きの見出しが無い: %q", i+1, desc)
+			}
+			if len(m.Payload.Components) != 0 {
+				t.Errorf("%d 通目にボタンが付いた: %+v", i+1, m.Payload.Components)
+			}
+		}
+	}
+	last := embedDescription(t, msgs[1].Payload)
+	if !strings.Contains(last, "末尾の目印") {
+		t.Fatalf("続きの末尾に本文の最後が無い: %q", last)
+	}
+
+	// 決着時は 1 通目だけでなく続きのメッセージも編集して揃える。
+	ids := buttonCustomIDs(t, msgs[0].Payload)
+	env.f.button(t, "int-split-deny", "tok-split-deny", msgs[0].ID, ids["d"])
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("拒否したのに AskPR が成功した")
+		}
+	case <-time.After(8 * time.Second):
+		t.Fatal("AskPR の決着を待っているがタイムアウト")
+	}
+	edited := env.f.waitEdit(t, msgs[0].ID, func(p discordMessagePayload) bool {
+		return strings.Contains(embedDescription(t, p), "**結果:** 拒否")
+	})
+	if desc := embedDescription(t, edited); strings.Contains(desc, ":R>") {
+		t.Errorf("決着後の 1 通目に相対時刻が残っている: %q", desc)
+	}
+	editedLast := env.f.waitEdit(t, msgs[1].ID, func(p discordMessagePayload) bool {
+		desc := embedDescription(t, p)
+		return strings.Contains(desc, "末尾の目印") && !strings.Contains(desc, ":R>")
+	})
+	if desc := embedDescription(t, editedLast); !strings.HasPrefix(desc, splitContinuationHeading) {
+		t.Errorf("続きの編集で見出しが消えた: %q", desc)
+	}
+}
+
+func TestBuildButtonsScopes(t *testing.T) {
+	type wantButton struct {
+		label  string
+		action string
+		style  int
+	}
+	cases := []struct {
+		kind string
+		want []wantButton
+	}{
+		{"request", []wantButton{
+			{"承認（今回のみ）", "a", 3},
+			{"承認（このセッション）", "s", 3},
+			{"承認（以後確認しない）", "w", 1},
+			{"拒否", "d", 4},
+			{"質問", "q", 2},
+		}},
+		{"relaxrequest", []wantButton{
+			{"承認（今回のみ）", "a", 3},
+			{"承認（このセッション）", "s", 3},
+			{"拒否", "d", 4},
+			{"質問", "q", 2},
+		}},
+		{"batchrequest", []wantButton{
+			{"承認（今回のみ）", "a", 3},
+			{"承認（このセッション）", "s", 3},
+			{"拒否", "d", 4},
+		}},
+		{"prrequest", []wantButton{
+			{"承認", "a", 3},
+			{"拒否", "d", 4},
+		}},
+		{"dockerrequest", []wantButton{
+			{"承認", "a", 3},
+			{"拒否", "d", 4},
+		}},
+		{"clip", []wantButton{
+			{"承認", "a", 3},
+			{"拒否", "d", 4},
+		}},
+	}
+	const reqID = "req-1"
+	for _, tc := range cases {
+		t.Run(tc.kind, func(t *testing.T) {
+			rows := buildButtons(tc.kind, reqID)
+			if len(rows) != 1 || rows[0].Type != 1 {
+				t.Fatalf("action row が 1 行でない: %+v", rows)
+			}
+			got := rows[0].Components
+			if len(got) > 5 {
+				t.Errorf("1 行のボタンが 5 個を超えた: %d", len(got))
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("ボタン数 = %d, want %d: %+v", len(got), len(tc.want), got)
+			}
+			for i, w := range tc.want {
+				b := got[i]
+				if b.Type != 2 {
+					t.Errorf("[%d] type = %d, want 2", i, b.Type)
+				}
+				if b.Label != w.label {
+					t.Errorf("[%d] label = %q, want %q", i, b.Label, w.label)
+				}
+				if b.Style != w.style {
+					t.Errorf("[%d] style = %d, want %d", i, b.Style, w.style)
+				}
+				if wantID := customID(reqID, w.action); b.CustomID != wantID {
+					t.Errorf("[%d] custom_id = %q, want %q", i, b.CustomID, wantID)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildButtonsBatchMetadata(t *testing.T) {
+	const reqID = "req-1"
+	rows := buildButtonsFor("batchrequest", reqID, true)
+	if len(rows) != 1 || len(rows[0].Components) != 2 {
+		t.Fatalf("メタデータ参照のボタン = %+v", rows)
+	}
+	want := []struct{ label, action string }{
+		{"承認（このセッション）", "s"},
+		{"拒否", "d"},
+	}
+	for i, w := range want {
+		b := rows[0].Components[i]
+		if b.Label != w.label || b.CustomID != customID(reqID, w.action) {
+			t.Errorf("[%d] button = %+v, want label=%q action=%q", i, b, w.label, w.action)
+		}
+	}
+
+	// メッセージ生成でもメタデータ参照カードは明示ボタンを使う。
+	p := buildMessagePayload("batchrequest", console.Msg{
+		Type: "batchrequest", BatchEcosystem: "npm", BatchMetadata: true,
+	}, reqID, false, console.Msg{})
+	if len(p.Components) != 1 || len(p.Components[0].Components) != 2 {
+		t.Fatalf("メタデータ参照の payload ボタン = %+v", p.Components)
+	}
+	if got := p.Components[0].Components[0].CustomID; got != customID(reqID, "s") {
+		t.Errorf("先頭ボタンの custom_id = %q", got)
+	}
+}
+
+func TestDecisionForButtonScopes(t *testing.T) {
+	type want struct {
+		typ    string
+		status access.Status
+		kind   access.Kind
+		ok     bool
+	}
+	cases := []struct {
+		kind   string
+		action string
+		want   want
+	}{
+		{"request", "a", want{"decide", access.Approved, access.Once, true}},
+		{"request", "s", want{"decide", access.Approved, access.Session, true}},
+		{"request", "w", want{"decide", access.Approved, access.Always, true}},
+		{"request", "d", want{"decide", access.Denied, "", true}},
+		{"relaxrequest", "a", want{"relaxdecide", access.Approved, access.Once, true}},
+		{"relaxrequest", "s", want{"relaxdecide", access.Approved, access.Session, true}},
+		{"relaxrequest", "w", want{"", "", "", false}},
+		{"relaxrequest", "d", want{"relaxdecide", access.Denied, "", true}},
+		{"batchrequest", "a", want{"batchdecide", access.Approved, access.Once, true}},
+		{"batchrequest", "s", want{"batchdecide", access.Approved, access.Session, true}},
+		{"batchrequest", "w", want{"", "", "", false}},
+		{"batchrequest", "d", want{"batchdecide", access.Denied, "", true}},
+		{"prrequest", "a", want{"prdecide", access.Approved, "", true}},
+		{"prrequest", "s", want{"", "", "", false}},
+		{"prrequest", "d", want{"prdecide", access.Denied, "", true}},
+		{"dockerrequest", "a", want{"dockerdecide", access.Approved, "", true}},
+		{"dockerrequest", "s", want{"", "", "", false}},
+		{"dockerrequest", "d", want{"dockerdecide", access.Denied, "", true}},
+		{"clip", "a", want{"clipdecide", access.Approved, "", true}},
+		{"clip", "w", want{"", "", "", false}},
+		{"clip", "d", want{"clipdecide", access.Denied, "", true}},
+		{"request", "q", want{"", "", "", false}},
+		{"unknown", "a", want{"", "", "", false}},
+	}
+	const id = 42
+	const revision = 7
+	for _, tc := range cases {
+		t.Run(tc.kind+"/"+tc.action, func(t *testing.T) {
+			msg, ok := decisionForButton(tc.kind, id, tc.action, revision)
+			if ok != tc.want.ok {
+				t.Fatalf("ok = %v, want %v (msg=%+v)", ok, tc.want.ok, msg)
+			}
+			if !ok {
+				return
+			}
+			if msg.Type != tc.want.typ || msg.ID != id || msg.Status != tc.want.status || msg.Kind != tc.want.kind {
+				t.Errorf("msg = %+v, want type=%q id=%d status=%q kind=%q", msg, tc.want.typ, id, tc.want.status, tc.want.kind)
+			}
+			if tc.kind == "batchrequest" && msg.BatchRevision != revision {
+				t.Errorf("BatchRevision = %d, want %d", msg.BatchRevision, revision)
+			}
+		})
+	}
+}
+
+func TestSettledResultShowsApprovalScope(t *testing.T) {
+	cases := []struct {
+		kind string
+		m    console.Msg
+		want string
+	}{
+		{"request", console.Msg{Status: access.Approved, Kind: access.Once}, "承認 (今回のみ)"},
+		{"request", console.Msg{Status: access.Approved, Kind: access.Session}, "承認 (このセッション)"},
+		{"request", console.Msg{Status: access.Approved, Kind: access.Always}, "承認 (以後確認しない)"},
+		{"relaxrequest", console.Msg{Status: access.Approved, Kind: access.Session}, "承認 (このセッション)"},
+		{"batchrequest", console.Msg{Status: access.Approved, Kind: access.Once}, "承認 (今回のみ)"},
+		{"batchrequest", console.Msg{Status: access.Approved, Kind: access.Session}, "承認 (このセッション)"},
+		{"prrequest", console.Msg{Status: access.Approved}, "承認"},
+		{"dockerrequest", console.Msg{Status: access.Approved}, "承認"},
+		{"clip", console.Msg{Status: access.Approved}, "承認"},
+	}
+	for _, tc := range cases {
+		got, color := settledResult(tc.kind, tc.m)
+		if got != tc.want {
+			t.Errorf("%s %q: settledResult = %q, want %q", tc.kind, tc.m.Kind, got, tc.want)
+		}
+		if color != colorApprove {
+			t.Errorf("%s: color = %#x, want %#x", tc.kind, color, colorApprove)
+		}
+	}
+
+	p := buildMessagePayload("request", console.Msg{Type: "request", Domains: []string{"x.example.com"}}, "req-id", true,
+		console.Msg{Type: "settled", Status: access.Approved, Kind: access.Always})
+	desc := embedDescription(t, p)
+	if !strings.Contains(desc, "**結果:** 承認 (以後確認しない)") {
+		t.Errorf("決着後の文面に選んだスコープが無い: %q", desc)
+	}
+	if p.Embeds[0].Color != colorApprove {
+		t.Errorf("決着後の色 = %#x", p.Embeds[0].Color)
+	}
+}
+
+func TestHubScopedApprovalButtons(t *testing.T) {
+	env := startHubEnv(t)
+
+	// セッション承認のボタン。
+	reqS, err := env.mgr.Submit([]string{"session.example.com"}, "セッション承認の確認")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mS := env.f.waitPosted(t, 1)[0]
+	buttonsS := buttonCustomIDs(t, mS.Payload)
+	if buttonsS["s"] == "" {
+		t.Fatalf("セッション承認のボタンが無い: %+v", mS.Payload.Components)
+	}
+	env.f.button(t, "int-session", "itok-session", mS.ID, buttonsS["s"])
+	if got := callbackType(t, env.f.waitCallback(t, "int-session")); got != 6 {
+		t.Fatalf("セッション承認の応答 type = %d", got)
+	}
+	resS := waitSettled(t, env.mgr, reqS.ID, access.Approved)
+	if resS.Kind != access.Session {
+		t.Errorf("承認 kind = %q, want session", resS.Kind)
+	}
+	editedS := env.f.waitEdit(t, mS.ID, func(p discordMessagePayload) bool {
+		return len(p.Components) == 0 && strings.Contains(embedDescription(t, p), "**結果:**")
+	})
+	if desc := embedDescription(t, editedS); !strings.Contains(desc, "承認 (このセッション)") {
+		t.Errorf("セッション承認の文面 = %q", desc)
+	}
+
+	// 以後確認しない承認のボタン。
+	reqW, err := env.mgr.Submit([]string{"always.example.com"}, "恒久承認の確認")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mW := env.f.waitPosted(t, 2)[1]
+	buttonsW := buttonCustomIDs(t, mW.Payload)
+	if buttonsW["w"] == "" {
+		t.Fatalf("恒久承認のボタンが無い: %+v", mW.Payload.Components)
+	}
+	env.f.button(t, "int-always", "itok-always", mW.ID, buttonsW["w"])
+	if got := callbackType(t, env.f.waitCallback(t, "int-always")); got != 6 {
+		t.Fatalf("恒久承認の応答 type = %d", got)
+	}
+	resW := waitSettled(t, env.mgr, reqW.ID, access.Approved)
+	if resW.Kind != access.Always {
+		t.Errorf("承認 kind = %q, want always", resW.Kind)
+	}
+	editedW := env.f.waitEdit(t, mW.ID, func(p discordMessagePayload) bool {
+		return len(p.Components) == 0 && strings.Contains(embedDescription(t, p), "**結果:**")
+	})
+	if desc := embedDescription(t, editedW); !strings.Contains(desc, "承認 (以後確認しない)") {
+		t.Errorf("恒久承認の文面 = %q", desc)
 	}
 }
 
@@ -469,6 +1061,9 @@ func TestHubReconnectFetchesUnackedResult(t *testing.T) {
 	}
 	reqID := ack.RequestID
 	posted := env.f.waitPosted(t, 1)[0]
+	if desc := embedDescription(t, posted.Payload); !strings.Contains(desc, "<t:") || !strings.Contains(desc, ":R>") {
+		t.Errorf("hub が記録した Deadline から時刻マークアップが出ない: %q", desc)
+	}
 	buttons := buttonCustomIDs(t, posted.Payload)
 
 	// セッションを切断してから interaction を確定させる。
