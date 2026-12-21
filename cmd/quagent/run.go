@@ -96,6 +96,18 @@ type runOpts struct {
 	TermTheme string
 }
 
+// expectedImageVersion は run が期待するベースイメージの版数。run と
+// cloud-init イメージの境界は厳格で、起動時にイメージの版数と照合し、一致しない
+// (または版数の無い古い) イメージでは起動を拒否して更新を促す。版数を上げる
+// 手順は docs/design.md の「ベースイメージと run の版数確認」を参照。
+const expectedImageVersion = image.ImageVersion
+
+// checkImageVersion は使おうとしているベースイメージが run の期待する版数と
+// 一致するか確かめる。
+func checkImageVersion(img image.Image) error {
+	return image.CheckVersion(img, expectedImageVersion)
+}
+
 func logf(format string, a ...any) {
 	fmt.Fprintf(os.Stderr, "\033[1;34m[quagent]\033[0m "+format+"\n", a...)
 }
@@ -318,6 +330,9 @@ func run(o runOpts) error {
 	}
 	img, err := image.Latest(o.Recipe)
 	if err != nil {
+		return err
+	}
+	if err := checkImageVersion(img); err != nil {
 		return err
 	}
 	base := img.Path

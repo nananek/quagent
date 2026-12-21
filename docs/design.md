@@ -422,7 +422,13 @@ hub はセッションの `console.sock` へ `{"type":"ui"}` として接続し�
 - ブラウザの承認パネルは TUI と同じ「承認待ち / ログ / 履歴」の 3 タブを持ちます。進行中の申請は承認待ちに、`log` はログに、決着した申請は履歴に表示します。ログと履歴はブラウザ側で保持し、それぞれ古いものから捨てます（ログ 1000 件、履歴 200 件）。
 - `console.sock` が切れた場合は hub が再接続します（既存の UI クライアントと同じ挙動）。
 
-### 5. 設定と起動
+### 5. 画面の導線・セッション詳細・終了操作
+
+- **共通ヘッダ:** ログイン後の画面 (セッション一覧 `/`、アカウント・パスキー設定 `/account`、端末 `/session/<ID>`、セッション詳細 `/session/<ID>/detail`) に共通のナビゲーションを置き、セッション一覧とアカウント・パスキー設定へのリンク、現在位置 (`active` / `aria-current="page"`) を示します。既存の Cookie・WebAuthn (RP ID / Origin)・tsnet の `base_url` 導出は変えません。
+- **セッション詳細:** `GET /api/sessions/<ID>` (既存の `/api/session?session=<ID>` も同じ内容) がリポジトリ、状態 (`running` / `terminating`)、開始時刻 (`started_at`)、run の識別子、エージェント種別、登録プロトコルの版と確認結果 (`hub_version` / `run_version` / `version_status`) を返します。画面は読み込み中・対象なし (404)・取得失敗 (通信エラー/5xx) を出し分けます。詳細画面は運用者とそのセッションの Cookie だけが開けます。
+- **終了操作:** `POST /api/sessions/<ID>/terminate` は run の `console.sock` へ既存のコンソール終了操作と同じ `{"type":"quit"}` を送ります。run は `runTmux` の `waitSession` で tmux セッションを閉じ、`run` 本体が終了して VM を破棄します (エージェントのプロセス終了だけでなく VM の停止まで含む)。画面は実行前に確認ダイアログを出し、要求後は状態 (`terminating`) を反映して登録が消える (404) までポーリングします。hub が `run.sock` 経由で再発見した接続でも、登録時に受け取った `console.sock` を使うため同じように終了できます。既に終了要求済みのセッションへの再要求は 2 回目の `quit` を送らず状態だけ返します。
+
+### 6. 設定と起動
 
 ```json
 "hub": {
@@ -491,6 +497,15 @@ hub はセッションの `console.sock` へ `{"type":"ui"}` として接続し�
 ## 環境構築手順のコード化: レシピディレクトリによるベースイメージ管理
 
 各 OS の環境構築手順は `internal/image/recipes/<名前>/` ディレクトリ配下に独立して定義されています（`recipe.json` にクラウドイメージの取得元 URL や検証情報、`user-data.yaml` にビルド用の cloud-init 設定を記述）。レシピを新規追加・修正する際の詳細な仕様や規約については、skill `recipe-authoring` を参照してください。
+
+### ベースイメージと run の版数確認 (厳格な境界)
+
+run と焼いた cloud-init イメージの境界は**厳格 (strict)** です。イメージの中身と run の期待が食い違ったまま起動すると、症状が分かりにくい失敗になるため、run は VM を作る前に版数を照合し、一致しなければ起動を拒否してイメージの更新を促します。
+
+- **版数の置き場所:** イメージの付帯情報 `base-*.json` (`internal/image` の `imageMeta`、既存の `firmware` と同じ仕組み) に `version` を書きます。焼いた qcow2 の隣にあり、run が QEMU を起動する前にそのまま読めます。ゲスト内の識別ファイルはホストから読むためにマウントや qemu-nbd が要り、非 root の原則にも反するため採りません。cloud-init の seed は起動ごとに run が作るもので、焼いたイメージ側の識別子にはなりません。
+- **run 側の期待値:** `internal/image` の定数 `ImageVersion` (現在 `1`) を、`cmd/quagent` の `expectedImageVersion` が参照します。`image.Build` は焼いたイメージの付帯情報に同じ `ImageVersion` を書きます。run は `image.Latest` の直後 (`checkImageVersion`) に照合し、不一致または版数が無い (古い) イメージを拒否します。エラーには `quagent image build <recipe> --refresh` で更新する旨を含めます。
+- **版数を上げる手順:** イメージの同梱物や cloud-init 設定と run の期待が変わる破壊的な変更を入れたら、`internal/image.ImageVersion` を上げてコミットし、すべてのベースイメージを `quagent image build <recipe> --refresh` で焼き直します。古いイメージは版数が合わないため run が拒否します (run 側に別の定数はありません)。利用者には更新を促すエラーが出ます。
+- **hub と run の境界との違い:** hub と run は寛容 (lenient) なままです。hub は古い run を拒否せず、登録プロトコルの版を確認した結果をセッション情報に残します。
 
 ## 今後の課題とアーキテクチャの展望
 

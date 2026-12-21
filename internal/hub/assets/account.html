@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>quagent — アカウント</title>
+<script src="/assets/theme.js"></script>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body data-screen="account">
+<header>
+  <h1>アカウント・パスキー</h1>
+  <nav class="hub-nav" aria-label="画面の導線">
+    <a href="/">セッション一覧</a>
+    <a href="/account" class="active" aria-current="page">アカウント・パスキー</a>
+  </nav>
+  <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
+</header>
+<main class="account-main">
+  <section id="account-pane">
+    <h2>アカウント・パスキー設定</h2>
+    {{if .Username}}<p class="reason">ログイン中の運用者: <code>{{.Username}}</code></p>{{end}}
+    <section id="passkey-panel" aria-labelledby="passkey-title">
+      <h2 id="passkey-title">パスキー</h2>
+      <p id="passkey-loading" class="reason" role="status">パスキーを読み込んでいます…</p>
+      <p id="passkey-error" class="notice passkey-error" role="alert" hidden></p>
+      <div id="passkey-empty" hidden>
+        <p class="reason">この端末 (ブラウザ) にパスキーを登録すると、次回からパスキーでログインできます。パスキーはまだ登録されていません。</p>
+      </div>
+      <div id="passkey-list-wrap" hidden>
+        <p class="reason">登録済みのパスキーです。この端末を追加するときは「追加で登録」から登録できます。</p>
+        <ul id="passkey-list"></ul>
+      </div>
+      <button type="button" id="passkey-register" class="primary">パスキーを登録</button>
+      <p id="register-status" class="login-status" role="status" aria-live="polite"></p>
+    </section>
+  </section>
+</main>
+<script src="/assets/passkey.js"></script>
+<script src="/assets/app.js"></script>
+</body>
+</html>

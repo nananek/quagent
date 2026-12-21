@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>quagent — {{.Name}}</title>
+<script src="/assets/theme.js"></script>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body data-session="{{.ID}}" data-screen="detail">
+<header>
+  <h1>セッション詳細: {{.Name}}</h1>
+  <nav class="hub-nav" aria-label="画面の導線">
+    <a href="/">セッション一覧</a>
+    <a href="/account">アカウント・パスキー</a>
+    <span class="nav-current" aria-current="page">セッション詳細</span>
+  </nav>
+  <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
+</header>
+<main class="detail-main">
+  <section id="session-detail" data-session="{{.ID}}" aria-live="polite">
+    <p id="detail-loading" class="reason" role="status">セッションの詳細を読み込んでいます…</p>
+    <div id="detail-missing" hidden>
+      <p id="detail-missing-message" class="notice">対象のセッションが見つかりません。既に終了した可能性があります。</p>
+      <p><a href="/">セッション一覧へ戻る</a></p>
+    </div>
+    <div id="detail-error" hidden>
+      <p id="detail-error-message" class="notice" role="alert"></p>
+      <button type="button" id="detail-retry">再読み込み</button>
+    </div>
+    <div id="detail-content" hidden>
+      <dl id="detail-fields">
+        <dt>名前</dt><dd id="detail-name"></dd>
+        <dt>状態</dt><dd id="detail-state"></dd>
+        <dt>リポジトリ</dt><dd id="detail-repo"></dd>
+        <dt>エージェント</dt><dd id="detail-agent"></dd>
+        <dt>開始時刻</dt><dd id="detail-started"></dd>
+        <dt>run の識別子</dt><dd id="detail-run-id"></dd>
+        <dt>登録プロトコル</dt><dd id="detail-version"></dd>
+      </dl>
+      <div id="detail-actions">
+        <a class="primary-link" href="/session/{{.ID}}">端末を開く</a>
+        <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}">エージェントを終了</button>
+      </div>
+      <p id="terminate-status" class="login-status" role="status" aria-live="polite"></p>
+    </div>
+  </section>
+</main>
+<script src="/assets/app.js"></script>
+</body>
+</html>

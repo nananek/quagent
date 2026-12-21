@@ -39,6 +39,12 @@ const (
 	buildOKMarker = "QUAGENT_BUILD_OK"
 	// DefaultRecipe は特に指定がないときのレシピ。
 	DefaultRecipe = "arch"
+	// ImageVersion は焼いたベースイメージと run の間の版数。run は起動時に
+	// 使おうとしているイメージの版数 (base-*.json の version) とこの値を比べ、
+	// 一致しなければ起動を拒否してイメージの更新を促す (厳格な境界)。
+	// イメージの中身 (cloud-init の設定や同梱物) と run の期待が変わる破壊的な
+	// 変更を入れたらこの値を上げ、ベースイメージを焼き直す。
+	ImageVersion = 1
 )
 
 // Recipe は 1 つの OS のベースイメージの作り方。
@@ -194,11 +200,16 @@ type Image struct {
 	// Firmware はこのイメージの起動ファームウェア ("uefi" か、既定の bios なら空)。
 	// 付帯情報 (base-*.json) に残す。
 	Firmware string
+	// Version はこのイメージを焼いたときの ImageVersion。付帯情報 (base-*.json) に
+	// 残す。0 は版数の記録が無い古いイメージ。
+	Version int
 }
 
-// imageMeta はイメージの付帯情報。起動に要るもの (firmware) を残す。
+// imageMeta はイメージの付帯情報。起動に要るもの (firmware) と、run との境界で
+// 照合するイメージの版数 (version) を残す。
 type imageMeta struct {
 	Firmware string `json:"firmware,omitempty"`
+	Version  int    `json:"version,omitempty"`
 }
 
 // metaPath はイメージの付帯情報の置き場 (base-*.qcow2 -> base-*.json)。
@@ -206,9 +217,13 @@ func metaPath(imagePath string) string {
 	return strings.TrimSuffix(imagePath, ".qcow2") + ".json"
 }
 
-// writeMeta は付帯情報を書く。既定 (bios) のときは書かない (無ければ bios)。
+// writeMeta は付帯情報を書く。既定 (bios) かつ版数なしのときは書かない
+// (無ければ bios / 版数なしとして読む)。
 func writeMeta(imagePath string, m imageMeta) error {
-	if m.Firmware == "" || m.Firmware == "bios" {
+	if m.Firmware == "bios" {
+		m.Firmware = ""
+	}
+	if m.Firmware == "" && m.Version == 0 {
 		return nil
 	}
 	b, err := json.Marshal(m)
@@ -218,7 +233,7 @@ func writeMeta(imagePath string, m imageMeta) error {
 	return os.WriteFile(metaPath(imagePath), append(b, '\n'), 0o644)
 }
 
-// readMeta は付帯情報を読む。無い・読めないときは既定 (bios)。
+// readMeta は付帯情報を読む。無い・読めないときは既定 (bios / 版数なし)。
 func readMeta(imagePath string) imageMeta {
 	var m imageMeta
 	b, err := os.ReadFile(metaPath(imagePath))
@@ -226,6 +241,29 @@ func readMeta(imagePath string) imageMeta {
 		return imageMeta{}
 	}
 	return m
+}
+
+// CheckVersion は焼いたイメージの版数が run の期待値 (required) と一致するか
+// 確かめる。境界は厳格で、不一致も版数の記録が無い古いイメージも拒否し、
+// イメージを更新するよう促す。空なら起動を進めてよい。
+func CheckVersion(img Image, required int) error {
+	recipe := img.Recipe
+	if recipe == "" {
+		recipe = "<recipe>"
+	}
+	label := img.Path
+	if label == "" {
+		label = recipe
+	}
+	if img.Version <= 0 {
+		return fmt.Errorf("ベースイメージ %s の版数が記録されていない (古いイメージ)。"+
+			"イメージを更新してください: `quagent image build %s --refresh`", label, recipe)
+	}
+	if img.Version != required {
+		return fmt.Errorf("ベースイメージ %s の版数が一致しない (イメージ %d、run の期待値 %d)。"+
+			"イメージを更新してください: `quagent image build %s --refresh`", label, img.Version, required, recipe)
+	}
+	return nil
 }
 
 var imageName = regexp.MustCompile(`^base-([a-z0-9][a-z0-9_-]*)-(\d{8}-\d{6})\.qcow2$`)
@@ -251,8 +289,9 @@ func List(recipe string) ([]Image, error) {
 			continue
 		}
 		path := filepath.Join(paths.ImagesDir(), e.Name())
+		meta := readMeta(path)
 		out = append(out, Image{Recipe: m[1], Path: path, Built: built, Size: info.Size(),
-			Firmware: readMeta(path).Firmware})
+			Firmware: meta.Firmware, Version: meta.Version})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Built.After(out[j].Built) })
 	return out, nil
@@ -359,14 +398,15 @@ func Build(r Recipe, o BuildOpts, progress io.Writer) (Image, error) {
 	if b, err := exec.Command("qemu-img", "convert", "-O", "qcow2", disk, out).CombinedOutput(); err != nil {
 		return Image{}, fmt.Errorf("イメージの書き出しに失敗: %v: %s", err, b)
 	}
-	// 起動ファームウェアを残す (run はこれを見て BIOS / UEFI を選ぶ)
-	if err := writeMeta(out, imageMeta{Firmware: firmware}); err != nil {
+	// 起動ファームウェアとイメージの版数を残す (run はこれを見て BIOS / UEFI と
+	// 版数の一致を確かめる)
+	if err := writeMeta(out, imageMeta{Firmware: firmware, Version: ImageVersion}); err != nil {
 		_ = os.Remove(out)
 		return Image{}, fmt.Errorf("イメージの付帯情報を書けない: %w", err)
 	}
 	built, _ := time.ParseInLocation("20060102-150405", stamp, time.Local)
 	info, _ := os.Stat(out)
-	img := Image{Recipe: r.Name, Path: out, Built: built, Firmware: firmware}
+	img := Image{Recipe: r.Name, Path: out, Built: built, Firmware: firmware, Version: ImageVersion}
 	if info != nil {
 		img.Size = info.Size()
 	}
