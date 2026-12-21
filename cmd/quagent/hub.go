@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"github.com/nananek/quagent/internal/config"
 	"github.com/nananek/quagent/internal/hub"
 	"github.com/nananek/quagent/internal/paths"
+	"github.com/nananek/quagent/internal/tailnet"
 )
 
 // cmdHub は Web 遠隔操作モード (Tailscale 越しにブラウザからセッションを操作する) を
@@ -34,14 +36,59 @@ func cmdHub(args []string) error {
 		return fmt.Errorf("hub は無効。%s の hub.enabled を true にしてから起動してください", config.Path())
 	}
 
-	addr, base, err := resolveHubListen(pol, *listen, *port, *baseURL)
-	if err != nil {
-		return err
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	var (
+		addr     string
+		base     string
+		listenFn func() (net.Listener, error)
+		tsSrv    *tailnet.Server
+		secure   bool
+	)
+	if pol.TSNetEnabled() {
+		tsPort := pol.TSNet.PortResolved()
+		if *port > 0 {
+			tsPort = *port
+		}
+		tsSrv, err = tailnet.Start(ctx, tailnet.Config{
+			Hostname: pol.TSNet.HostnameResolved(),
+			Dir:      paths.HubTSNetStateDir(),
+			Port:     tsPort,
+			Logger:   func(s string) { logf("%s", s) },
+		})
+		if err != nil {
+			return err
+		}
+		defer tsSrv.Close()
+
+		explicitBase := pol.BaseURL
+		if *baseURL != "" {
+			explicitBase = *baseURL
+		}
+		base, err = tailnet.ResolveBaseURL(explicitBase, true, tsSrv.DNSName())
+		if err != nil {
+			return err
+		}
+		ln := tsSrv.Listener()
+		if ln == nil {
+			return fmt.Errorf("tsnet の HTTPS リスナーが無い")
+		}
+		addr = ln.Addr().String()
+		listenFn = func() (net.Listener, error) { return ln, nil }
+		secure = true
+	} else {
+		addr, base, err = resolveHubListen(pol, *listen, *port, *baseURL)
+		if err != nil {
+			return err
+		}
 	}
 
 	srv := hub.New(hub.Config{
 		Addr:    addr,
 		BaseURL: base,
+		Listen:  listenFn,
+		Secure:  secure,
 		WebAuthn: hub.WebAuthnConfig{
 			RPID:      pol.WebAuthnRPID(),
 			RPOrigins: pol.WebAuthnOrigins(),
@@ -49,11 +96,8 @@ func cmdHub(args []string) error {
 		Logger: func(s string) { logf("%s", s) },
 	})
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	defer signal.Stop(sig)
 	go func() {
-		<-sig
+		<-ctx.Done()
 		logf("hub を終了する")
 		srv.Close()
 	}()

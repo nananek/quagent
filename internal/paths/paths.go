@@ -43,6 +43,10 @@ func DiscordHubSocket() string { return filepath.Join(StateDir(), "discord-hub.s
 // 公開鍵と利用回数だけを保存し、秘密鍵は置かない。
 func HubCredentials() string { return filepath.Join(StateDir(), "hub-credentials.json") }
 
+// HubTSNetStateDir は hub の内蔵 Tailscale (tsnet) の永続 state ディレクトリ。
+// 再起動後も同じノードとして復帰するため、終了時に消さない (0700 で作る)。
+func HubTSNetStateDir() string { return filepath.Join(StateDir(), "tsnet") }
+
 // ConfigFile はユーザー設定ファイル (~/.config/quagent/config.json)。
 func ConfigFile() string { return filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "config.json") }
 
