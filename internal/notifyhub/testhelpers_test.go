@@ -1,4 +1,4 @@
-package notify
+package notifyhub
 
 import (
 	"context"
@@ -17,13 +17,14 @@ import (
 	"github.com/nananek/quagent/internal/console"
 	"github.com/nananek/quagent/internal/headerpolicy"
 	"github.com/nananek/quagent/internal/netns"
+	"github.com/nananek/quagent/internal/notify"
 	"github.com/nananek/quagent/internal/ws"
 )
 
-type notifyTestApply struct{}
+type hubTestApply struct{}
 
-func (notifyTestApply) SetGrants([]netns.Grant) error                         { return nil }
-func (notifyTestApply) SetRelaxations(map[string]headerpolicy.HostRule) error { return nil }
+func (hubTestApply) SetGrants([]netns.Grant) error                         { return nil }
+func (hubTestApply) SetRelaxations(map[string]headerpolicy.HostRule) error { return nil }
 
 type fakeCallback struct {
 	InteractionID string
@@ -36,8 +37,6 @@ type postedMessage struct {
 	Payload discordMessagePayload
 }
 
-// fakeDiscord は Discord API v10 と Gateway のうち、quagent の Bot が使う範囲を
-// 模倣するテスト用サーバー。
 type fakeDiscord struct {
 	t         *testing.T
 	srv       *httptest.Server
@@ -112,8 +111,8 @@ func (f *fakeDiscord) handleGateway(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		if f.gwConn == c {
 			f.gwConn = nil
+			f.ready = false
 		}
-		f.ready = false
 		f.mu.Unlock()
 	}()
 
@@ -138,9 +137,9 @@ func (f *fakeDiscord) handleGateway(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		switch env.Op {
-		case 1: // Heartbeat
+		case 1:
 			_ = f.writeGateway(c, ctx, map[string]any{"op": 11, "d": nil})
-		case 2: // Identify
+		case 2:
 			var d map[string]any
 			if err := json.Unmarshal(env.D, &d); err != nil {
 				f.recordErr("identify の JSON が壊れている: %v", err)
@@ -178,7 +177,7 @@ func (f *fakeDiscord) handleGateway(w http.ResponseWriter, r *http.Request) {
 			f.mu.Lock()
 			f.ready = true
 			f.mu.Unlock()
-		case 6: // Resume
+		case 6:
 			f.mu.Lock()
 			seq := f.nextSeqLocked()
 			f.mu.Unlock()
@@ -201,8 +200,8 @@ func (f *fakeDiscord) requireAuth(w http.ResponseWriter, r *http.Request) bool {
 		f.writeJSON(w, http.StatusUnauthorized, map[string]any{"message": "401: Unauthorized", "code": 0})
 		return false
 	}
-	if got := r.Header.Get("User-Agent"); got != discordUserAgent {
-		f.recordErr("User-Agent = %q, want %q", got, discordUserAgent)
+	if got := r.Header.Get("User-Agent"); !strings.HasPrefix(got, "DiscordBot ") {
+		f.recordErr("User-Agent = %q", got)
 	}
 	return true
 }
@@ -309,14 +308,14 @@ func (f *fakeDiscord) pushInteraction(t *testing.T, id, token string, typ int, d
 
 func (f *fakeDiscord) button(t *testing.T, id, token, messageID, customID string) {
 	t.Helper()
-	f.pushInteraction(t, id, token, InteractionTypeMessageComponent, map[string]any{
+	f.pushInteraction(t, id, token, notify.InteractionTypeMessageComponent, map[string]any{
 		"custom_id": customID, "component_type": 2,
 	}, messageID)
 }
 
 func (f *fakeDiscord) modalSubmit(t *testing.T, id, token, messageID, modalID, answer string) {
 	t.Helper()
-	f.pushInteraction(t, id, token, InteractionTypeModalSubmit, map[string]any{
+	f.pushInteraction(t, id, token, notify.InteractionTypeModalSubmit, map[string]any{
 		"custom_id": modalID,
 		"components": []any{map[string]any{
 			"type": 1,
@@ -382,6 +381,12 @@ func (f *fakeDiscord) editsFor(messageID string) []discordMessagePayload {
 	return append([]discordMessagePayload(nil), f.edits[messageID]...)
 }
 
+func (f *fakeDiscord) message(messageID string) discordMessagePayload {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.messages[messageID]
+}
+
 func (f *fakeDiscord) waitCallback(t *testing.T, interactionID string) fakeCallback {
 	t.Helper()
 	var got fakeCallback
@@ -434,8 +439,9 @@ func (l *logBuffer) String() string {
 	return strings.Join(l.lines, "\n")
 }
 
-type bridgeTestEnv struct {
+type hubTestEnv struct {
 	f      *fakeDiscord
+	hub    *Server
 	srv    *console.Server
 	mgr    *access.Manager
 	bridge *Bridge
@@ -444,13 +450,65 @@ type bridgeTestEnv struct {
 	token  string
 }
 
-func newBridgeTestEnv(t *testing.T, setObserver bool) *bridgeTestEnv {
+type hubSession struct {
+	srv    *console.Server
+	mgr    *access.Manager
+	bridge *Bridge
+	sock   string
+}
+
+func startHubEnv(t *testing.T) *hubTestEnv {
+	t.Helper()
+	env, _ := startHubEnvWithSessions(t, 1)
+	return env
+}
+
+func startHubEnvWithSessions(t *testing.T, n int) (*hubTestEnv, []*hubSession) {
 	t.Helper()
 	const token = "test-bot-token-secret"
 	const channel = "chan-1"
 	f := newFakeDiscord(t, token, channel)
 	dir := t.TempDir()
-	mgr, err := access.NewManager(notifyTestApply{}, filepath.Join(dir, "always.json"))
+	bot, err := notify.NewBot(notify.BotConfig{
+		Token: token, ChannelID: channel,
+		BaseURL:    f.srv.URL + "/api/v10",
+		HTTPClient: &http.Client{Timeout: 5 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := &logBuffer{}
+	sock := filepath.Join(dir, "discord-hub.sock")
+	hub, err := New(Config{
+		Socket: sock, StateFile: filepath.Join(dir, "discord-hub.state"),
+		Bot: bot, Logger: logs.logf,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		hub.Close()
+		if strings.Contains(logs.String(), token) {
+			t.Errorf("ログに Bot トークンが出ている: %s", logs.String())
+		}
+	})
+	f.waitReady(t)
+
+	var sessions []*hubSession
+	for i := 0; i < n; i++ {
+		sr, mg, br, cs := newRunSession(t, sock, fmt.Sprintf("sess-%d", i+1), fmt.Sprintf("secret-%d-0123456789abcdef", i+1), logs)
+		sessions = append(sessions, &hubSession{srv: sr, mgr: mg, bridge: br, sock: cs})
+	}
+	return &hubTestEnv{f: f, hub: hub, srv: sessions[0].srv, mgr: sessions[0].mgr, bridge: sessions[0].bridge, logs: logs, sock: sessions[0].sock, token: token}, sessions
+}
+
+func newRunSession(t *testing.T, hubSock, sessionID, secret string, logs *logBuffer) (*console.Server, *access.Manager, *Bridge, string) {
+	t.Helper()
+	dir := t.TempDir()
+	mgr, err := access.NewManager(hubTestApply{}, filepath.Join(dir, "always.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -460,26 +518,13 @@ func newBridgeTestEnv(t *testing.T, setObserver bool) *bridgeTestEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(srv.Close)
-	bot, err := NewBot(BotConfig{
-		Token: token, ChannelID: channel,
-		BaseURL:    f.srv.URL + "/api/v10",
-		HTTPClient: &http.Client{Timeout: 5 * time.Second},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	logs := &logBuffer{}
-	bridge := StartBridge(bot, srv, logs.logf)
-	t.Cleanup(func() {
-		bridge.Close()
-		if strings.Contains(logs.String(), token) {
-			t.Errorf("ログに Bot トークンが出ている: %s", logs.String())
-		}
-	})
-	if setObserver {
-		srv.SetApprovalObserver(bridge)
-	}
-	return &bridgeTestEnv{f: f, srv: srv, mgr: mgr, bridge: bridge, logs: logs, sock: sock, token: token}
+	bridge := StartBridge(BridgeConfig{
+		Socket: hubSock, SessionID: sessionID, Secret: secret,
+		ReconnectMin: 150 * time.Millisecond, ReconnectMax: time.Second,
+	}, srv, logs.logf)
+	t.Cleanup(bridge.Close)
+	srv.SetApprovalObserver(bridge)
+	return srv, mgr, bridge, sock
 }
 
 func waitUntil(t *testing.T, what string, cond func() bool) {
@@ -520,11 +565,11 @@ func buttonCustomIDs(t *testing.T, p discordMessagePayload) map[string]string {
 	}
 	out := map[string]string{}
 	for _, c := range p.Components[0].Components {
-		nonce, action, ok := parseCustomID(c.CustomID)
+		_, action, ok := parseCustomID(c.CustomID)
 		if !ok {
 			t.Fatalf("custom_id を解釈できない: %q", c.CustomID)
 		}
-		out[action] = customID(nonce, action)
+		out[action] = c.CustomID
 	}
 	return out
 }
@@ -535,175 +580,6 @@ func embedDescription(t *testing.T, p discordMessagePayload) string {
 		t.Fatalf("embeds が 1 件でない: %+v", p.Embeds)
 	}
 	return p.Embeds[0].Description
-}
-
-// TestBridgeApproveDenyQuestion は承認依頼の投稿、承認・拒否・質問モーダルの
-// 往復、結果の編集反映、決着後の遅延操作の無効化を通しで確かめる。
-func TestBridgeApproveDenyQuestion(t *testing.T) {
-	env := newBridgeTestEnv(t, false)
-	// オブザーバ設定前に申請を積み、設定時に流れることも確かめる。
-	req1, err := env.mgr.Submit([]string{"example.com"}, "取得のため\x1b[2J")
-	if err != nil {
-		t.Fatal(err)
-	}
-	env.srv.SetApprovalObserver(env.bridge)
-
-	identify := env.f.waitReady(t)
-	if got, _ := identify["token"].(string); got != env.token {
-		t.Errorf("Identify token = %q", got)
-	}
-	if got, ok := identify["intents"].(float64); !ok || got != 0 {
-		t.Errorf("Identify intents = %v", identify["intents"])
-	}
-	if _, ok := identify["properties"].(map[string]any); !ok {
-		t.Errorf("Identify properties が無い: %v", identify["properties"])
-	}
-
-	msgs := env.f.waitPosted(t, 1)
-	// 同じ申請で重複投稿しない。
-	time.Sleep(150 * time.Millisecond)
-	if n := len(env.f.postedMessages()); n != 1 {
-		t.Fatalf("初回の申請が %d 件投稿された", n)
-	}
-	m1 := msgs[0]
-	if m1.Payload.Embeds[0].Title != "quagent: 接続先の申請" {
-		t.Errorf("title = %q", m1.Payload.Embeds[0].Title)
-	}
-	if desc := embedDescription(t, m1.Payload); strings.ContainsRune(desc, 0x1b) || !strings.Contains(desc, `\u001b`) {
-		t.Errorf("理由の制御文字が無害化されていない: %q", desc)
-	}
-	if !strings.Contains(embedDescription(t, m1.Payload), "example.com") {
-		t.Errorf("ドメインが本文に無い: %q", embedDescription(t, m1.Payload))
-	}
-	buttons1 := buttonCustomIDs(t, m1.Payload)
-	for _, action := range []string{"a", "d", "q"} {
-		if buttons1[action] == "" {
-			t.Errorf("ボタン %q が無い: %+v", action, m1.Payload.Components)
-		}
-	}
-
-	// 承認ボタン
-	env.f.button(t, "int-approve", "itok-approve", m1.ID, buttons1["a"])
-	cb := env.f.waitCallback(t, "int-approve")
-	if cb.Auth != "" {
-		t.Errorf("interaction callback に Authorization が付いている: %q", cb.Auth)
-	}
-	if got := callbackType(t, cb); got != 6 {
-		t.Fatalf("承認ボタンの応答 type = %d, want 6 (DEFERRED_UPDATE_MESSAGE)", got)
-	}
-	res := waitSettled(t, env.mgr, req1.ID, access.Approved)
-	if res.Kind != access.Once {
-		t.Errorf("承認の kind = %q, want once", res.Kind)
-	}
-	edited1 := env.f.waitEdit(t, m1.ID, func(p discordMessagePayload) bool {
-		return len(p.Components) == 0 && strings.Contains(embedDescription(t, p), "**結果:**")
-	})
-	if !strings.Contains(embedDescription(t, edited1), "承認") {
-		t.Errorf("編集結果に承認が無い: %q", embedDescription(t, edited1))
-	}
-	if len(edited1.Components) != 0 {
-		t.Errorf("決着後もボタンが残っている: %+v", edited1.Components)
-	}
-
-	// 決着後に同じボタンが押されても二重に決着しない。
-	env.f.button(t, "int-late", "itok-late", m1.ID, buttons1["a"])
-	late := env.f.waitCallback(t, "int-late")
-	if got := callbackType(t, late); got != 4 {
-		t.Fatalf("遅延操作の応答 type = %d, want 4", got)
-	}
-	lateData := callbackData(t, late)
-	if s, _ := lateData["content"].(string); !strings.Contains(s, "既に処理済み") {
-		t.Errorf("遅延操作のメッセージ = %q", s)
-	}
-	if flags, _ := lateData["flags"].(float64); flags != 64 {
-		t.Errorf("遅延操作の flags = %v, want 64 (ephemeral)", lateData["flags"])
-	}
-	if res2, _ := env.mgr.Settled(req1.ID); res2.Status != access.Approved {
-		t.Errorf("遅延操作で結果が変わった: %+v", res2)
-	}
-
-	// 拒否
-	req2, err := env.mgr.Submit([]string{"deny.example.com"}, "拒否の確認")
-	if err != nil {
-		t.Fatal(err)
-	}
-	msgs = env.f.waitPosted(t, 2)
-	m2 := msgs[1]
-	buttons2 := buttonCustomIDs(t, m2.Payload)
-	env.f.button(t, "int-deny", "itok-deny", m2.ID, buttons2["d"])
-	if cb := env.f.waitCallback(t, "int-deny"); callbackType(t, cb) != 6 {
-		t.Fatalf("拒否ボタンの応答 type = %d", callbackType(t, cb))
-	}
-	waitSettled(t, env.mgr, req2.ID, access.Denied)
-	edited2 := env.f.waitEdit(t, m2.ID, func(p discordMessagePayload) bool {
-		return len(p.Components) == 0 && strings.Contains(embedDescription(t, p), "**結果:** 拒否")
-	})
-	if edited2.Embeds[0].Color != colorDeny {
-		t.Errorf("拒否の色 = %#x", edited2.Embeds[0].Color)
-	}
-
-	// 質問ボタン → モーダル → 回答
-	req3, err := env.mgr.Submit([]string{"question.example.com"}, "質問の確認")
-	if err != nil {
-		t.Fatal(err)
-	}
-	msgs = env.f.waitPosted(t, 3)
-	m3 := msgs[2]
-	buttons3 := buttonCustomIDs(t, m3.Payload)
-	env.f.button(t, "int-question", "itok-question", m3.ID, buttons3["q"])
-	modalCB := env.f.waitCallback(t, "int-question")
-	if got := callbackType(t, modalCB); got != 9 {
-		t.Fatalf("質問ボタンの応答 type = %d, want 9 (MODAL)", got)
-	}
-	modalData := callbackData(t, modalCB)
-	nonce, action, _ := parseCustomID(buttons3["q"])
-	modalID := customID(nonce, "m")
-	if got, _ := modalData["custom_id"].(string); got != modalID || action != "q" {
-		t.Fatalf("モーダルの custom_id = %q, want %q", got, modalID)
-	}
-	if title, _ := modalData["title"].(string); title == "" {
-		t.Errorf("モーダルの title が空")
-	}
-	rows, ok := modalData["components"].([]any)
-	if !ok || len(rows) != 1 {
-		t.Fatalf("モーダルの components が不正: %+v", modalData["components"])
-	}
-	row, _ := rows[0].(map[string]any)
-	inputs, _ := row["components"].([]any)
-	if len(inputs) != 1 {
-		t.Fatalf("モーダルの入力欄が 1 個でない: %+v", row)
-	}
-	input, _ := inputs[0].(map[string]any)
-	if input["custom_id"] != "answer" || input["type"] != float64(4) {
-		t.Errorf("モーダルの入力欄 = %+v", input)
-	}
-
-	answer := "本番環境ですか？\x1b[2J"
-	env.f.modalSubmit(t, "int-modal", "itok-modal", m3.ID, modalID, answer)
-	modalResCB := env.f.waitCallback(t, "int-modal")
-	if got := callbackType(t, modalResCB); got != 4 {
-		t.Fatalf("モーダル送信の応答 type = %d, want 4", got)
-	}
-	if s, _ := callbackData(t, modalResCB)["content"].(string); !strings.Contains(s, "質問を送信しました") {
-		t.Errorf("モーダル送信の応答 = %q", s)
-	}
-	res3 := waitSettled(t, env.mgr, req3.ID, access.Question)
-	if res3.Question != answer {
-		t.Errorf("質問の内容 = %q, want %q", res3.Question, answer)
-	}
-	edited3 := env.f.waitEdit(t, m3.ID, func(p discordMessagePayload) bool {
-		return len(p.Components) == 0 && strings.Contains(embedDescription(t, p), "**結果:**")
-	})
-	desc3 := embedDescription(t, edited3)
-	if !strings.Contains(desc3, "質問を返した") || !strings.Contains(desc3, "本番環境ですか？") {
-		t.Errorf("質問結果の編集が不正: %q", desc3)
-	}
-	if strings.ContainsRune(desc3, 0x1b) || !strings.Contains(desc3, `\u001b`) {
-		t.Errorf("質問の制御文字が無害化されていない: %q", desc3)
-	}
-	if edited3.Embeds[0].Color != colorAsk {
-		t.Errorf("質問の色 = %#x", edited3.Embeds[0].Color)
-	}
 }
 
 func dialConsoleUI(t *testing.T, sock string) (net.Conn, *json.Encoder, *json.Decoder) {
@@ -718,90 +594,4 @@ func dialConsoleUI(t *testing.T, sock string) (net.Conn, *json.Encoder, *json.De
 		t.Fatal(err)
 	}
 	return c, enc, dec
-}
-
-// TestBridgeConsoleFirstWins はコンソールが先に決着させた場合、後から届いた
-// Discord の操作が採用されず「既に処理済み」になることを確かめる。
-func TestBridgeConsoleFirstWins(t *testing.T) {
-	env := newBridgeTestEnv(t, true)
-	env.f.waitReady(t)
-
-	req, err := env.mgr.Submit([]string{"console-first.example.com"}, "理由")
-	if err != nil {
-		t.Fatal(err)
-	}
-	msgs := env.f.waitPosted(t, 1)
-	m := msgs[0]
-	buttons := buttonCustomIDs(t, m.Payload)
-
-	// コンソール (UI ソケット) から拒否する。
-	_, enc, _ := dialConsoleUI(t, env.sock)
-	if err := enc.Encode(console.Msg{Type: "decide", ID: req.ID, Status: access.Denied}); err != nil {
-		t.Fatal(err)
-	}
-	waitSettled(t, env.mgr, req.ID, access.Denied)
-	env.f.waitEdit(t, m.ID, func(p discordMessagePayload) bool {
-		return len(p.Components) == 0 && strings.Contains(embedDescription(t, p), "**結果:** 拒否")
-	})
-
-	// 編集後に押された旧ボタンは無効 (quagent 側でも後着を拒否する)。
-	env.f.button(t, "int-console-late", "itok-console-late", m.ID, buttons["a"])
-	late := env.f.waitCallback(t, "int-console-late")
-	if got := callbackType(t, late); got != 4 {
-		t.Fatalf("後着ボタンの応答 type = %d, want 4", got)
-	}
-	if s, _ := callbackData(t, late)["content"].(string); !strings.Contains(s, "既に処理済み") {
-		t.Errorf("後着ボタンの応答 = %q", s)
-	}
-	if res, _ := env.mgr.Settled(req.ID); res.Status != access.Denied {
-		t.Errorf("結果が承認に変わった: %+v", res)
-	}
-	for _, e := range env.f.editsFor(m.ID) {
-		if strings.Contains(embedDescription(t, e), "**結果:** 承認") {
-			t.Errorf("後着操作で承認の編集がされた: %q", embedDescription(t, e))
-		}
-	}
-}
-
-// TestBridgeDiscordFirstWins は Discord が先に決着させた場合、後から届いた
-// コンソールの判断が無効になることを確かめる。
-func TestBridgeDiscordFirstWins(t *testing.T) {
-	env := newBridgeTestEnv(t, true)
-	env.f.waitReady(t)
-
-	req, err := env.mgr.Submit([]string{"discord-first.example.com"}, "理由")
-	if err != nil {
-		t.Fatal(err)
-	}
-	msgs := env.f.waitPosted(t, 1)
-	m := msgs[0]
-	buttons := buttonCustomIDs(t, m.Payload)
-
-	env.f.button(t, "int-first", "itok-first", m.ID, buttons["d"])
-	if cb := env.f.waitCallback(t, "int-first"); callbackType(t, cb) != 6 {
-		t.Fatalf("応答 type = %d", callbackType(t, cb))
-	}
-	waitSettled(t, env.mgr, req.ID, access.Denied)
-
-	// 後からコンソールから承認を送っても反映されず、ログに残る。
-	c, enc, dec := dialConsoleUI(t, env.sock)
-	if err := enc.Encode(console.Msg{Type: "decide", ID: req.ID, Status: access.Approved, Kind: access.Once}); err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for !found {
-		if err := c.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
-			t.Fatal(err)
-		}
-		var msg console.Msg
-		if err := dec.Decode(&msg); err != nil {
-			t.Fatalf("コンソールの応答を読めない: %v", err)
-		}
-		if msg.Type == "log" && strings.Contains(msg.Text, "判断を反映できない") {
-			found = true
-		}
-	}
-	if res, _ := env.mgr.Settled(req.ID); res.Status != access.Denied {
-		t.Errorf("後着のコンソール判断で結果が変わった: %+v", res)
-	}
 }

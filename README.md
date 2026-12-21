@@ -355,6 +355,7 @@ VM からの新規アウトバウンド通信は既定ですべて遮断され�
 }
 ```
 
+- **承認ハブ (`quagent discord-hub`):** Bot トークンと Gateway 接続は常駐プロセス `quagent discord-hub` が 1 つだけ持ちます。`discord` を設定したら、run を始める前に `quagent discord-hub` を起動しておきます (systemd user unit などで常駐)。各 run は `discord-hub.sock` 経由で承認依頼を送り、Bot トークンを持ちません。
 - **接続先:** 既定は本物の Discord API (`https://discord.com/api/v10`) です。noticord などの Discord 互換サービスを使うときだけ、`"api_base_url": "http://127.0.0.1:8080/api/v10"` のように明示します。
 - **Bot トークン:** `bot_token_env` / `bot_token_file` / `bot_token_command` のいずれか 1 つでホスト側に置きます。トークンは VM には渡さず、ログにも出しません。Bot を投稿先チャンネルへ招待しておいてください（特権 Gateway intent は不要です）。
 - **ボタンとモーダル:** 接続先の申請とヘッダ緩和は「承認」「拒否」「質問」の 3 つで、質問を押すとモーダルが開き、書いた内容がエージェントへの問いとして返ります。PR 作成・Docker イメージ取得・パッケージ取得・クリップボードは「承認」「拒否」で判定します。

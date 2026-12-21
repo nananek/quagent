@@ -391,6 +391,23 @@ func (m *Manager) Decide(id int, d Decision) error {
 	return nil
 }
 
+// Timeout は申請を時間切れとして決着させる。hub の再起動などで承認経路が
+// 失われたとき、エージェントを待たせ続けないために使う。既に決着済みなら
+// エラーを返す。
+func (m *Manager) Timeout(id int) error {
+	m.mu.Lock()
+	r, ok := m.byID[id]
+	m.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("申請 %d は無い", id)
+	}
+	if !m.claim(r) {
+		return fmt.Errorf("申請 %d は既に決着している", id)
+	}
+	m.finish(r, Result{RequestID: id, Status: TimedOut})
+	return nil
+}
+
 func (m *Manager) approve(r *Request, kind Kind) (Result, error) {
 	var expires int64
 	switch kind {
@@ -771,6 +788,29 @@ func (m *Manager) DecideRelaxation(id int, d Decision) error {
 	case Question:
 		m.settleRelaxation(r, Result{RequestID: id, Host: r.Relaxation.Host, Status: Question, Question: d.Question})
 	}
+	return nil
+}
+
+// TimeoutRelaxation は動的緩和申請を時間切れとして決着させる。
+func (m *Manager) TimeoutRelaxation(id int) error {
+	m.mu.Lock()
+	r, ok := m.relaxByID[id]
+	if !ok {
+		m.mu.Unlock()
+		return errors.New("申請が見つかりません")
+	}
+	if r.claimed {
+		m.mu.Unlock()
+		return errors.New("既に決着済みの申請です")
+	}
+	r.claimed = true
+	m.removeRelaxPendingLocked(id)
+	m.mu.Unlock()
+	m.settleRelaxation(r, Result{
+		RequestID: id,
+		Host:      r.Relaxation.Host,
+		Status:    TimedOut,
+	})
 	return nil
 }
 

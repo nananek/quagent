@@ -415,32 +415,47 @@ func (s *Server) SetApprovalObserver(o ApprovalObserver) {
 func (s *Server) ApplyDecision(m Msg) (applied bool, err error) {
 	switch m.Type {
 	case "decide":
+		if m.Status == access.TimedOut {
+			if err := s.m.Timeout(m.ID); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 		if err := s.m.Decide(m.ID, access.Decision{Status: m.Status, Kind: m.Kind, Question: m.Question}); err != nil {
 			return false, err
 		}
 		return true, nil
 	case "relaxdecide":
+		if m.Status == access.TimedOut {
+			if err := s.m.TimeoutRelaxation(m.ID); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
 		if err := s.m.DecideRelaxation(m.ID, access.Decision{Status: m.Status, Kind: m.Kind, Question: m.Question}); err != nil {
 			return false, err
 		}
 		return true, nil
 	case "prdecide":
-		if m.Status != access.Approved && m.Status != access.Denied {
+		if m.Status != access.Approved && m.Status != access.Denied && m.Status != access.TimedOut {
 			return false, fmt.Errorf("PR の判断が不正: %s", m.Status)
 		}
 		return s.settlePR(m.ID, m.Status), nil
 	case "dockerdecide":
-		if m.Status != access.Approved && m.Status != access.Denied {
+		if m.Status != access.Approved && m.Status != access.Denied && m.Status != access.TimedOut {
 			return false, fmt.Errorf("Docker 取得の判断が不正: %s", m.Status)
 		}
 		return s.settleDocker(m.ID, m.Status), nil
 	case "clipdecide":
+		if m.Status == access.TimedOut {
+			return s.clipSettle(m.ID, false, "時間切れ (拒否扱い)"), nil
+		}
 		if m.Status != access.Approved && m.Status != access.Denied {
 			return false, fmt.Errorf("クリップボードの判断が不正: %s", m.Status)
 		}
 		return s.clipDecide(m.ID, m.Status == access.Approved), nil
 	case "batchdecide":
-		if m.Status != access.Approved && m.Status != access.Denied {
+		if m.Status != access.Approved && m.Status != access.Denied && m.Status != access.TimedOut {
 			return false, fmt.Errorf("パッケージ取得の判断が不正: %s", m.Status)
 		}
 		if m.Status == access.Approved && m.Kind != access.Once && m.Kind != access.Session {

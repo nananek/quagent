@@ -10,9 +10,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/nananek/quagent/internal/access"
-	"github.com/nananek/quagent/internal/console"
 )
 
 func TestNewBotValidation(t *testing.T) {
@@ -159,104 +156,5 @@ func TestInteractionCallbackRedactsToken(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "interactions/inter-1") {
 		t.Fatalf("エラーに interaction URL が含まれている: %v", err)
-	}
-}
-
-func TestParseCustomID(t *testing.T) {
-	nonce, action, ok := parseCustomID(customID("abcdef0123456789", "a"))
-	if !ok || nonce != "abcdef0123456789" || action != "a" {
-		t.Fatalf("parseCustomID = %q %q %v", nonce, action, ok)
-	}
-	for _, bad := range []string{"", "qg:", "qg:abc", "qg:abc:aa", "qg::a", "xx:abc:a", "qg:abc:1"} {
-		if _, _, ok := parseCustomID(bad); ok {
-			t.Errorf("不正な custom_id が通った: %q", bad)
-		}
-	}
-}
-
-func TestModalAnswerStrictCustomID(t *testing.T) {
-	in := Interaction{Data: InteractionData{
-		Components: []InteractionRow{{Components: []InteractionComponent{
-			{CustomID: "other", Value: "wrong"},
-			{CustomID: "answer", Value: "  本番ですか？  "},
-		}}},
-	}}
-	if got := modalAnswer(in); got != "本番ですか？" {
-		t.Errorf("modalAnswer = %q", got)
-	}
-	// custom_id "answer" 以外の値や select の values では受け付けない。
-	in = Interaction{Data: InteractionData{
-		Values: []string{"values は使わない"},
-		Components: []InteractionRow{{Components: []InteractionComponent{
-			{CustomID: "other", Value: "wrong"},
-		}}},
-	}}
-	if got := modalAnswer(in); got != "" {
-		t.Errorf("別カスタム ID の値を受け付けた: %q", got)
-	}
-	if got := modalAnswer(Interaction{}); got != "" {
-		t.Errorf("空のモーダル = %q", got)
-	}
-	// 上限を超える回答は切り詰める。
-	long := strings.Repeat("あ", maxModalAnswerRunes+10)
-	in.Data.Components = []InteractionRow{{Components: []InteractionComponent{{CustomID: "answer", Value: long}}}}
-	if got := modalAnswer(in); len([]rune(got)) != maxModalAnswerRunes {
-		t.Errorf("切り詰め後の長さ = %d", len([]rune(got)))
-	}
-}
-
-func TestApprovalPayloadTruncatesAndSanitizes(t *testing.T) {
-	longBody := strings.Repeat("あ", maxEmbedDescription+500) + "\x1b[2J"
-	item := &workItem{
-		msg: console.Msg{
-			Type:   "prrequest",
-			Repo:   "repo",
-			Branch: "feat/x",
-			Base:   "main",
-			Title:  strings.Repeat("題", maxEmbedTitleRunes+10),
-			Body:   longBody,
-		},
-		nonce: "0123456789abcdef",
-	}
-	p := buildMessagePayload(item)
-	if len(p.Embeds) != 1 {
-		t.Fatalf("embeds = %d", len(p.Embeds))
-	}
-	if n := len([]rune(p.Embeds[0].Title)); n > maxEmbedTitleRunes {
-		t.Errorf("title の長さ = %d", n)
-	}
-	if n := len([]rune(p.Embeds[0].Description)); n > maxEmbedDescription {
-		t.Errorf("description の長さ = %d", n)
-	}
-	if strings.ContainsRune(p.Embeds[0].Description, 0x1b) {
-		t.Error("description に制御文字が残っている")
-	}
-	if len(p.Components) != 1 || len(p.Components[0].Components) != 2 {
-		t.Errorf("PR 承認のボタン = %+v", p.Components)
-	}
-
-	// 決着済みはボタンを消し、結果を追記する。
-	item.settled = true
-	item.settleMsg = console.Msg{Type: "prrequest", Status: access.Denied}
-	p = buildMessagePayload(item)
-	if len(p.Components) != 0 {
-		t.Errorf("決着後もボタンが残っている: %+v", p.Components)
-	}
-	if !strings.Contains(p.Embeds[0].Description, "**結果:** 拒否") {
-		t.Errorf("結果が無い: %q", p.Embeds[0].Description)
-	}
-	if p.Embeds[0].Color != colorDeny {
-		t.Errorf("色 = %#x", p.Embeds[0].Color)
-	}
-
-	// 質問できるのは接続先申請とヘッダ緩和だけ。
-	if supportsQuestion("request") != true || supportsQuestion("relaxrequest") != true || supportsQuestion("prrequest") {
-		t.Error("supportsQuestion が不正")
-	}
-	if len(buildButtons("request", "n")[0].Components) != 3 {
-		t.Error("request に質問ボタンが無い")
-	}
-	if len(buildButtons("prrequest", "n")[0].Components) != 2 {
-		t.Error("prrequest に質問ボタンが付いている")
 	}
 }

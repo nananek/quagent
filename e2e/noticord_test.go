@@ -7,11 +7,15 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +29,7 @@ import (
 	"github.com/nananek/quagent/internal/headerpolicy"
 	"github.com/nananek/quagent/internal/netns"
 	"github.com/nananek/quagent/internal/notify"
+	"github.com/nananek/quagent/internal/notifyhub"
 )
 
 type e2eApply struct{}
@@ -393,7 +398,7 @@ func findButton(t *testing.T, components string, action string) noticordButton {
 	t.Helper()
 	for _, b := range componentButtons(parseComponents(t, components)) {
 		parts := strings.Split(b.CustomID, ":")
-		if len(parts) == 3 && parts[0] == "qg" && parts[2] == action {
+		if len(parts) == 4 && parts[0] == "qg" && parts[1] == "v2" && parts[3] == action {
 			return b
 		}
 	}
@@ -504,12 +509,17 @@ func waitConsoleLog(t *testing.T, c net.Conn, dec *json.Decoder, substr string) 
 	}
 }
 
-// TestNoticordApprovalE2E は noticord 実物をテスト用 DB で起動し、承認依頼の投稿 →
-// ボタン押下による承認、拒否、質問モーダルの往復、コンソールとの二重回答の後着無効
-// までを通しで確認する。
-func TestNoticordApprovalE2E(t *testing.T) {
-	nc := startNoticord(t)
+type e2eSession struct {
+	mgr    *access.Manager
+	srv    *console.Server
+	bridge *notifyhub.Bridge
+	sock   string
+}
 
+// startE2ESession は run 側の承認コンソールと discord-hub クライアントを
+// 1 セッション分起動する。Bot トークンも Gateway 接続も持たない。
+func startE2ESession(t *testing.T, hubSock, sessionID, secret string, logs *lockedBuffer) *e2eSession {
+	t.Helper()
 	dir := shortTempDir(t)
 	sock := filepath.Join(dir, "console.sock")
 	mgr, err := access.NewManager(e2eApply{}, filepath.Join(dir, "always.json"))
@@ -521,20 +531,63 @@ func TestNoticordApprovalE2E(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(srv.Close)
-
-	bot, err := notify.NewBot(notify.BotConfig{
-		Token:      nc.botToken,
-		ChannelID:  nc.channelID,
-		BaseURL:    nc.baseURL + "/api/v10",
-		HTTPClient: &http.Client{Timeout: 5 * time.Second},
+	bridge := notifyhub.StartBridge(notifyhub.BridgeConfig{
+		Socket: hubSock, SessionID: sessionID, Secret: secret,
+		ReconnectMin: 100 * time.Millisecond, ReconnectMax: time.Second,
+	}, srv, func(s string) {
+		_, _ = logs.Write([]byte(sessionID + ": " + s + "\n"))
 	})
+	t.Cleanup(bridge.Close)
+	srv.SetApprovalObserver(bridge)
+	return &e2eSession{mgr: mgr, srv: srv, bridge: bridge, sock: sock}
+}
+
+// gatewayCounter は noticord への HTTP/WebSocket を中継し、Gateway への
+// WebSocket 接続回数を数える。hub モデルでは複数 run がいても接続は 1 本。
+type gatewayCounter struct {
+	srv   *httptest.Server
+	proxy *httputil.ReverseProxy
+
+	mu    sync.Mutex
+	conns int
+}
+
+func newGatewayCounter(t *testing.T, target string) *gatewayCounter {
+	t.Helper()
+	u, err := url.Parse(target)
 	if err != nil {
 		t.Fatal(err)
 	}
+	g := &gatewayCounter{proxy: httputil.NewSingleHostReverseProxy(u)}
+	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gateway" && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			g.mu.Lock()
+			g.conns++
+			g.mu.Unlock()
+		}
+		g.proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(g.srv.Close)
+	return g
+}
+
+func (g *gatewayCounter) baseURL() string { return g.srv.URL }
+
+func (g *gatewayCounter) gatewayConnections() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.conns
+}
+
+// TestNoticordApprovalE2E は noticord 実物をテスト用 DB で起動し、discord-hub が
+// Bot トークンと Gateway 接続を 1 本だけ持つ構成で、承認依頼の投稿 → ボタン押下
+// による承認、拒否、質問モーダルの往復、コンソールとの二重回答の後着無効、
+// 2 セッション同時実行の振り分けを通しで確認する。
+func TestNoticordApprovalE2E(t *testing.T) {
+	nc := startNoticord(t)
+	gw := newGatewayCounter(t, nc.baseURL)
 	logs := &lockedBuffer{}
-	bridge := notify.StartBridge(bot, srv, func(s string) { _, _ = logs.Write([]byte(s + "\n")) })
 	t.Cleanup(func() {
-		bridge.Close()
 		if strings.Contains(logs.String(), nc.botToken) {
 			t.Errorf("ログに Bot トークンが出ている")
 		}
@@ -542,7 +595,34 @@ func TestNoticordApprovalE2E(t *testing.T) {
 			t.Errorf("interaction 応答に失敗したログがある:\n%s", logs.String())
 		}
 	})
-	srv.SetApprovalObserver(bridge)
+
+	dir := shortTempDir(t)
+	hubSock := filepath.Join(dir, "discord-hub.sock")
+	bot, err := notify.NewBot(notify.BotConfig{
+		Token:      nc.botToken,
+		ChannelID:  nc.channelID,
+		BaseURL:    gw.baseURL() + "/api/v10",
+		HTTPClient: &http.Client{Timeout: 5 * time.Second},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := notifyhub.New(notifyhub.Config{
+		Socket:    hubSock,
+		StateFile: filepath.Join(dir, "discord-hub.state"),
+		Bot:       bot,
+		Logger:    func(s string) { _, _ = logs.Write([]byte("hub: " + s + "\n")) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hub.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(hub.Close)
+
+	sess := startE2ESession(t, hubSock, "e2e-session-1", "e2e-secret-0123456789abcdef-1", logs)
+	mgr, sock := sess.mgr, sess.sock
 
 	// 1. 承認: 投稿された embed + ボタンを noticord のクライアント API で押す。
 	reqApprove, err := mgr.Submit([]string{"approve.example.com"}, "E2E 承認の確認")
@@ -623,11 +703,10 @@ func TestNoticordApprovalE2E(t *testing.T) {
 	if _, ok := mgr.Settled(reqQuestion.ID); ok {
 		t.Fatal("質問ボタンだけで申請が決着した")
 	}
-	parts := strings.Split(questionBtn.CustomID, ":")
-	if len(parts) != 3 {
+	if !strings.HasSuffix(questionBtn.CustomID, ":q") {
 		t.Fatalf("質問ボタンの custom_id が不正: %q", questionBtn.CustomID)
 	}
-	modalID := parts[0] + ":" + parts[1] + ":m"
+	modalID := strings.TrimSuffix(questionBtn.CustomID, ":q") + ":m"
 	const answer = "本番環境ですか？"
 	status, body = nc.submitModalWithRetry(msgQuestion.ID, modalID, answer)
 	nc.expectOK("モーダル送信", status, body)
@@ -701,7 +780,69 @@ func TestNoticordApprovalE2E(t *testing.T) {
 		t.Fatalf("後着のコンソール承認で結果が変わった: %+v", res)
 	}
 
+	// 6. 2 セッション同時実行: 別々の run からの申請が同時に未決でも混ざらず、
+	// それぞれのメッセージへ振り分けられる。
+	sessB := startE2ESession(t, hubSock, "e2e-session-2", "e2e-secret-0123456789abcdef-2", logs)
+	reqTwoA, err := mgr.Submit([]string{"two-a.example.com"}, "2 セッション A の確認")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqTwoB, err := sessB.mgr.Submit([]string{"two-b.example.com"}, "2 セッション B の確認")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgTwoA := nc.waitMessage("2 セッション A の投稿", func(m noticordMessage) bool {
+		return strings.Contains(m.Embeds, "two-a.example.com") && strings.Contains(m.Components, "qg:")
+	})
+	msgTwoB := nc.waitMessage("2 セッション B の投稿", func(m noticordMessage) bool {
+		return strings.Contains(m.Embeds, "two-b.example.com") && strings.Contains(m.Components, "qg:")
+	})
+	if msgTwoA.ID == msgTwoB.ID {
+		t.Fatalf("2 セッションの申請が同じメッセージに集約された: %d", msgTwoA.ID)
+	}
+	approveTwoA := findButton(t, msgTwoA.Components, "a")
+	denyTwoB := findButton(t, msgTwoB.Components, "d")
+	if approveTwoA.CustomID == denyTwoB.CustomID {
+		t.Fatalf("2 セッションの custom_id が同じ: %q", approveTwoA.CustomID)
+	}
+	status, body = nc.clickWithRetry(msgTwoA.ID, approveTwoA.CustomID)
+	nc.expectOK("2 セッション A の承認", status, body)
+	waitSettled(t, mgr, reqTwoA.ID, access.Approved)
+	if _, ok := sessB.mgr.Settled(reqTwoB.ID); ok {
+		t.Fatal("セッション A のボタンでセッション B が決着した")
+	}
+	stillB := nc.waitMessage("2 セッション B の未決メッセージ", func(m noticordMessage) bool {
+		return m.ID == msgTwoB.ID
+	})
+	if len(componentButtons(parseComponents(t, stillB.Components))) == 0 {
+		t.Fatal("セッション B のメッセージからボタンが消えた")
+	}
+	status, body = nc.clickWithRetry(msgTwoB.ID, denyTwoB.CustomID)
+	nc.expectOK("2 セッション B の拒否", status, body)
+	waitSettled(t, sessB.mgr, reqTwoB.ID, access.Denied)
+	if res, _ := mgr.Settled(reqTwoA.ID); res.Status != access.Approved {
+		t.Fatalf("セッション A の結果が変わった: %+v", res)
+	}
+	nc.waitMessage("2 セッション A の結果編集", func(m noticordMessage) bool {
+		return m.ID == msgTwoA.ID && len(componentButtons(parseComponents(t, m.Components))) == 0 &&
+			strings.Contains(embedDescriptionOf(t, m), "**結果:** 承認")
+	})
+	nc.waitMessage("2 セッション B の結果編集", func(m noticordMessage) bool {
+		return m.ID == msgTwoB.ID && len(componentButtons(parseComponents(t, m.Components))) == 0 &&
+			strings.Contains(embedDescriptionOf(t, m), "**結果:** 拒否")
+	})
+
+	// 7. Gateway 接続は hub が 1 本だけ持つ。2 セッションが同時に動いていても
+	// noticord の Gateway への WebSocket 接続は 1 本のまま。
+	waitUntil(t, "hub の Gateway 接続", func() bool {
+		return gw.gatewayConnections() >= 1
+	})
+	time.Sleep(250 * time.Millisecond)
+	if got := gw.gatewayConnections(); got != 1 {
+		t.Fatalf("Gateway 接続数 = %d, want 1 (2 セッション + hub で 1 本)", got)
+	}
+
 	if strings.Contains(logs.String(), nc.botToken) {
-		t.Fatal("ブリッジのログに Bot トークンが出ている")
+		t.Fatal("ログに Bot トークンが出ている")
 	}
 }
