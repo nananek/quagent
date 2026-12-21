@@ -670,6 +670,81 @@ func TestHubSectionRoundTrip(t *testing.T) {
 	}
 }
 
+func TestHubTSNetPolicy(t *testing.T) {
+	var nilTS *HubTSNetPolicy
+	if nilTS.IsEnabled() {
+		t.Error("nil は無効のはず")
+	}
+	if got := nilTS.HostnameResolved(); got != DefaultHubTSNetHostname {
+		t.Errorf("HostnameResolved(nil) = %q, want %q", got, DefaultHubTSNetHostname)
+	}
+	if got := nilTS.PortResolved(); got != DefaultHubTSNetPort {
+		t.Errorf("PortResolved(nil) = %d, want %d", got, DefaultHubTSNetPort)
+	}
+	if (&HubPolicy{}).TSNetEnabled() {
+		t.Error("tsnet 未指定は無効のはず")
+	}
+
+	// JSON から読み込めること。省略したホスト名とポートは既定値。
+	doc := `{"hub":{"enabled":true,"tsnet":{"enabled":true}}}`
+	var c Config
+	if err := json.Unmarshal([]byte(doc), &c); err != nil {
+		t.Fatal(err)
+	}
+	if !c.Hub.TSNetEnabled() {
+		t.Error("tsnet が有効にならない")
+	}
+	if got := c.Hub.TSNet.HostnameResolved(); got != DefaultHubTSNetHostname {
+		t.Errorf("既定のホスト名 = %q, want %q", got, DefaultHubTSNetHostname)
+	}
+	if got := c.Hub.TSNet.PortResolved(); got != DefaultHubTSNetPort {
+		t.Errorf("既定のポート = %d, want %d", got, DefaultHubTSNetPort)
+	}
+
+	// 明示設定と前後の空白。
+	doc = `{"hub":{"tsnet":{"enabled":true,"hostname":" my-hub ","port":8443}}}`
+	var explicit Config
+	if err := json.Unmarshal([]byte(doc), &explicit); err != nil {
+		t.Fatal(err)
+	}
+	if got := explicit.Hub.TSNet.HostnameResolved(); got != "my-hub" {
+		t.Errorf("HostnameResolved = %q", got)
+	}
+	if got := explicit.Hub.TSNet.PortResolved(); got != 8443 {
+		t.Errorf("PortResolved = %d", got)
+	}
+	// enabled の既定は false。
+	doc = `{"hub":{"tsnet":{"hostname":"my-hub"}}}`
+	var defaultOff Config
+	if err := json.Unmarshal([]byte(doc), &defaultOff); err != nil {
+		t.Fatal(err)
+	}
+	if defaultOff.Hub.TSNetEnabled() {
+		t.Error("tsnet.enabled 省略は無効のはず")
+	}
+}
+
+func TestHubTSNetValidate(t *testing.T) {
+	valid := &Config{Hub: &HubPolicy{TSNet: &HubTSNetPolicy{Hostname: "quagent-hub-1", Port: 443}}}
+	if err := valid.validate(); err != nil {
+		t.Fatalf("valid config rejected: %v", err)
+	}
+	for _, p := range []*HubTSNetPolicy{
+		{Port: -1},
+		{Port: 70000},
+		{Hostname: "bad host"},
+		{Hostname: "bad/host"},
+		{Hostname: "-bad"},
+		{Hostname: "bad-"},
+		{Hostname: strings.Repeat("a", 64)},
+	} {
+		c := &Config{Hub: &HubPolicy{TSNet: p}}
+		if err := c.validate(); err == nil {
+			t.Errorf("invalid tsnet policy passed: %+v", p)
+		}
+	}
+}
+
 func TestRemotePolicyAuthKey(t *testing.T) {
 	t.Setenv("TS_AUTHKEY", "tskey-auth-default")
 	var nilPolicy *RemotePolicy

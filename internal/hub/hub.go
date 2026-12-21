@@ -29,6 +29,12 @@ const (
 type Config struct {
 	Addr    string // 待ち受けアドレス (host:port)
 	BaseURL string // 外部から見た基点 (URL 生成と Host 検査に使う)
+	// Listen は HTTP のリスナーを作る。nil なら Addr で net.Listen する。
+	// tsnet の HTTPS リスナーや、テストの差し替えに使う。
+	Listen func() (net.Listener, error)
+	// Secure は Cookie の Secure 属性を強制する。BaseURL が https:// なら
+	// 指定しなくても有効になる (tsnet 有効時は HTTPS 前提)。
+	Secure bool
 	// WebAuthn はパスキー (WebAuthn) の RP 設定の上書き。空なら BaseURL から導出する。
 	WebAuthn WebAuthnConfig
 	// RegistrationGrants はパスキーの初回登録を認可するグラントの実装。
@@ -72,7 +78,7 @@ func New(cfg Config) *Server {
 		limits:       newRateLimiter(),
 		allowedHosts: map[string]bool{},
 	}
-	s.secure = strings.HasPrefix(base, "https://")
+	s.secure = cfg.Secure || strings.HasPrefix(base, "https://")
 	// 許可するホスト名: 基点のホストと、バインド先のホスト (DNS リバインディング対策)。
 	if h := hostOnly(base); h != "" {
 		s.allowedHosts[strings.ToLower(h)] = true
@@ -112,9 +118,17 @@ func (s *Server) Serve(registerSock string) error {
 	}
 	s.regLn = rl
 
-	hl, err := net.Listen("tcp", s.cfg.Addr)
+	var hl net.Listener
+	if s.cfg.Listen != nil {
+		hl, err = s.cfg.Listen()
+	} else {
+		hl, err = net.Listen("tcp", s.cfg.Addr)
+	}
 	if err != nil {
 		rl.Close()
+		if s.cfg.Listen != nil {
+			return fmt.Errorf("待ち受けできない: %w", err)
+		}
 		return fmt.Errorf("待ち受けできない (%s): %w", s.cfg.Addr, err)
 	}
 	s.httpLn = hl
@@ -131,6 +145,9 @@ func (s *Server) Serve(registerSock string) error {
 func (s *Server) Close() {
 	if s.httpSrv != nil {
 		_ = s.httpSrv.Close()
+	}
+	if s.httpLn != nil {
+		_ = s.httpLn.Close()
 	}
 	if s.regLn != nil {
 		_ = s.regLn.Close()

@@ -43,6 +43,9 @@ func TestPathsWithEnv(t *testing.T) {
 	if got := DiscordHubSocket(); got != filepath.Join(tmp, "state", "quagent", "discord-hub.sock") {
 		t.Errorf("DiscordHubSocket() = %q, want %q", got, filepath.Join(tmp, "state", "quagent", "discord-hub.sock"))
 	}
+	if got := HubTSNetStateDir(); got != filepath.Join(tmp, "state", "quagent", "tsnet") {
+		t.Errorf("HubTSNetStateDir() = %q, want %q", got, filepath.Join(tmp, "state", "quagent", "tsnet"))
+	}
 }
 
 func TestPathsFallback(t *testing.T) {
@@ -76,5 +79,8 @@ func TestPathsFallback(t *testing.T) {
 	}
 	if got := DiscordHubSocket(); got != filepath.Join(home, ".local/state", "quagent", "discord-hub.sock") {
 		t.Errorf("DiscordHubSocket() = %q, want %q", got, filepath.Join(home, ".local/state", "quagent", "discord-hub.sock"))
+	}
+	if got := HubTSNetStateDir(); got != filepath.Join(home, ".local/state", "quagent", "tsnet") {
+		t.Errorf("HubTSNetStateDir() = %q, want %q", got, filepath.Join(home, ".local/state", "quagent", "tsnet"))
 	}
 }
