@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -266,18 +268,35 @@ func (s *Server) allowedOrigins() []string {
 }
 
 // authSession は Cookie からセッションを引く。無効なら応答を書いて false を返す。
+//
+// パスキーでログインした運用者は ?session=<ID> で対象のセッションを指定する。
+// ワンタイム URL を交換した端末は、その Cookie に束縛されたセッションだけを
+// 開ける (?session=<ID> を付けるなら一致する必要がある)。
 func (s *Server) authSession(w http.ResponseWriter, r *http.Request) (*Session, bool) {
-	ck, err := r.Cookie(cookieName)
-	if err != nil || ck.Value == "" {
+	kind, cookieSess := s.authenticate(r)
+	switch kind {
+	case authOperator:
+		id := r.URL.Query().Get("session")
+		if id == "" {
+			s.unauthorized(w)
+			return nil, false
+		}
+		sess, ok := s.reg.get(id)
+		if !ok {
+			http.Error(w, "セッションが終了している", http.StatusNotFound)
+			return nil, false
+		}
+		return sess, true
+	case authSession:
+		if id := r.URL.Query().Get("session"); id != "" && id != cookieSess.ID {
+			s.unauthorized(w)
+			return nil, false
+		}
+		return cookieSess, true
+	default:
 		s.unauthorized(w)
 		return nil, false
 	}
-	sess := s.reg.byCookie(ck.Value)
-	if sess == nil {
-		s.unauthorized(w)
-		return nil, false
-	}
-	return sess, true
 }
 
 func (s *Server) unauthorized(w http.ResponseWriter) {
@@ -332,19 +351,95 @@ func (s *Server) exchangeFail(w http.ResponseWriter, status int) {
 	http.Error(w, "この URL は使えません。", status)
 }
 
-// handleIndex はアプリの HTML を返す。
+// handleIndex は "/" の HTML を返す。パスキーでログインした運用者には
+// セッション一覧を、ワンタイム URL を交換した端末にはそのセッションの画面を返す。
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
 		return
 	}
-	sess, ok := s.authSession(w, r)
-	if !ok {
+	kind, sess := s.authenticate(r)
+	switch kind {
+	case authOperator:
+		s.renderSessionList(w)
+	case authSession:
+		s.renderSessionPage(w, sess)
+	default:
+		s.unauthorized(w)
+	}
+}
+
+// handleSessionPage は /session/<ID> のセッション画面を返す。パスキーで
+// ログインした運用者と、そのセッションに束縛された端末だけが開ける。
+func (s *Server) handleSessionPage(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimPrefix(r.URL.Path, "/session/")
+	if id == "" || strings.ContainsRune(id, '/') {
+		http.NotFound(w, r)
 		return
 	}
+	kind, cookieSess := s.authenticate(r)
+	switch kind {
+	case authOperator:
+		sess, ok := s.reg.get(id)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		s.renderSessionPage(w, sess)
+	case authSession:
+		if cookieSess.ID != id {
+			s.unauthorized(w)
+			return
+		}
+		s.renderSessionPage(w, cookieSess)
+	default:
+		s.unauthorized(w)
+	}
+}
+
+// renderSessionPage はセッションの操作画面 (端末と承認パネル) を返す。
+func (s *Server) renderSessionPage(w http.ResponseWriter, sess *Session) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	// セッション名だけ差し込む (それ以外は静的な JS が /api/session から取る)。
-	_ = indexTemplate.Execute(w, map[string]string{"Name": sess.Name})
+	// セッション名と ID だけ差し込む (それ以外は静的な JS が /api/session から取る)。
+	_ = indexTemplate.Execute(w, map[string]string{"Name": sess.Name, "ID": sess.ID})
+}
+
+// sessionListEntry はセッション一覧の 1 行分。
+type sessionListEntry struct {
+	ID    string
+	Name  string
+	Agent string
+	Repo  string
+	Href  string
+}
+
+type sessionListView struct {
+	Sessions []sessionListEntry
+}
+
+// renderSessionList は登録中のセッションを一覧にして返す。
+func (s *Server) renderSessionList(w http.ResponseWriter) {
+	list := s.reg.list()
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Name != list[j].Name {
+			return list[i].Name < list[j].Name
+		}
+		return list[i].ID < list[j].ID
+	})
+	view := sessionListView{Sessions: make([]sessionListEntry, 0, len(list))}
+	for _, sess := range list {
+		view.Sessions = append(view.Sessions, sessionListEntry{
+			ID:    sess.ID,
+			Name:  sess.Name,
+			Agent: sess.Agent,
+			Repo:  sess.Repo,
+			Href:  "/session/" + url.PathEscape(sess.ID),
+		})
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := sessionListTemplate.Execute(w, view); err != nil {
+		s.logf("セッション一覧を描画できない: %v", err)
+	}
 }
 
 // 交換試行の制限。送信元ごとに窓あたりの失敗回数を数える。

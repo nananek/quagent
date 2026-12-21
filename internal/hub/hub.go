@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nananek/quagent/internal/paths"
 )
 
 const (
@@ -27,7 +29,12 @@ const (
 type Config struct {
 	Addr    string // 待ち受けアドレス (host:port)
 	BaseURL string // 外部から見た基点 (URL 生成と Host 検査に使う)
-	Logger  func(string)
+	// WebAuthn はパスキー (WebAuthn) の RP 設定の上書き。空なら BaseURL から導出する。
+	WebAuthn WebAuthnConfig
+	// RegistrationGrants はパスキーの初回登録を認可するグラントの実装。
+	// 発行経路が未決定のため既定は nil で、その場合登録は開始できない。
+	RegistrationGrants RegistrationGrantSource
+	Logger             func(string)
 }
 
 // Server は Web 遠隔操作の hub 本体。
@@ -47,6 +54,8 @@ type Server struct {
 	viewers map[string]int
 
 	limits *rateLimiter
+
+	passkey *passkeyAuth
 }
 
 // New は hub を作る (待ち受けは Serve で開始する)。
@@ -74,6 +83,11 @@ func New(cfg Config) *Server {
 	s.allowedHosts["localhost"] = true
 	s.allowedHosts["127.0.0.1"] = true
 	s.allowedHosts["[::1]"] = true
+	s.passkey = newPasskeyAuth(base, cfg.WebAuthn, paths.HubCredentials())
+	if s.passkey.err != nil {
+		// ワンタイム URL の経路は動かし、パスキーの経路だけを断る。
+		s.logf("パスキー (WebAuthn) を利用できない: %v", s.passkey.err)
+	}
 	return s
 }
 
@@ -130,6 +144,11 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/session", s.handleSessionInfo)
 	mux.HandleFunc("/api/terminal", s.handleTerminal)
 	mux.HandleFunc("/api/console", s.handleConsole)
+	mux.HandleFunc("/api/webauthn/login/begin", s.handleLoginBegin)
+	mux.HandleFunc("/api/webauthn/login/finish", s.handleLoginFinish)
+	mux.HandleFunc("/api/webauthn/register/begin", s.handleRegisterBegin)
+	mux.HandleFunc("/api/webauthn/register/finish", s.handleRegisterFinish)
+	mux.HandleFunc("/session/", s.handleSessionPage)
 	mux.HandleFunc("/", s.handleIndex)
 	return s.securityHeaders(s.checkHost(mux))
 }
