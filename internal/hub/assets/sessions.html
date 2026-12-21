@@ -23,9 +23,17 @@
     <p class="notice">登録されているセッションはありません。run を --hub 付きで起動するとここに表示されます。</p>
     {{end}}
   </section>
-  <section id="passkey-panel">
-    <h2>パスキー</h2>
-    <p class="reason">この端末 (ブラウザ) にパスキーを登録すると、次回からパスキーでログインできます。</p>
+  <section id="passkey-panel" aria-labelledby="passkey-title">
+    <h2 id="passkey-title">パスキー</h2>
+    <p id="passkey-loading" class="reason" role="status">パスキーを読み込んでいます…</p>
+    <p id="passkey-error" class="notice passkey-error" role="alert" hidden></p>
+    <div id="passkey-empty" hidden>
+      <p class="reason">この端末 (ブラウザ) にパスキーを登録すると、次回からパスキーでログインできます。パスキーはまだ登録されていません。</p>
+    </div>
+    <div id="passkey-list-wrap" hidden>
+      <p class="reason">登録済みのパスキーです。この端末を追加するときは「追加で登録」から登録できます。</p>
+      <ul id="passkey-list"></ul>
+    </div>
     <button type="button" id="passkey-register" class="primary">パスキーを登録</button>
     <p id="register-status" class="login-status" role="status" aria-live="polite"></p>
   </section>

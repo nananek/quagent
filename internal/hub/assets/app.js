@@ -113,10 +113,10 @@
 
   initTheme();
 
-  // --- パスキー登録 (セッション一覧画面) ---
-  // ログイン済みの運用者 (パスワードでもパスキーでも同じ一覧画面) が、この端末に
-  // パスキーを追加する。begin の応答変換と finish の本文組み立てはログイン側と
-  // 共有する passkey.js (window.quagentPasskey) を使う。
+  // --- パスキー管理 (セッション一覧画面) ---
+  // ログイン済みの運用者 (パスワードでもパスキーでも同じ一覧画面) が、この端末の
+  // パスキーを一覧・追加・名前変更・削除する。begin の応答変換と finish の本文
+  // 組み立てはログイン側と共有する passkey.js (window.quagentPasskey) を使う。
   function errorBody(res) {
     return res.text().then((text) => {
       const t = String(text || "").trim();
@@ -124,19 +124,159 @@
     }).catch(() => "");
   }
 
+  function formatPasskeyTime(v) {
+    if (!v) return "—";
+    const d = new Date(v);
+    if (isNaN(d.getTime())) return String(v);
+    return d.toLocaleString("ja-JP", { hour12: false });
+  }
+
   function initPasskeyRegister() {
+    const panel = document.getElementById("passkey-panel");
+    if (!panel) return;
     const btn = document.getElementById("passkey-register");
-    if (!btn) return;
     const statusEl = document.getElementById("register-status");
+    const loadingEl = document.getElementById("passkey-loading");
+    const errorEl = document.getElementById("passkey-error");
+    const emptyEl = document.getElementById("passkey-empty");
+    const listWrap = document.getElementById("passkey-list-wrap");
+    const listEl = document.getElementById("passkey-list");
+
     function setStatus(text, ok) {
       if (!statusEl) return;
       statusEl.textContent = text;
       statusEl.classList.toggle("ng", !ok);
     }
+    function setLoading(on) {
+      if (loadingEl) loadingEl.hidden = !on;
+    }
+    function setLoadError(text) {
+      if (!errorEl) return;
+      errorEl.textContent = text || "";
+      errorEl.hidden = !text;
+    }
+    function el(tag, cls, text) {
+      const n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text !== undefined) n.textContent = text;
+      return n;
+    }
+
+    async function deletePasskey(item) {
+      if (!window.confirm("パスキー「" + item.name + "」を削除しますか？\n削除すると、このパスキーではログインできなくなります。")) return;
+      setStatus("パスキーを削除しています…", true);
+      try {
+        const res = await fetch("/api/passkeys/delete", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: item.id }),
+        });
+        if (!res.ok) {
+          const detail = await errorBody(res);
+          setStatus("パスキーを削除できませんでした (" + res.status + ")" + (detail ? ": " + detail : ""), false);
+          return;
+        }
+        setStatus("パスキー「" + item.name + "」を削除しました。", true);
+        await loadPasskeys();
+      } catch (e) {
+        setStatus("パスキーを削除できませんでした (通信エラー)。", false);
+      }
+    }
+
+    async function renamePasskey(item) {
+      const input = window.prompt("パスキーの名前を入力してください。", item.name || "");
+      if (input === null) return;
+      const name = String(input).trim();
+      if (!name) {
+        setStatus("パスキーの名前を入力してください。", false);
+        return;
+      }
+      setStatus("パスキーの名前を変更しています…", true);
+      try {
+        const res = await fetch("/api/passkeys/rename", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: item.id, name: name }),
+        });
+        if (!res.ok) {
+          const detail = await errorBody(res);
+          setStatus("パスキーの名前を変更できませんでした (" + res.status + ")" + (detail ? ": " + detail : ""), false);
+          return;
+        }
+        setStatus("パスキーの名前を変更しました。", true);
+        await loadPasskeys();
+      } catch (e) {
+        setStatus("パスキーの名前を変更できませんでした (通信エラー)。", false);
+      }
+    }
+
+    function renderRow(item) {
+      const li = el("li", "passkey-row");
+      li.appendChild(el("span", "passkey-name", item.name || "パスキー"));
+      const meta = el("div", "passkey-meta");
+      meta.appendChild(el("span", null, "登録: " + formatPasskeyTime(item.created_at)));
+      meta.appendChild(el("span", null, "最終使用: " + (item.last_used_at ? formatPasskeyTime(item.last_used_at) : "まだ使われていません")));
+      if (item.transports && item.transports.length) {
+        meta.appendChild(el("span", null, "transports: " + item.transports.join(", ")));
+      }
+      li.appendChild(meta);
+      const actions = el("div", "passkey-actions");
+      const renameBtn = el("button", null, "名前変更");
+      renameBtn.type = "button";
+      renameBtn.addEventListener("click", () => renamePasskey(item));
+      const deleteBtn = el("button", "danger", "削除");
+      deleteBtn.type = "button";
+      deleteBtn.addEventListener("click", () => deletePasskey(item));
+      actions.appendChild(renameBtn);
+      actions.appendChild(deleteBtn);
+      li.appendChild(actions);
+      return li;
+    }
+
+    function applyPasskeyList(items) {
+      const has = items.length > 0;
+      if (emptyEl) emptyEl.hidden = has;
+      if (listWrap) listWrap.hidden = !has;
+      if (listEl) {
+        listEl.textContent = "";
+        items.forEach((item) => listEl.appendChild(renderRow(item)));
+      }
+      if (btn) {
+        btn.textContent = has ? "追加で登録" : "パスキーを登録";
+        btn.classList.toggle("primary", !has);
+      }
+    }
+
+    async function loadPasskeys() {
+      setLoading(true);
+      setLoadError("");
+      try {
+        const res = await fetch("/api/passkeys", { credentials: "same-origin" });
+        if (!res.ok) {
+          const detail = await errorBody(res);
+          setLoadError("パスキーの一覧を取得できませんでした (" + res.status + ")" + (detail ? ": " + detail : ""));
+          return;
+        }
+        const data = await res.json();
+        applyPasskeyList(Array.isArray(data.passkeys) ? data.passkeys : []);
+      } catch (e) {
+        setLoadError("パスキーの一覧を取得できませんでした (通信エラー)。");
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    if (!btn) {
+      loadPasskeys();
+      return;
+    }
     if (!window.PublicKeyCredential || !navigator.credentials) {
       btn.disabled = true;
       btn.title = "このブラウザはパスキーに対応していません";
       setStatus("このブラウザはパスキーに対応していません。", false);
+      loadPasskeys();
       return;
     }
     const passkey = window.quagentPasskey;
@@ -171,6 +311,7 @@
         });
         if (finish.ok) {
           setStatus("パスキーを登録しました。次回からパスキーでログインできます。", true);
+          await loadPasskeys();
           return;
         }
         const detail = await errorBody(finish);
@@ -187,6 +328,7 @@
         btn.disabled = false;
       }
     });
+    loadPasskeys();
   }
   initPasskeyRegister();
 
