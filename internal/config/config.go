@@ -239,10 +239,77 @@ type HubPolicy struct {
 	Port int `json:"port,omitempty"`
 	// BaseURL は外部から見た基点 (URL 生成と Host 検査に使う)。未指定なら
 	// "http://<bind host>:<port>"。tailscale serve 等で HTTPS を前置する場合は指定する。
+	// tsnet 有効時は未指定ならノードの DNS 名から https://<DNS名> を導出する。
 	BaseURL string `json:"base_url,omitempty"`
+	// TSNet はホストの Tailscale とは別のノードとして待ち受ける内蔵 Tailscale
+	// (tsnet) の設定。未指定なら無効で、従来どおり listen / port で待ち受ける。
+	TSNet *HubTSNetPolicy `json:"tsnet,omitempty"`
 	// WebAuthn はパスキー (WebAuthn) の RP 設定の上書き。未指定なら BaseURL の
 	// ホスト名を RP ID、scheme://host[:port] を Origin として使う。
 	WebAuthn *HubWebAuthnPolicy `json:"webauthn,omitempty"`
+}
+
+// DefaultHubTSNetHostname は内蔵 Tailscale ノードのホスト名の既定値。
+const DefaultHubTSNetHostname = "quagent-hub"
+
+// DefaultHubTSNetPort は内蔵 Tailscale で HTTPS を待ち受けるポートの既定値。
+const DefaultHubTSNetPort = 443
+
+// HubTSNetPolicy は hub の内蔵 Tailscale (tsnet) の設定。
+type HubTSNetPolicy struct {
+	// Enabled が true のときだけ内蔵 Tailscale で HTTPS を待ち受ける (既定: 無効)。
+	Enabled *bool `json:"enabled,omitempty"`
+	// Hostname は tailnet 上のノード名 (既定: DefaultHubTSNetHostname)。
+	Hostname string `json:"hostname,omitempty"`
+	// Port は tailnet 内で HTTPS を待ち受けるポート (既定: DefaultHubTSNetPort)。
+	Port int `json:"port,omitempty"`
+}
+
+// IsEnabled は内蔵 Tailscale が有効かを返す (既定: false)。
+func (p *HubTSNetPolicy) IsEnabled() bool { return p != nil && boolDefault(p.Enabled, false) }
+
+// TSNetEnabled は hub の内蔵 Tailscale が有効かを返す。
+func (p *HubPolicy) TSNetEnabled() bool { return p != nil && p.TSNet.IsEnabled() }
+
+// HostnameResolved はノード名を返す (未指定なら DefaultHubTSNetHostname)。
+func (p *HubTSNetPolicy) HostnameResolved() string {
+	if p != nil {
+		if h := strings.TrimSpace(p.Hostname); h != "" {
+			return h
+		}
+	}
+	return DefaultHubTSNetHostname
+}
+
+// PortResolved は待ち受けポートを返す (未指定なら DefaultHubTSNetPort)。
+func (p *HubTSNetPolicy) PortResolved() int {
+	if p == nil || p.Port <= 0 {
+		return DefaultHubTSNetPort
+	}
+	return p.Port
+}
+
+func (p *HubPolicy) validate() error {
+	if p == nil || p.TSNet == nil {
+		return nil
+	}
+	if p.TSNet.Port < 0 || p.TSNet.Port > 65535 {
+		return fmt.Errorf("hub.tsnet.port が不正: %d", p.TSNet.Port)
+	}
+	h := p.TSNet.HostnameResolved()
+	if len(h) > 63 {
+		return fmt.Errorf("hub.tsnet.hostname が長すぎる: %q", h)
+	}
+	if strings.HasPrefix(h, "-") || strings.HasSuffix(h, "-") {
+		return fmt.Errorf("hub.tsnet.hostname はハイフンで始めたり終えたりできない: %q", h)
+	}
+	for _, r := range h {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' {
+			continue
+		}
+		return fmt.Errorf("hub.tsnet.hostname に使えない文字がある: %q", h)
+	}
+	return nil
 }
 
 // HubWebAuthnPolicy は hub の WebAuthn (パスキー) 設定。base_url から導出した
@@ -642,6 +709,9 @@ func (c *Config) validate() error {
 		if strings.ContainsRune(arg, '\x00') {
 			return fmt.Errorf("notify_command に NUL 文字は使えません")
 		}
+	}
+	if err := c.Hub.validate(); err != nil {
+		return err
 	}
 	if err := c.Discord.validate(); err != nil {
 		return err
