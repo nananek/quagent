@@ -57,7 +57,11 @@ func cmdHub(args []string) error {
 		NotifySessionStart: pol.Notify.NotifyOnSessionStart(),
 		NotifyApproval:     pol.Notify.NotifyOnApproval(),
 		NotifyReissue:      pol.Notify.NotifyOnReissue(),
-		Logger:             func(s string) { logf("%s", s) },
+		WebAuthn: hub.WebAuthnConfig{
+			RPID:      pol.WebAuthnRPID(),
+			RPOrigins: pol.WebAuthnOrigins(),
+		},
+		Logger: func(s string) { logf("%s", s) },
 	})
 
 	sig := make(chan os.Signal, 1)

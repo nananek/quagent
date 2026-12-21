@@ -118,6 +118,33 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: row; }
    端末の背景とスクロールバーが viewport の途中で切れる (下に隙間が残る)。
    親 (#terminal) いっぱいに広げ、viewport 全体を使う。 */
 #terminal .xterm { height: 100%; }
+
+/* セッション一覧 (パスキーでログインした運用者の最初の画面)。 */
+#session-list {
+  flex: 1 1 auto;
+  list-style: none;
+  margin: 0;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+  overflow-y: auto;
+}
+#session-list li a {
+  display: flex;
+  flex-direction: column;
+  gap: .2rem;
+  padding: .75rem .9rem;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--card);
+  color: var(--fg);
+  text-decoration: none;
+}
+#session-list li a:hover,
+#session-list li a:focus-visible { border-color: var(--accent); }
+#session-list .sname { font-weight: 600; }
+#session-list .smeta { font-size: .8rem; color: var(--muted); overflow-wrap: anywhere; }
 /* xterm.js 同梱の CSS は IME 変換中の表示を黒地に固定している。配色に合わせる。 */
 .xterm .composition-view { background: var(--bg); color: var(--fg); }
 #approvals {

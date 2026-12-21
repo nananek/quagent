@@ -238,6 +238,40 @@ type HubPolicy struct {
 	BaseURL string `json:"base_url,omitempty"`
 	// Notify は Discord Webhook 通知の設定。
 	Notify HubNotify `json:"notify,omitempty"`
+	// WebAuthn はパスキー (WebAuthn) の RP 設定の上書き。未指定なら BaseURL の
+	// ホスト名を RP ID、scheme://host[:port] を Origin として使う。
+	WebAuthn *HubWebAuthnPolicy `json:"webauthn,omitempty"`
+}
+
+// HubWebAuthnPolicy は hub の WebAuthn (パスキー) 設定。base_url から導出した
+// 既定値で足りない場合 (IP アドレスを base_url にしている場合など) に上書きする。
+type HubWebAuthnPolicy struct {
+	// RPID は Relying Party ID (ドメイン名。ポートや IP アドレスは書かない)。
+	RPID string `json:"rpid,omitempty"`
+	// Origins はブラウザが名乗る Origin (scheme://host[:port]) の許可リスト。
+	Origins []string `json:"origins,omitempty"`
+}
+
+// WebAuthnRPID は RP ID の上書きを返す (未指定なら空)。
+func (p *HubPolicy) WebAuthnRPID() string {
+	if p == nil || p.WebAuthn == nil {
+		return ""
+	}
+	return strings.TrimSpace(p.WebAuthn.RPID)
+}
+
+// WebAuthnOrigins は Origin の上書きを返す (未指定なら空)。
+func (p *HubPolicy) WebAuthnOrigins() []string {
+	if p == nil || p.WebAuthn == nil {
+		return nil
+	}
+	out := make([]string, 0, len(p.WebAuthn.Origins))
+	for _, o := range p.WebAuthn.Origins {
+		if o = strings.TrimSpace(o); o != "" {
+			out = append(out, o)
+		}
+	}
+	return out
 }
 
 // IsEnabled は hub を起動するかどうかを返す (既定: false)。

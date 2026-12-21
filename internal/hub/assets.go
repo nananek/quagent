@@ -8,5 +8,8 @@ import (
 //go:embed assets
 var assetsFS embed.FS
 
-// indexTemplate はブラウザに返す HTML。セッション名だけを差し込む。
+// indexTemplate はブラウザに返す HTML。セッション名と ID だけを差し込む。
 var indexTemplate = template.Must(template.ParseFS(assetsFS, "assets/index.html"))
+
+// sessionListTemplate はパスキーでログインした運用者に見せるセッション一覧。
+var sessionListTemplate = template.Must(template.ParseFS(assetsFS, "assets/sessions.html"))
