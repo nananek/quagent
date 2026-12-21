@@ -358,7 +358,8 @@ guest quagent CLI ──127.0.0.1:7070──► host 窓口 (/cli/) ──► ac
       │  HTTP / WebSocket (Tailscale が WireGuard で暗号化)
       ▼
 [quagent hub (ホスト常駐)]
-      ├── unix socket: hub.sock        … run からの登録 (生存確認を兼ねる)
+      ├── unix socket: hub.sock        … run からの登録 (既存の経路、生存確認を兼ねる)
+      ├── unix socket: run.sock        … hub が run の state を走査して接続し直す経路
       ├── unix socket: console.sock    … 承認コンソール (既存プロトコルの ui クライアント)
       └── tmux -C attach-session       … 端末の中継 (control mode)
                │
@@ -366,13 +367,17 @@ guest quagent CLI ──127.0.0.1:7070──► host 窓口 (/cli/) ──► ac
       [quagent run / tmux セッション] ── vsock ──► [VM (エージェント)]
 ```
 
-### 1. セッションの登録 (hub.sock)
+### 1. セッションの登録 (hub.sock と run.sock)
 
-`quagent hub` は `~/.local/state/quagent/hub.sock`（パーミッション 0600）で待ち受けます。`quagent run` で「hub に登録する」を有効にすると、run プロセスがこの socket へ新行区切り JSON でセッション情報（run の ID、表示名、リポジトリ、エージェント、tmux セッション名、`console.sock` のパス）を送り、**接続を保持**します。
+hub と run の境界は**寛容 (lenient)** です。hub は run を探しに行って接続する側で、古い run を理由に拒否せず吸収します。接続・再接続のたびに互いの登録プロトコルの版を申告して確認し、結果をセッション情報に残します。厳格な境界 (run とイメージの版確認) とは別の扱いです。
 
-- **生存確認:** 登録は接続そのものが生存の根拠です。接続が切れると hub は登録を破棄します（ハートビート用の別メッセージは不要）。
-- **応答:** hub は登録に対してワンタイム URL（後述）を返し、run はログに表示します。
-- **再発行:** 登録の接続は生存確認と制御を兼ねます。run は同じ接続で URL の再発行（`reissue`）を要求でき、hub は新しいワンタイム URL（`reissued`）を返します。起動は承認コンソール TUI の `r` キーから行います。
+`quagent hub` は `~/.local/state/quagent/hub.sock`（パーミッション 0600）で待ち受けます。`quagent run` で「hub に登録する」を有効にすると、従来どおり run プロセスがこの socket へ新行区切り JSON でセッション情報（run の ID、表示名、リポジトリ、エージェント、tmux セッション名、`console.sock` のパス）を送り、**接続を保持**します (古い hub との互換のため残す)。
+
+同時に run は自身の作業ディレクトリ `~/.local/state/quagent/runs/<work>/run.sock`（0600）で hub からの接続を待ち受けます。hub は起動時と一定間隔 (既定 2 秒、`console.sock` の再接続と同じ間隔) で `RunsDir` を走査し、`run.sock` があって登録されていない run へ能動的に接続します。run は接続されたら同じ `register` メッセージを送り、hub が `registered` を返して登録を復元します。これにより **hub を再起動しても、動き続ける run は state から再発見されて orphan にならない**。再発見した接続でも URL の再発行 (`reissue`) を使えます。
+
+- **生存確認:** 登録は接続そのものが生存の根拠です。登録接続がすべて切れると hub は登録を破棄します（ハートビート用の別メッセージは不要）。同じ run が dial 登録と hub からの再発見で二重に接続しても、run が送る `instance` で同じ run と識別し、1 つのセッションに接続を紐づけます。接続が 1 つでも残っていれば登録は維持されます。
+- **応答と再発行:** hub は登録に対してワンタイム URL（後述）を返し、run はログに表示します。run は同じ接続で URL の再発行（`reissue`）を要求でき、hub は新しいワンタイム URL（`reissued`）を返します。起動は承認コンソール TUI の `r` キーから行います。
+- **版の確認:** 登録プロトコルの版は `ProtocolVersion`（現在 1）として定義し、`register` と `registered` の任意項目 `version` で申告し合います。hub は相手の版を `Session.RunVersion` に、確認結果を `Session.VersionStatus`（`match` / `mismatch` / `unknown`）に保持し、`/api/session` の `run_version` / `version_status` / `hub_version` で参照できます。申告の無い古い run は `unknown` として吸収し、不一致も拒否せず `mismatch` としてログとセッション状態に残します。
 - **信頼境界:** socket は 0600 のため、登録できるのは同一ユーザーのプロセスだけです。登録の有無は run ごとのオプトインです。
 - **上限:** 同時登録数（既定 32）を超える登録は拒否します。
 

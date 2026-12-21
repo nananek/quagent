@@ -29,12 +29,38 @@ type Session struct {
 	Tmux       string // tmux セッション名 (端末の中継に使う)
 	Console    string // console.sock のパス (承認の中継に使う)
 	ThemeFile  string // ブラウザの配色を書くファイル (端末の配色判定が失敗したとき用)
+	Instance   string // run プロセスの識別子 (同じ run の二重登録を識別する)
 	Registered time.Time
 
+	// RunVersion は run が申告した登録プロトコルの版 (0 は申告なし)。
+	// VersionStatus はその確認結果 (VersionMatch / VersionMismatch / VersionUnknown)。
+	RunVersion    int
+	VersionStatus string
+
 	mu        sync.Mutex
+	conns     int      // このセッションに紐づく登録接続の数 (登録時は 1)
 	secret    string   // 現在のワンタイム URL のシークレット (交換で消費される)
 	exchanged bool     // 現在のシークレットを交換済みか
 	cookies   []string // 交換で発行した Cookie のトークン (再発行しても残す)
+}
+
+// addConn は登録接続を 1 つ紐づける。同じ run が dial 登録と hub からの
+// 再発見で二重に接続しても、セッションは 1 つのままにする。
+func (s *Session) addConn() {
+	s.mu.Lock()
+	s.conns++
+	s.mu.Unlock()
+}
+
+// releaseConn は登録接続を 1 つ外す。残っている接続が無くなったときだけ true。
+func (s *Session) releaseConn() bool {
+	s.mu.Lock()
+	if s.conns > 0 {
+		s.conns--
+	}
+	last := s.conns == 0
+	s.mu.Unlock()
+	return last
 }
 
 // URL は base を基点としたアクセス URL を返す。
@@ -129,21 +155,38 @@ var errIDInUse = errors.New("同じ ID のセッションが登録中")
 
 // add はセッションを登録する。同じ ID が登録中なら拒否し、上限を超えるならエラー。
 func (r *Registry) add(s *Session) error {
+	_, err := r.addOrJoin(s)
+	return err
+}
+
+// addOrJoin はセッションを登録する。同じ ID が登録中なら、同じ Instance を
+// 申告している (同じ run の別経路の接続である) ときだけ既存のセッションを返す。
+// 別の run や Instance の無い古い run の重複は、従来どおり拒否する。
+func (r *Registry) addOrJoin(s *Session) (*Session, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if cur, ok := r.sessions[s.ID]; ok {
 		if cur == s {
-			return nil
+			return cur, nil
+		}
+		if s.Instance != "" && cur.Instance == s.Instance {
+			// 同じ run の再接続でも、毎回申告された版で確認結果を更新する。
+			cur.RunVersion = s.RunVersion
+			cur.VersionStatus = s.VersionStatus
+			// 新しい接続を数えるのは登録一覧のロックの中で行い、接続が
+			// 見えるまでの間に 0 本と見なされて消える競合を防ぐ。
+			cur.addConn()
+			return cur, nil
 		}
 		// 作業ディレクトリ名から作る ID は別リポジトリでも衝突する。黙って上書き
 		// すると先のセッションの端末が切れるため、登録中の ID は拒否する。
-		return errIDInUse
+		return nil, errIDInUse
 	}
 	if len(r.sessions) >= r.max {
-		return errRegistryFull
+		return nil, errRegistryFull
 	}
 	r.sessions[s.ID] = s
-	return nil
+	return s, nil
 }
 
 // removeIf は id の登録が s 自身のときだけ外す。切断処理が古い接続から呼んでも、
@@ -220,7 +263,8 @@ func newSession(id, name, repo, agent, tmux, console string) (*Session, error) {
 	}
 	return &Session{
 		ID: id, Name: name, Repo: repo, Agent: agent, Tmux: tmux, Console: console,
-		Registered: time.Now(), secret: secret,
+		VersionStatus: VersionUnknown, Registered: time.Now(), secret: secret,
+		conns: 1,
 	}, nil
 }
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -217,9 +218,20 @@ func (s *Server) handleSessionInfo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	runVersion := ""
+	if sess.RunVersion > 0 {
+		runVersion = strconv.Itoa(sess.RunVersion)
+	}
+	status := sess.VersionStatus
+	if status == "" {
+		status = VersionUnknown
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]string{
 		"id": sess.ID, "name": sess.Name, "repo": sess.Repo, "agent": sess.Agent,
+		"hub_version":    strconv.Itoa(ProtocolVersion),
+		"run_version":    runVersion,
+		"version_status": status,
 	})
 }
 
@@ -261,8 +273,8 @@ func (s *Server) allowedOrigins() []string {
 	if s.baseURL != "" {
 		out = append(out, s.baseURL)
 	}
-	if s.httpLn != nil {
-		out = append(out, "http://"+s.httpLn.Addr().String())
+	if ln := s.httpListener(); ln != nil {
+		out = append(out, "http://"+ln.Addr().String())
 	}
 	return out
 }
