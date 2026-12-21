@@ -167,6 +167,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/webauthn/login/finish", s.handleLoginFinish)
 	mux.HandleFunc("/api/webauthn/register/begin", s.handleRegisterBegin)
 	mux.HandleFunc("/api/webauthn/register/finish", s.handleRegisterFinish)
+	mux.HandleFunc("/api/passkeys", s.handlePasskeys)
+	mux.HandleFunc("/api/passkeys/delete", s.handlePasskeyDelete)
+	mux.HandleFunc("/api/passkeys/rename", s.handlePasskeyRename)
 	if s.passwordLoginEnabled() {
 		mux.HandleFunc(passwordLoginPath, s.handlePasswordLogin)
 	}

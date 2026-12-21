@@ -433,3 +433,37 @@ func TestPasskeyRegisterAssets(t *testing.T) {
 		t.Error("login.html が passkey.js を読み込んでいない")
 	}
 }
+
+// TestPasskeyManagementAssets はセッション一覧画面のパスキーパネルが、読み込み中・
+// 未登録の案内・登録済みの一覧・追加登録の導線・エラー表示を持つことを確かめる。
+func TestPasskeyManagementAssets(t *testing.T) {
+	list := readAsset(t, "assets/sessions.html")
+	for _, want := range []string{
+		`id="passkey-loading"`, "パスキーを読み込んでいます",
+		`id="passkey-error"`,
+		`id="passkey-empty"`, "パスキーはまだ登録されていません",
+		`id="passkey-list"`, "登録済みのパスキー",
+		`id="passkey-list-wrap"`,
+		"追加で登録",
+	} {
+		if !strings.Contains(list, want) {
+			t.Errorf("sessions.html に %s が無い", want)
+		}
+	}
+
+	appJS := readAsset(t, "assets/app.js")
+	for _, want := range []string{
+		"loadPasskeys", "applyPasskeyList", "renderRow",
+		`fetch("/api/passkeys"`, `fetch("/api/passkeys/delete"`, `fetch("/api/passkeys/rename"`,
+		"名前変更", "削除", "window.confirm", "window.prompt",
+		"追加で登録", "パスキーを登録",
+		"登録: ", "最終使用: ", "まだ使われていません",
+		"パスキーの一覧を取得できませんでした",
+		"パスキーを削除できませんでした", "パスキーの名前を変更できませんでした",
+		"errorBody", "setLoading", "setLoadError",
+	} {
+		if !strings.Contains(appJS, want) {
+			t.Errorf("app.js に %s が無い", want)
+		}
+	}
+}
