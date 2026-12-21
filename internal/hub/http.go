@@ -365,7 +365,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	case authSession:
 		s.renderSessionPage(w, sess)
 	default:
-		s.unauthorized(w)
+		s.renderLogin(w, http.StatusUnauthorized)
 	}
 }
 
@@ -455,40 +455,95 @@ type rateWindow struct {
 }
 
 type rateLimiter struct {
-	mu    sync.Mutex
-	byKey map[string]*rateWindow
+	mu      sync.Mutex
+	byKey   map[string]*rateWindow
+	window  time.Duration
+	max     int
+	maxKeys int
 }
 
 func newRateLimiter() *rateLimiter {
-	return &rateLimiter{byKey: map[string]*rateWindow{}}
+	return newRateLimiterWith(exchangeWindow, exchangeMaxFails)
+}
+
+func newRateLimiterWith(window time.Duration, max int) *rateLimiter {
+	return &rateLimiter{byKey: map[string]*rateWindow{}, window: window, max: max, maxKeys: exchangeMaxKeys}
+}
+
+func normalizeRateKey(key string) string {
+	if key == "" {
+		return "-"
+	}
+	return key
+}
+
+// pruneLocked は古い窓を捨て、キーの数が上限を超えたら 1 つ捨てる。
+func (l *rateLimiter) pruneLocked(now time.Time) {
+	if len(l.byKey) <= l.maxKeys {
+		return
+	}
+	for k, w := range l.byKey {
+		if now.Sub(w.start) > l.window {
+			delete(l.byKey, k)
+		}
+	}
+	for len(l.byKey) > l.maxKeys {
+		for k := range l.byKey {
+			delete(l.byKey, k)
+			break
+		}
+	}
 }
 
 // Allow は key の試行が上限内なら true を返す。key が空なら共有バケットを使う。
+// 呼び出すたびに試行を 1 回数える (交換の総当たり対策)。
 func (l *rateLimiter) Allow(key string) bool {
-	if key == "" {
-		key = "-"
-	}
+	key = normalizeRateKey(key)
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if len(l.byKey) > exchangeMaxKeys {
-		for k, w := range l.byKey {
-			if now.Sub(w.start) > exchangeWindow {
-				delete(l.byKey, k)
-			}
-		}
-		for len(l.byKey) > exchangeMaxKeys { // 溢れたら 1 つ捨てる
-			for k := range l.byKey {
-				delete(l.byKey, k)
-				break
-			}
-		}
-	}
+	l.pruneLocked(now)
 	w := l.byKey[key]
-	if w == nil || now.Sub(w.start) > exchangeWindow {
+	if w == nil || now.Sub(w.start) > l.window {
 		l.byKey[key] = &rateWindow{start: now, count: 1}
 		return true
 	}
 	w.count++
-	return w.count <= exchangeMaxFails
+	return w.count <= l.max
+}
+
+// Blocked は key が現在の窓で上限に達しているかを返す (数は増やさない)。
+func (l *rateLimiter) Blocked(key string) bool {
+	key = normalizeRateKey(key)
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	w := l.byKey[key]
+	if w == nil || now.Sub(w.start) > l.window {
+		return false
+	}
+	return w.count >= l.max
+}
+
+// RecordFailure は失敗を 1 回数える。窓が過ぎていれば新しい窓を始める。
+func (l *rateLimiter) RecordFailure(key string) {
+	key = normalizeRateKey(key)
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.pruneLocked(now)
+	w := l.byKey[key]
+	if w == nil || now.Sub(w.start) > l.window {
+		l.byKey[key] = &rateWindow{start: now, count: 1}
+		return
+	}
+	w.count++
+}
+
+// Succeed は key の連続失敗の記録を消す。
+func (l *rateLimiter) Succeed(key string) {
+	key = normalizeRateKey(key)
+	l.mu.Lock()
+	delete(l.byKey, key)
+	l.mu.Unlock()
 }

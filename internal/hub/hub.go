@@ -37,10 +37,10 @@ type Config struct {
 	Secure bool
 	// WebAuthn はパスキー (WebAuthn) の RP 設定の上書き。空なら BaseURL から導出する。
 	WebAuthn WebAuthnConfig
-	// RegistrationGrants はパスキーの初回登録を認可するグラントの実装。
-	// 発行経路が未決定のため既定は nil で、その場合登録は開始できない。
-	RegistrationGrants RegistrationGrantSource
-	Logger             func(string)
+	// Operator はパスワードログインに使う運用者の認証情報。PasswordHash が空なら
+	// パスワードログインの経路は開かない。
+	Operator OperatorAuth
+	Logger   func(string)
 }
 
 // Server は Web 遠隔操作の hub 本体。
@@ -59,7 +59,8 @@ type Server struct {
 	mu      sync.Mutex
 	viewers map[string]int
 
-	limits *rateLimiter
+	limits      *rateLimiter
+	loginLimits *rateLimiter
 
 	passkey *passkeyAuth
 }
@@ -76,6 +77,7 @@ func New(cfg Config) *Server {
 		baseURL:      base,
 		viewers:      map[string]int{},
 		limits:       newRateLimiter(),
+		loginLimits:  newRateLimiterWith(passwordLoginWindow, passwordLoginMaxFails),
 		allowedHosts: map[string]bool{},
 	}
 	s.secure = cfg.Secure || strings.HasPrefix(base, "https://")
@@ -165,6 +167,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/webauthn/login/finish", s.handleLoginFinish)
 	mux.HandleFunc("/api/webauthn/register/begin", s.handleRegisterBegin)
 	mux.HandleFunc("/api/webauthn/register/finish", s.handleRegisterFinish)
+	if s.passwordLoginEnabled() {
+		mux.HandleFunc(passwordLoginPath, s.handlePasswordLogin)
+	}
 	mux.HandleFunc("/session/", s.handleSessionPage)
 	mux.HandleFunc("/", s.handleIndex)
 	return s.securityHeaders(s.checkHost(mux))
@@ -175,6 +180,7 @@ func (s *Server) routes() http.Handler {
 var assetContentType = map[string]string{
 	"app.css":      "text/css; charset=utf-8",
 	"app.js":       "text/javascript; charset=utf-8",
+	"login.js":     "text/javascript; charset=utf-8",
 	"theme.js":     "text/javascript; charset=utf-8",
 	"xterm.js":     "text/javascript; charset=utf-8",
 	"xterm.css":    "text/css; charset=utf-8",

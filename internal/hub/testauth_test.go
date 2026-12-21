@@ -8,8 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
-	"errors"
-	"sync"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -137,36 +135,4 @@ func (a *testAuthenticator) assertionResponse(t *testing.T, rpID, origin, challe
 		t.Fatal(err)
 	}
 	return resp
-}
-
-// testRegistrationGrants はテスト用の登録グラント。本番の発行経路は未定なので、
-// 発行できる実装はテストにだけ置く。
-type testRegistrationGrants struct {
-	mu     sync.Mutex
-	tokens map[string]bool
-}
-
-func newTestRegistrationGrants() *testRegistrationGrants {
-	return &testRegistrationGrants{tokens: map[string]bool{}}
-}
-
-func (g *testRegistrationGrants) IssueRegistrationGrant() (string, error) {
-	tok, err := newSecret()
-	if err != nil {
-		return "", err
-	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.tokens[tok] = true
-	return tok, nil
-}
-
-func (g *testRegistrationGrants) RedeemRegistrationGrant(tok string) error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if !g.tokens[tok] {
-		return errors.New("登録グラントが無効")
-	}
-	delete(g.tokens, tok)
-	return nil
 }

@@ -22,23 +22,6 @@ type WebAuthnConfig struct {
 	RPOrigins []string
 }
 
-// RegistrationGrantSource はパスキーの初回登録を認可するグラントを発行・検証する。
-//
-// 初回登録の経路 (グラントを誰に、どのように渡すか) は未決定のため、hub はこの
-// インターフェースだけを定義し、実装を持たない。Config.RegistrationGrants に
-// 実装を渡さない限り、登録の開始は常に拒否される。発行経路が決まったら、その
-// 実装をここに差し込む。
-type RegistrationGrantSource interface {
-	// IssueRegistrationGrant は新しい登録グラントを発行する。
-	IssueRegistrationGrant() (string, error)
-	// RedeemRegistrationGrant は提示されたグラントを検証し、有効なら消費して
-	// nil を返す。
-	RedeemRegistrationGrant(token string) error
-}
-
-// registrationGrantHeader は登録グラントを運ぶリクエストヘッダ。
-const registrationGrantHeader = "X-Quagent-Registration-Grant"
-
 // ceremonyCookieName は登録・ログインの begin と finish を結ぶ一時 Cookie。
 const ceremonyCookieName = "quagent_hub_ceremony"
 
@@ -329,15 +312,13 @@ func (s *Server) handleLoginFinish(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleRegisterBegin はパスキーの登録を始める (POST /api/webauthn/register/begin)。
-// 登録グラントが無いか無効なら開始しない。
+// ログイン済みの運用者セッションでだけ開始できる。
 func (s *Server) handleRegisterBegin(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePost(w, r) {
 		return
 	}
-	grant := r.Header.Get(registrationGrantHeader)
-	if s.cfg.RegistrationGrants == nil || grant == "" ||
-		s.cfg.RegistrationGrants.RedeemRegistrationGrant(grant) != nil {
-		http.Error(w, "登録グラントが無いか無効", http.StatusForbidden)
+	if kind, _ := s.authenticate(r); kind != authOperator {
+		http.Error(w, "運用者としてログインしてください", http.StatusUnauthorized)
 		return
 	}
 	if !s.passkeyReady(w) {
