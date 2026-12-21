@@ -35,6 +35,10 @@ func LogsDir() string { return filepath.Join(StateDir(), "logs") }
 // HubSocket は Web 遠隔操作 (hub) が run からの登録を待ち受ける socket。
 func HubSocket() string { return filepath.Join(StateDir(), "hub.sock") }
 
+// DiscordHubSocket は Discord Bot 集約 hub (discord-hub) が run からの
+// セッション登録と承認依頼を待ち受ける socket。
+func DiscordHubSocket() string { return filepath.Join(StateDir(), "discord-hub.sock") }
+
 // ConfigFile はユーザー設定ファイル (~/.config/quagent/config.json)。
 func ConfigFile() string { return filepath.Join(xdg("XDG_CONFIG_HOME", ".config"), "config.json") }
 

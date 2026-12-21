@@ -44,5 +44,11 @@ docker-test:
 	docker build -f Dockerfile.test -t quagent-test .
 	docker run $(DOCKER_ARGS) --rm -v $(CURDIR):/work quagent-test
 
+# noticord 実物との Discord 承認フロー E2E (通常の test とは別に実行する)。
+# NOTICORD_DIR=/path/to/noticord make e2e-noticord
+.PHONY: e2e-noticord
+e2e-noticord:
+	scripts/e2e-noticord.sh
+
 clean:
 	rm -rf bin coverage.out

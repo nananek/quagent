@@ -159,7 +159,6 @@ func (s *Server) handleConsole(w http.ResponseWriter, r *http.Request) {
 		if !browserVisible(m) {
 			return
 		}
-		s.maybeNotifyApproval(sess, m)
 		select {
 		case send <- m:
 		default:

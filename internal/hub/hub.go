@@ -10,13 +10,9 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/nananek/quagent/internal/console"
-	"github.com/nananek/quagent/internal/notify"
 )
 
 const (
@@ -25,18 +21,13 @@ const (
 	maxTermSize          = 500
 	wsReadLimit          = 1 << 20
 	registerTimeout      = 10 * time.Second
-	notifyTTL            = 10 * time.Minute
 )
 
 // Config は hub の設定。
 type Config struct {
-	Addr               string // 待ち受けアドレス (host:port)
-	BaseURL            string // 外部から見た基点 (URL 生成と Host 検査に使う)
-	Notifier           *notify.Notifier
-	NotifySessionStart bool
-	NotifyApproval     bool
-	NotifyReissue      bool
-	Logger             func(string)
+	Addr    string // 待ち受けアドレス (host:port)
+	BaseURL string // 外部から見た基点 (URL 生成と Host 検査に使う)
+	Logger  func(string)
 }
 
 // Server は Web 遠隔操作の hub 本体。
@@ -56,9 +47,6 @@ type Server struct {
 	viewers map[string]int
 
 	limits *rateLimiter
-
-	notifyMu sync.Mutex
-	notified map[string]time.Time
 }
 
 // New は hub を作る (待ち受けは Serve で開始する)。
@@ -73,7 +61,6 @@ func New(cfg Config) *Server {
 		baseURL:      base,
 		viewers:      map[string]int{},
 		limits:       newRateLimiter(),
-		notified:     map[string]time.Time{},
 		allowedHosts: map[string]bool{},
 	}
 	s.secure = strings.HasPrefix(base, "https://")
@@ -253,102 +240,4 @@ func (s *Server) releaseViewer(id string) {
 		s.viewers[id]--
 	}
 	s.mu.Unlock()
-}
-
-// notifySessionStart はセッション開始を通知する。
-func (s *Server) notifySessionStart(sess *Session, url string) {
-	if !s.cfg.Notifier.Enabled() || !s.cfg.NotifySessionStart {
-		return
-	}
-	body := fmt.Sprintf("エージェント: %s\nリポジトリ: %s", sess.Agent, sess.Repo)
-	s.cfg.Notifier.Send(notify.Message{
-		Title: "quagent: セッションを開始 (" + sess.Name + ")",
-		Body:  body,
-		URL:   url,
-	})
-}
-
-// notifyReissue はアクセス URL の再発行を通知する。再発行は承認コンソール TUI の
-// r キーで行うため、その場に居ない利用者にも新しい URL が届くよう Discord へ送る。
-// 既存の端末はそのままで、新しい端末を追加するための URL であることを本文に書く。
-func (s *Server) notifyReissue(sess *Session, url string) {
-	if !s.cfg.Notifier.Enabled() || !s.cfg.NotifyReissue {
-		return
-	}
-	body := fmt.Sprintf("エージェント: %s\nリポジトリ: %s\n新しい URL を発行しました (以前の URL は無効)", sess.Agent, sess.Repo)
-	s.cfg.Notifier.Send(notify.Message{
-		Title: "quagent: アクセス URL を再発行 (" + sess.Name + ")",
-		Body:  body,
-		URL:   url,
-	})
-}
-
-// maybeNotifyApproval は承認ダイアログの発生を通知する。複数の閲覧者がいても
-// 同じ申請で二重に通知しないよう、申請 ID で重複を除く。
-func (s *Server) maybeNotifyApproval(sess *Session, m console.Msg) {
-	if !s.cfg.Notifier.Enabled() || !s.cfg.NotifyApproval {
-		return
-	}
-	title, body, ok := approvalSummary(m)
-	if !ok {
-		return
-	}
-	if !s.markNotified(sess.ID + "|" + m.Type + "|" + strconv.Itoa(m.ID)) {
-		return
-	}
-	s.cfg.Notifier.Send(notify.Message{
-		Title: "quagent: " + title,
-		Body:  body,
-		URL:   sess.LinkURL(s.baseURL),
-	})
-}
-
-// markNotified は key が未通知なら true を返して記録する。
-func (s *Server) markNotified(key string) bool {
-	s.notifyMu.Lock()
-	defer s.notifyMu.Unlock()
-	now := time.Now()
-	for k, t := range s.notified {
-		if now.Sub(t) > notifyTTL {
-			delete(s.notified, k)
-		}
-	}
-	if _, ok := s.notified[key]; ok {
-		return false
-	}
-	s.notified[key] = now
-	return true
-}
-
-// approvalSummary は承認要求メッセージを通知用の見出しと本文に変換する。
-func approvalSummary(m console.Msg) (title, body string, ok bool) {
-	switch m.Type {
-	case "request":
-		return "接続先の申請", "ドメイン: " + strings.Join(m.Domains, ", ") + "\n理由: " + m.Reason, true
-	case "relaxrequest":
-		return "ヘッダ緩和の申請", "ホスト: " + m.RelaxHost + "\n理由: " + m.Reason, true
-	case "prrequest":
-		summary := m.Branch + " → " + m.Base + "\n" + m.Title
-		if m.Repo != "" {
-			summary = "リポジトリ: " + m.Repo + "\n" + summary
-		}
-		if m.Draft != nil {
-			if *m.Draft {
-				summary += "\nドラフトとして作成・維持"
-			} else {
-				summary += "\nドラフトを解除"
-			}
-		}
-		return "PR 作成の承認", summary, true
-	case "dockerrequest":
-		return "Docker イメージの取得", m.DockerRegistry + "/" + m.DockerRepository + ":" + m.DockerReference, true
-	case "batchrequest":
-		if m.BatchMetadata {
-			return "メタデータ参照の承認", m.BatchEcosystem + ": 依存解決のための参照", true
-		}
-		return "パッケージ取得の承認", m.BatchEcosystem + ": " + strconv.Itoa(len(m.BatchItems)) + " 件", true
-	case "clip":
-		return "クリップボードへの書き込み", m.Text, true
-	}
-	return "", "", false
 }

@@ -34,6 +34,7 @@ import (
 	"github.com/nananek/quagent/internal/image"
 	"github.com/nananek/quagent/internal/mcpsrv"
 	"github.com/nananek/quagent/internal/netns"
+	"github.com/nananek/quagent/internal/notifyhub"
 	"github.com/nananek/quagent/internal/paths"
 	"github.com/nananek/quagent/internal/pr"
 	"github.com/nananek/quagent/internal/proxycache"
@@ -810,6 +811,17 @@ runcmd:
 	}
 	defer con.Close()
 	con.SetNotifyCommand(cfg.NotifyCommand)
+	if cfg.Discord != nil && cfg.Discord.Configured() {
+		// Bot トークンと Gateway 接続は discord-hub だけが持つ。run は
+		// Unix domain socket で hub に登録し、承認依頼だけを送る。
+		bridge := notifyhub.StartBridge(notifyhub.BridgeConfig{
+			Socket: paths.DiscordHubSocket(),
+		}, con, func(s string) { logf("%s", s) })
+		con.SetApprovalObserver(bridge)
+		defer bridge.Close()
+		logf("Discord 承認: 有効 (hub 経由 socket=%s, channel=%s, api=%s)",
+			paths.DiscordHubSocket(), cfg.Discord.ChannelIDResolved(), cfg.Discord.BaseURLResolved())
+	}
 	if cacheSrv != nil {
 		cacheSrv.AskApproval = con.AskDockerDownload
 		cacheSrv.SetAskBatch(con.AskBatchDownload)

@@ -40,6 +40,9 @@ func TestPathsWithEnv(t *testing.T) {
 	if got := ProxyCacheDir(); got != filepath.Join(tmp, "cache", "quagent", "proxy") {
 		t.Errorf("ProxyCacheDir() = %q, want %q", got, filepath.Join(tmp, "cache", "quagent", "proxy"))
 	}
+	if got := DiscordHubSocket(); got != filepath.Join(tmp, "state", "quagent", "discord-hub.sock") {
+		t.Errorf("DiscordHubSocket() = %q, want %q", got, filepath.Join(tmp, "state", "quagent", "discord-hub.sock"))
+	}
 }
 
 func TestPathsFallback(t *testing.T) {
@@ -70,5 +73,8 @@ func TestPathsFallback(t *testing.T) {
 	}
 	if got := ProxyCacheDir(); got != filepath.Join(home, ".cache", "quagent", "proxy") {
 		t.Errorf("ProxyCacheDir() = %q, want %q", got, filepath.Join(home, ".cache", "quagent", "proxy"))
+	}
+	if got := DiscordHubSocket(); got != filepath.Join(home, ".local/state", "quagent", "discord-hub.sock") {
+		t.Errorf("DiscordHubSocket() = %q, want %q", got, filepath.Join(home, ".local/state", "quagent", "discord-hub.sock"))
 	}
 }

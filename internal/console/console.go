@@ -82,6 +82,13 @@ type BatchItem struct {
 	Version   string `json:"version"`   // バージョン / タグ
 }
 
+// ApprovalObserver は承認待ちの発生・更新・決着を外部 (Discord Bot など) に
+// 伝えるためのフック。Observe は broadcast から呼ばれるので、ブロックしては
+// ならない (キューに積むなどして即座に戻る)。
+type ApprovalObserver interface {
+	Observe(msg Msg)
+}
+
 // BatchDownloadInfo はバッチ承認リクエスト情報。
 type BatchDownloadInfo struct {
 	Ecosystem string
@@ -129,6 +136,7 @@ type Server struct {
 	shownRelax map[int]bool // UI に送った緩和申請
 	backlog    []Msg        // UI が繋がる前のログ
 	clip       clipState
+	observer   ApprovalObserver
 
 	// PR の作成承認。access.Manager とは別に、この Server が直接待つ。
 	prMu      sync.Mutex
@@ -233,11 +241,12 @@ func (s *Server) Log(text string) {
 
 func (s *Server) broadcast(msg Msg) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	obs := s.observer
 	if len(s.clients) == 0 && msg.Type == "log" {
 		if len(s.backlog) < maxBacklog {
 			s.backlog = append(s.backlog, msg)
 		}
+		s.mu.Unlock()
 		return
 	}
 	for cl := range s.clients {
@@ -246,6 +255,20 @@ func (s *Server) broadcast(msg Msg) {
 			cl.c.Close()
 		}
 	}
+	s.mu.Unlock()
+	if obs != nil && isApprovalMsg(msg.Type) {
+		obs.Observe(msg)
+	}
+}
+
+// isApprovalMsg は承認の発生・更新・決着を表すメッセージかを返す。
+func isApprovalMsg(t string) bool {
+	switch t {
+	case "request", "relaxrequest", "clip", "prrequest", "dockerrequest", "batchrequest",
+		"settled", "clipsettled", "prsettled", "relaxsettled", "dockersettled", "batchsettled":
+		return true
+	}
+	return false
 }
 
 // send は 1 つの UI に送る (s.mu を持って呼ぶ)。
@@ -332,6 +355,116 @@ func (s *Server) SetNotifyCommand(argv []string) {
 		s.notifyCommand = append([]string(nil), argv...)
 	}
 	s.notifyMu.Unlock()
+}
+
+// SetApprovalObserver は承認の発生・更新・決着を受け取る外部フックを設定する。
+// 設定時点で保留中の申請があれば、それらもすぐに通知する。
+func (s *Server) SetApprovalObserver(o ApprovalObserver) {
+	if o == nil {
+		s.mu.Lock()
+		s.observer = nil
+		s.mu.Unlock()
+		return
+	}
+	// 保留中の申請を流すだけでなく、watch が流したのと同じく提示済み (shown) に
+	// 記録する。watch は shown にある申請が pending から消えたのを見て settled を
+	// 流すので、ここで記録しないと set 直後に決着した申請の settled が届かない。
+	pending := s.m.Pending()
+	pendingRelax := s.m.PendingRelaxations()
+	var msgs []Msg
+	for _, r := range pending {
+		msgs = append(msgs, requestMsg(r))
+	}
+	for _, r := range pendingRelax {
+		msgs = append(msgs, relaxRequestMsg(r))
+	}
+	s.mu.Lock()
+	s.observer = o
+	for _, r := range pending {
+		s.shown[r.ID] = true
+	}
+	for _, r := range pendingRelax {
+		s.shownRelax[r.ID] = true
+	}
+	if s.clip.pending != nil {
+		msgs = append(msgs, clipMsg(s.clip.pending))
+	}
+	s.mu.Unlock()
+	s.prMu.Lock()
+	for _, r := range s.prPending {
+		msgs = append(msgs, prRequestMsg(r))
+	}
+	s.prMu.Unlock()
+	s.dockerMu.Lock()
+	for _, r := range s.dockerPending {
+		msgs = append(msgs, dockerRequestMsg(r))
+	}
+	s.dockerMu.Unlock()
+	s.batchMu.Lock()
+	for _, r := range s.batchPending {
+		msgs = append(msgs, batchRequestMsg(r))
+	}
+	s.batchMu.Unlock()
+	for _, m := range msgs {
+		o.Observe(m)
+	}
+}
+
+// ApplyDecision は承認コンソール以外 (Discord Bot など) から届いた判断を
+// 適用する。既に他の経路で決着済みなら applied=false を返す。
+func (s *Server) ApplyDecision(m Msg) (applied bool, err error) {
+	switch m.Type {
+	case "decide":
+		if m.Status == access.TimedOut {
+			if err := s.m.Timeout(m.ID); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		if err := s.m.Decide(m.ID, access.Decision{Status: m.Status, Kind: m.Kind, Question: m.Question}); err != nil {
+			return false, err
+		}
+		return true, nil
+	case "relaxdecide":
+		if m.Status == access.TimedOut {
+			if err := s.m.TimeoutRelaxation(m.ID); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		if err := s.m.DecideRelaxation(m.ID, access.Decision{Status: m.Status, Kind: m.Kind, Question: m.Question}); err != nil {
+			return false, err
+		}
+		return true, nil
+	case "prdecide":
+		if m.Status != access.Approved && m.Status != access.Denied && m.Status != access.TimedOut {
+			return false, fmt.Errorf("PR の判断が不正: %s", m.Status)
+		}
+		return s.settlePR(m.ID, m.Status), nil
+	case "dockerdecide":
+		if m.Status != access.Approved && m.Status != access.Denied && m.Status != access.TimedOut {
+			return false, fmt.Errorf("Docker 取得の判断が不正: %s", m.Status)
+		}
+		return s.settleDocker(m.ID, m.Status), nil
+	case "clipdecide":
+		if m.Status == access.TimedOut {
+			return s.clipSettle(m.ID, false, "時間切れ (拒否扱い)"), nil
+		}
+		if m.Status != access.Approved && m.Status != access.Denied {
+			return false, fmt.Errorf("クリップボードの判断が不正: %s", m.Status)
+		}
+		return s.clipDecide(m.ID, m.Status == access.Approved), nil
+	case "batchdecide":
+		if m.Status != access.Approved && m.Status != access.Denied && m.Status != access.TimedOut {
+			return false, fmt.Errorf("パッケージ取得の判断が不正: %s", m.Status)
+		}
+		if m.Status == access.Approved && m.Kind != access.Once && m.Kind != access.Session {
+			return false, fmt.Errorf("パッケージ取得の承認種別が不正: %q", m.Kind)
+		}
+		return s.settleBatch(m.ID, m.Status, m.Kind, m.BatchRevision), nil
+	default:
+		return false, fmt.Errorf("不明な判断の種類: %q", m.Type)
+	}
 }
 
 const notifyCommandTimeout = 5 * time.Second
@@ -471,7 +604,7 @@ func (s *Server) AskPR(info PRInfo) error {
 }
 
 // settlePR は承認待ちの PR を決着させ、UI に知らせる。既に決着していれば何もしない。
-func (s *Server) settlePR(id int, status access.Status) {
+func (s *Server) settlePR(id int, status access.Status) bool {
 	s.prMu.Lock()
 	idx := -1
 	for i, r := range s.prPending {
@@ -482,7 +615,7 @@ func (s *Server) settlePR(id int, status access.Status) {
 	}
 	if idx < 0 {
 		s.prMu.Unlock()
-		return
+		return false
 	}
 	req := s.prPending[idx]
 	s.prPending = append(s.prPending[:idx], s.prPending[idx+1:]...)
@@ -492,6 +625,7 @@ func (s *Server) settlePR(id int, status access.Status) {
 	s.clearNotifyApproval("prrequest", id)
 	close(req.done)
 	s.broadcast(Msg{Type: "prsettled", ID: id, Status: status})
+	return true
 }
 
 func prRequestMsg(r *prRequest) Msg {
@@ -532,7 +666,7 @@ func (s *Server) AskDockerDownload(info DockerImageInfo) error {
 }
 
 // settleDocker は承認待ちの Docker イメージ取得を決着させ、UI に知らせる。
-func (s *Server) settleDocker(id int, status access.Status) {
+func (s *Server) settleDocker(id int, status access.Status) bool {
 	s.dockerMu.Lock()
 	idx := -1
 	for i, r := range s.dockerPending {
@@ -543,7 +677,7 @@ func (s *Server) settleDocker(id int, status access.Status) {
 	}
 	if idx < 0 {
 		s.dockerMu.Unlock()
-		return
+		return false
 	}
 	req := s.dockerPending[idx]
 	s.dockerPending = append(s.dockerPending[:idx], s.dockerPending[idx+1:]...)
@@ -553,6 +687,7 @@ func (s *Server) settleDocker(id int, status access.Status) {
 	s.clearNotifyApproval("dockerrequest", id)
 	close(req.done)
 	s.broadcast(Msg{Type: "dockersettled", ID: id, Status: status})
+	return true
 }
 
 func dockerRequestMsg(r *dockerRequest) Msg {
@@ -755,7 +890,7 @@ func batchEcosystems(items []BatchItem, fallback string) string {
 
 // settleBatch は承認待ちのバッチ取得を決着させ、UI に知らせる。
 // 項目一覧が更新された後に古い版の承認が届いた場合は決着させない。
-func (s *Server) settleBatch(id int, status access.Status, kind access.Kind, revision int) {
+func (s *Server) settleBatch(id int, status access.Status, kind access.Kind, revision int) bool {
 	s.batchMu.Lock()
 	idx := -1
 	for i, r := range s.batchPending {
@@ -766,13 +901,13 @@ func (s *Server) settleBatch(id int, status access.Status, kind access.Kind, rev
 	}
 	if idx < 0 {
 		s.batchMu.Unlock()
-		return
+		return false
 	}
 	req := s.batchPending[idx]
 	if status == access.Approved && !req.metadata && revision != req.revision {
 		s.batchMu.Unlock()
 		s.Log("パッケージ一覧が更新されたので、内容を確認して再承認してください")
-		return
+		return false
 	}
 	s.batchPending = append(s.batchPending[:idx], s.batchPending[idx+1:]...)
 	req.status = status
@@ -784,6 +919,7 @@ func (s *Server) settleBatch(id int, status access.Status, kind access.Kind, rev
 	s.clearNotifyApproval("batchrequest", id)
 	close(req.done)
 	s.broadcast(Msg{Type: "batchsettled", ID: id, Status: status, Kind: req.kind})
+	return true
 }
 
 func batchRequestMsg(r *batchRequest) Msg {
@@ -834,7 +970,7 @@ func (s *Server) watch() {
 			s.clearNotifyApproval("request", id)
 			msg := Msg{Type: "settled", ID: id}
 			if res, ok := s.m.Settled(id); ok {
-				msg.Status, msg.Kind = res.Status, res.Kind
+				msg.Status, msg.Kind, msg.Question = res.Status, res.Kind, res.Question
 			}
 			s.broadcast(msg)
 		}
@@ -864,7 +1000,7 @@ func (s *Server) watch() {
 			s.clearNotifyApproval("relaxrequest", id)
 			msg := Msg{Type: "relaxsettled", ID: id}
 			if res, ok := s.m.SettledRelaxation(id); ok {
-				msg.Status, msg.Kind = res.Status, res.Kind
+				msg.Status, msg.Kind, msg.Question = res.Status, res.Kind, res.Question
 			}
 			s.broadcast(msg)
 		}

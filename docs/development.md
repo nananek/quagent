@@ -35,6 +35,21 @@ make build
 
 依存パッケージの更新は Dependabot で週 1 回自動化しています。サプライチェーン攻撃のリスクを抑えるため、新規リリース直後のパッケージは即座に取り込まず、公開から 7 日間経過した安定版のみを取り込みます。
 
+## E2E: noticord 実物との Discord 承認フロー
+
+本物の Discord には結合テストできないため、Discord 互換サービスの noticord をテスト用に起動して承認フローを通す E2E を用意しています。通常の `go test ./...` とは別に、build tag `e2e` と rootless Docker を使って実行します。
+
+```sh
+git clone https://github.com/nananek/noticord /path/to/noticord
+NOTICORD_DIR=/path/to/noticord scripts/e2e-noticord.sh   # または make e2e-noticord
+```
+
+- **前提:** Docker (`DOCKER` で変更可) と noticord のチェックアウト。noticord は `6c1539abaff914f7025033407c74d5b371786caa` で動作確認しています。Docker 内では `GO_IMAGE` (既定 `golang:latest`) を使い、noticord を静的ビルドしてから `go test -tags=e2e ./e2e` を実行します。依存モジュールの取得にはネットワーク (または `GOPROXY` 等) が必要です。
+- **テスト用インスタンス:** 空きポートと一時ディレクトリに専用 DB・ingest socket を用意し、noticord の `hash-password` でテスト用の管理パスワードを作成して起動します。管理 API でログインしてテスト用チャンネルを作り、`POST /api/bot/token` でテスト用 Bot トークンを発行し、quagent の Bridge をそのチャンネルへ向けます。
+- **検証内容:** 承認依頼の投稿 (embed + ボタン) → noticord のクライアント API `POST /api/messages/{id}/interact` 経由のボタン押下 → quagent 側で承認として解決・結果編集、拒否、質問ボタン → モーダル送信 → 質問として決着、コンソールと Discord の二重回答 (両方の順序) で後着が無効になることまでを通します。ブリッジのログに Bot トークンや interaction 応答失敗が出ないことも確認します。
+- **noticord の仕様差とテスト用パッチ:** 確認した noticord のクライアント API は `MESSAGE_COMPONENT` (type 3) しか作れず、`MODAL_SUBMIT` (type 5) を送れません。quagent 側は Discord 公式仕様のまま実装し、この差を吸収しません。E2E では noticord の一時コピーに `e2e/noticord-modal-submit.patch` を当て、テスト用に type 5 のクライアント経路だけを足して実行します。noticord を更新してパッチが当たらなくなったら、パッチを追随させてください (quagent 本体の変更は不要です)。
+- **単体テストとの関係:** `internal/notify` のテストでは、Discord API/Gateway を模倣するテストサーバーに対して同じ承認・拒否・質問モーダル・後着無効を検証します。E2E は実際の noticord の REST/Gateway 実装と DB を相手にする結合確認です。
+
 ## リポジトリ構成: CLI と VM 隔離パッケージを分離する
 
 - `cmd/quagent` — CLI および TUI のエントリポイント、VM 実行制御 (`run.go`, `guestops.go`, `skills.go` 等)
@@ -46,7 +61,8 @@ make build
 - `internal/remote` / `internal/control` / `internal/guestcli` — remote agent 用の host 側 Tailscale/SSH ブリッジ、MCP 相当の CLI API、ゲスト内向け CLI と組み込みスキル
 - `internal/access` / `internal/mcpsrv` / `internal/console` — ネットワークアクセス申請、タブ付き承認コンソール TUI、MCP サーバー
 - `internal/exttool` / `internal/toolserver` / `internal/mcpproxy` — 外部ツール (OpenAPI / MCP サーバー) のセッションごとの選択・中継レジストリと、各上流への接続
-- `internal/hub` / `internal/notify` — Web 遠隔操作 (hub) の登録・認証・端末中継と、Discord Webhook 通知
+- `internal/hub` / `internal/notify` — Web 遠隔操作 (hub) の登録・認証・端末中継、Discord Bot 承認 (REST / Gateway / ボタン・モーダル)
+- `e2e` — 通常のテストから分けて実行する noticord 実物との Discord 承認フロー E2E (`-tags=e2e`)
 - `internal/authproxy` / `internal/headerpolicy` / `internal/tlsmitm` — LLM 認証プロキシ、ヘッダ制限ポリシー、動的使い捨て CA
 - `internal/pr` — VM 内コミットの取り込み、ホスト側での再署名と PR 作成
 - `internal/config` / `internal/paths` / `internal/tui` — 設定管理、パス解決、起動・終了 TUI

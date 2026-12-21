@@ -14,7 +14,7 @@ quagent は境界制御と内部制限を組み合わせた多層防御を採用
 | **第2層: ゲストOS & サンドボックス** | ・非特権 `agent` ユーザーと rootless Docker<br>・カーネル硬化（Lockdown、モジュール署名、32bit ABI 廃止）<br>・VM 内コマンドの seccomp / Landlock 制限<br>・プロセス間権限分離（窓口 PID 検証、設定ファイル不可視化） |
 | **第3層: ネットワーク & Egress 遮断** | ・ホスト側 nftables による Default Deny と IPv6 遮断<br>・自前 DNS による名前解決制御と内部向け IP 遮断<br>・Web 透過プロキシによる SNI / Host 検証<br>・Content Guard / DLP による機密情報漏洩遮断と動的緩和 |
 | **第4層: 機密情報の非保持** | ・LLM API キー、GitHub / Gitea のトークン、GPG 鍵を VM に置かない<br>・ホスト側 LLM 認証プロキシ（推論・モデル一覧のみ転送）<br>・OpenAPI / MCP ツールサーバーのホスト側プロキシ<br>・使い捨て鍵とホスト正規鍵による二重署名 Git PR<br>・rootless Docker 向け OCI Pull-through Cache（vsock 経由・読み取り専用） |
-| **第5層: コントロール & 承認** | ・承認コンソールによる対話確認（通信申請、動的緩和、Docker イメージ取得、PR 作成）<br>・Web 遠隔操作 (hub) のワンタイム URL 認証と Tailscale バインド<br>・Git オブジェクト取り込み時の `transfer.fsckObjects` 検査<br>・画面偽装防止（制御文字・Bidi エスケープ）<br>・各種リソース上限と改変不能なホスト監査ログ (`host.log`) |
+| **第5層: コントロール & 承認** | ・承認コンソールによる対話確認（通信申請、動的緩和、Docker イメージ取得、PR 作成）<br>・Discord Bot による承認操作（任意、Bot トークンはホスト側に保持）<br>・Web 遠隔操作 (hub) のワンタイム URL 認証と Tailscale バインド<br>・Git オブジェクト取り込み時の `transfer.fsckObjects` 検査<br>・画面偽装防止（制御文字・Bidi エスケープ）<br>・各種リソース上限と改変不能なホスト監査ログ (`host.log`) |
 
 | **第6層: ビルド & サプライチェーン** | ・静的リンクバイナリ (`CGO_ENABLED=0`)<br>・ベースイメージの GPG 署名検証 (Arch)<br>・Dependabot 更新の 7 日間遅延適用 |
 
@@ -135,6 +135,7 @@ VM 内のエージェントがホストのリソースや人間の承認者を�
 ### 通信と承認インターフェースの上限
 - **接続先の申請:** 未承認の申請は最大 1 件のみ保持されます。拒否またはタイムアウトしたドメインは 10 分間再申請できません。1 回の申請あたり最大 20 ドメイン、理由は最大 1000 文字です。
 - **承認コンソール:** タブ付き TUI（「承認待ち」「ログ」「履歴」）により、ストリーミングログと承認確認を分離して高い一覧性と操作性を提供します。VM 側から送られる文字列（申請理由、ドメイン名、クリップボード）は、制御文字および Bidi 文字を `\u` 表記にエスケープして画面偽装を防ぎます。通信送信にはタイムアウトを設け、コンソール滞留時もホスト側プロセスをブロックしません。
+- **Discord Bot 承認:** 同時に追跡する承認状態は最大 128 件、投稿・編集は 3 回まで、HTTP は 10 秒タイムアウト・応答 1 MiB 上限、429 は `retry_after` を最大 5 秒待って再試行します。embed は title 250 / description 3900 ルーン、モーダル入力は 500 ルーン以内に収めます。nonce は 64bit の乱数で、投稿先チャンネル以外の interaction は処理しません。
 - **DNS とプロキシ:** 同時クエリ数は最大 64 件、キャッシュは最大 4096 件です。DNS トンネリング兆候（FQDN 総長 >180、ラベル長 >50、エントロピー >3.8、6階層以上、TXT/ANY クエリ）を検知して即時遮断（REFUSED）します。透過プロキシのヘッダ読込上限は 64 KiB、同時接続数は最大 64 本です。
 - **PR とコマンド実行:** PR タイトルは最大 256 文字、本文は最大 60000 バイトで、どちらも空は受け付けません。1 PR あたり最大 500 コミット、PR 作成間隔は 10 秒以上を要求します。コマンド出力は最大 1 MiB、実行タイムアウトは 10 分です。
 - **サービス窓口 (LLM/MCP):** run ごとの一時トークンを要求し、該当 VM 以外の接続は即座に切断してホスト監査ログ (`host.log`) に記録します。同時接続数は最大 64 本です。
@@ -371,7 +372,7 @@ guest quagent CLI ──127.0.0.1:7070──► host 窓口 (/cli/) ──► ac
 
 - **生存確認:** 登録は接続そのものが生存の根拠です。接続が切れると hub は登録を破棄します（ハートビート用の別メッセージは不要）。
 - **応答:** hub は登録に対してワンタイム URL（後述）を返し、run はログに表示します。
-- **再発行:** 登録の接続は生存確認と制御を兼ねます。run は同じ接続で URL の再発行（`reissue`）を要求でき、hub は新しいワンタイム URL（`reissued`）を返します。起動は承認コンソール TUI の `r` キーから行います。再発行時は新しい URL を Discord Webhook にも通知します（`on_reissue`、既定は有効）。
+- **再発行:** 登録の接続は生存確認と制御を兼ねます。run は同じ接続で URL の再発行（`reissue`）を要求でき、hub は新しいワンタイム URL（`reissued`）を返します。起動は承認コンソール TUI の `r` キーから行います。
 - **信頼境界:** socket は 0600 のため、登録できるのは同一ユーザーのプロセスだけです。登録の有無は run ごとのオプトインです。
 - **上限:** 同時登録数（既定 32）を超える登録は拒否します。
 
@@ -383,7 +384,7 @@ guest quagent CLI ──127.0.0.1:7070──► host 窓口 (/cli/) ──► ac
 2. 交換に使った URL のシークレットは消費され、以降その URL は無効になります（再アクセスには再発行が必要）。URL を共有しても、最初に開いた者だけが入れます。
 3. Cookie のトークンは hub のメモリにのみ保持し、セッション終了または hub の再起動で失効します。
 
-- **再発行:** 承認コンソール TUI から URL を再発行すると新しいシークレットが発行され、以前の URL は使えなくなります。一方、発行済みの Cookie（1 セッションあたり最大 8 個）は有効なまま残るため、接続済みの端末は切れず、新しい端末を追加できます。再発行した URL は Discord Webhook にも通知され、その場に居なくても新しい端末を開けます。
+- **再発行:** 承認コンソール TUI から URL を再発行すると新しいシークレットが発行され、以前の URL は使えなくなります。一方、発行済みの Cookie（1 セッションあたり最大 8 個）は有効なまま残るため、接続済みの端末は切れず、新しい端末を追加できます。
 - **総当たり対策:** シークレットは定数時間比較し、交換試行はレート制限します。不一致時は一律同じ応答を返し、シークレットをログに残しません。
 - **DNS リバインディング対策:** 許可したホスト名（`base_url` のホスト）以外の `Host` ヘッダのリクエストは拒否します。
 - **WebSocket の Origin:** `Origin` があれば、`base_url`（または実際の待ち受け）の `scheme://host:port` と一致するものだけを許します。Cookie はポートに紐づかないため、ホスト名だけで比べると同一ホストの別ポートのページから Cookie 付きで接続できてしまいます。
@@ -416,37 +417,23 @@ hub はセッションの `console.sock` へ `{"type":"ui"}` として接続し�
 - ブラウザの承認パネルは TUI と同じ「承認待ち / ログ / 履歴」の 3 タブを持ちます。進行中の申請は承認待ちに、`log` はログに、決着した申請は履歴に表示します。ログと履歴はブラウザ側で保持し、それぞれ古いものから捨てます（ログ 1000 件、履歴 200 件）。
 - `console.sock` が切れた場合は hub が再接続します（既存の UI クライアントと同じ挙動）。
 
-### 5. Discord Webhook 通知
-
-セッションの開始とアクセス URL の再発行、承認ダイアログの発生を Discord Webhook へ通知します。Webhook は一方向のため、通知メッセージにセッション URL を添え、タップしてブラウザの承認パネルで承認する導線とします。
-
-- **秘密の取り出し方:** 他の秘密情報と同じく `discord_webhook_command` / `_env` / `_file` のいずれかで取得し、設定ファイルに生の Webhook URL を書かなくても済むようにします。
-- **通知内容:** セッション開始（表示名・リポジトリ・URL）、アクセス URL の再発行（表示名・リポジトリ・新しい URL）、承認リクエスト（種別・対象ドメイン・理由・URL）。理由やドメインは制御文字・Bidi を無害化してから載せます。
-- **非ブロック:** 通知の失敗や遅延が承認処理を妨げてはいけません。送信はタイムアウト付き・レート制限付きのバックグラウンド送信とし、本文にシークレットを含めません。
-
-### 6. 設定と起動
+### 5. 設定と起動
 
 ```json
 "hub": {
   "enabled": false,
   "listen": "tailscale",
   "port": 8787,
-  "base_url": "",
-  "notify": {
-    "discord_webhook_command": ["pass", "show", "quagent/discord-webhook"],
-    "on_session_start": true,
-    "on_approval": true,
-    "on_reissue": true
-  }
+  "base_url": ""
 }
 ```
 
 - `enabled` は既定 false（オプトイン）。`quagent hub` で起動します。
 - `listen` は `"tailscale"`（既定。`tailscale ip -4` の IP にバインド）または `"127.0.0.1:PORT"` のような明示アドレス。`tailscale serve` で HTTPS を前置する場合は `127.0.0.1` を使います。
-- `base_url` は通知や URL 生成に使う外部からの基点。未指定なら `http://<tailscale-ip>:<port>`。
+- `base_url` は URL 生成に使う外部からの基点。未指定なら `http://<tailscale-ip>:<port>`。
 - run 側は `quagent run --hub` または TUI の「hub に登録する」でオプトインします。hub が起動していない場合は警告して登録せずに続行します（run を失敗させません）。
 
-### 7. 上限と脅威モデル
+### 6. 上限と脅威モデル
 
 | 項目 | 上限 / 方針 |
 | --- | --- |
@@ -454,7 +441,6 @@ hub はセッションの `console.sock` へ `{"type":"ui"}` として接続し�
 | セッションあたりの閲覧クライアント | 既定 4 |
 | WebSocket フレーム / バッファ | 1 MiB、溢れたら停止（`%pause`） |
 | シークレット交換の試行 | レート制限（総当たり防止）、失敗応答は一律 |
-| Webhook 送信 | タイムアウト・レート制限付き、失敗は無視 |
 | 待ち受け | Tailscale IP のみ（既定）、`Host` ヘッダ許可リスト |
 | ブラウザの CSP | `default-src 'none'`、`script-src 'self'`（eval・inline 不可）、`style-src 'self' 'unsafe-inline'`（後述） |
 
@@ -463,6 +449,28 @@ hub はセッションの `console.sock` へ `{"type":"ui"}` として接続し�
 - **ブラウザの権限 = そのセッションの操作権:** 認証された閲覧者は、そのセッションの承認判断と端末入力を行えます（ローカルの承認コンソールと同等）。したがって URL/Cookie の漏洩はセッションの乗っ取りに等しく、Tailscale のネットワーク境界とワンタイム URL が主要な防御です。
 - **VM の攻撃面は増えない:** hub はホスト側で完結し、VM からの新しい経路や権限を追加しません。既存の `console.sock` と tmux を読むだけです。
 - **非特権:** hub も他のホスト側処理と同様に非 root で動作します。
+
+## Discord Bot 承認: ホスト側ブリッジで Discord API v10 と Gateway を使う
+
+`discord` 設定があるとき、`quagent run` は承認コンソール (`internal/console`) の `ApprovalObserver` に `internal/notify` の Bridge を登録します。Bridge は承認待ちの発生・更新・決着を非同期キューで受け取り、ホスト側から Discord Bot として投稿・編集します。Bot を設定しない場合は従来どおり承認コンソールだけで動作します。
+
+- **接続先の既定は本物の Discord:** API の基点は既定で `https://discord.com/api/v10` です。noticord などの Discord 互換サービスは `api_base_url` を明示したときだけ使います。実装は Discord 公式 API v10 / Gateway v10 の仕様に合わせ、互換サービス固有の癖は quagent 側で吸収しません。
+- **投稿と編集:** 承認依頼は embed (`title` / `description` / `color`) と action row のボタン (`type: 2`, `style: 3/4/2`) で投稿します。ボタンの `custom_id` は推測できない 64bit nonce (`qg:<nonce>:<action>`) とし、Bot が投稿したチャンネル ID 以外の interaction は無視します。決着時は `PATCH /channels/{channel_id}/messages/{message_id}` で結果を追記し、`components: []` を明示してボタンを消します。
+- **interaction の応答:** ボタン押下は `POST /interactions/{id}/{token}/callback` (Bot 認証ヘッダなし) に `type: 6` (DEFERRED_UPDATE_MESSAGE) を返し、結果の編集はメッセージ編集で行います。質問ボタンは `type: 9` (MODAL) を返します。モーダル送信 (`type: 5`, `data.custom_id`, `data.components[].components[].value`) は回答を取り出して承認フローへ渡し、`type: 4` ephemeral で受領を返します。`channel_id` が投稿先と違う interaction は処理しません。
+- **承認種別:** 接続先申請とヘッダ緩和は承認 (今回のみ) / 拒否 / 質問に対応し、質問はモーダルで受けます。PR 作成・Docker イメージ取得・クリップボード・パッケージ一括取得は承認 / 拒否に対応します (バッチのメタデータ参照はこの run 中の許可、通常バッチは今回のみ)。バッチは合流で表示内容が変わるたびに `BatchRevision` と nonce を更新し、古い版の承認を拒否します。
+- **コンソールとの並立と後着無効:** Discord からの判断は `console.Server.ApplyDecision` を通して既存の `access.Manager` の `claim`/settle と各承認キューへ渡します。コンソールと Discord のどちらが先でも、決着済みの申請に対する後着は `applied=false` となり、Discord には「既に処理済み」の ephemeral 応答を返します。決着時は nonce を無効化してから結果を編集するため、編集前に押された旧ボタンも二重決着しません。
+- **秘密の隔離:** Bot トークンは `bot_token_env` / `bot_token_file` / `bot_token_command` でホスト側だけが取り出し、VM には渡しません。ログには接続先とチャンネル ID だけを出し、トークンを含みません。interaction callback の URL に含まれる interaction token も、エラー文字列から URL 層を剥がして出しません。
+- **Gateway クライアント:** `internal/notify/gateway.go` と `internal/ws` の最小クライアント実装で、`GET /gateway/bot` の URL を `v=10&encoding=json` に正規化して接続します。Identify (`intents: 0`)、Heartbeat (op 1/11、未 ACK で切断)、Resume (op 6)、Reconnect (op 7)、Invalid Session (op 9)、READY の `resume_gateway_url` を使った再接続と指数バックオフを行います。WebSocket クライアントはフレームをマスクし、サーバーからのマスク付きフレームを拒否します。
+- **入力の無害化と上限:** VM 由来の文字列 (理由・ドメイン・PR 本文・クリップボード・質問の回答) は embed へ載せる前に制御文字・Bidi を `\u` 表記に無害化します。embed は title 250 ルーン・description 3900 ルーン以内 (結果が切り詰められないよう本文側を先に収めます)、モーダル入力は 500 ルーン以内です。同時に追跡する承認状態は 128 件、投稿・編集の試行は 3 回、HTTP は 10 秒タイムアウト・応答 1 MiB 上限、429 は `retry_after` を最大 5 秒待って再試行します。Gateway の読み込み上限は 1 MiB です。
+
+### noticord 実物との E2E と仕様差
+
+本物の Discord には結合テストできないため、Discord 互換サービスの noticord をテスト用 DB・テスト用 Bot トークンで起動して通し検証する E2E を別枠で用意しています (`e2e/noticord_test.go`、build tag `e2e`、`scripts/e2e-noticord.sh`、手順は [development.md](development.md#e2e-noticord-実物との-discord-承認フロー))。
+
+検証した noticord (`6c1539abaff914f7025033407c74d5b371786caa`) には、quagent の実装とは別に次の仕様差がありました。
+
+- noticord のクライアント API (`POST /api/messages/{id}/interact`) は `MESSAGE_COMPONENT` (type 3) の interaction しか作れず、モーダル送信 (`MODAL_SUBMIT`, type 5) を送れません。PWA もモーダルを表示しません。
+- このため E2E では noticord の一時コピーにテスト用の `type: 5` クライアント経路を足すパッチ (`e2e/noticord-modal-submit.patch`) を当てて実行します。quagent 側は Discord 公式仕様の type 5 のまま実装しており、noticord の癖に合わせた分岐はありません。noticord 側のクライアント API が type 5 に対応したらパッチは不要になります。
 
 ## 環境構築手順のコード化: レシピディレクトリによるベースイメージ管理
 

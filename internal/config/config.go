@@ -66,6 +66,10 @@ type Config struct {
 	// VM を提供する) の設定。未指定なら環境変数 TS_AUTHKEY と
 	// ~/.ssh/authorized_keys を使う。
 	Remote *RemotePolicy `json:"remote,omitempty"`
+	// Discord は Discord Bot による承認操作の設定。未指定なら承認コンソールだけで動く。
+	// 既定の接続先は本物の Discord API で、noticord などの Discord 互換サービスは
+	// api_base_url を設定したときだけ使う。
+	Discord *DiscordPolicy `json:"discord,omitempty"`
 	// NotifyCommand は承認待ちが発生したときにホスト側で実行するコマンド (引数の
 	// 配列)。シェルを介さず直接実行する。未指定なら通知しない。
 	NotifyCommand []string `json:"notify_command,omitempty"`
@@ -233,11 +237,9 @@ type HubPolicy struct {
 	Listen string `json:"listen,omitempty"`
 	// Port は Listen が "tailscale" のときのポート (既定: DefaultHubPort)。
 	Port int `json:"port,omitempty"`
-	// BaseURL は外部から見た基点 (通知の URL と Host 検査に使う)。未指定なら
+	// BaseURL は外部から見た基点 (URL 生成と Host 検査に使う)。未指定なら
 	// "http://<bind host>:<port>"。tailscale serve 等で HTTPS を前置する場合は指定する。
 	BaseURL string `json:"base_url,omitempty"`
-	// Notify は Discord Webhook 通知の設定。
-	Notify HubNotify `json:"notify,omitempty"`
 }
 
 // IsEnabled は hub を起動するかどうかを返す (既定: false)。
@@ -259,37 +261,103 @@ func (p *HubPolicy) ListenResolved() string {
 	return p.Listen
 }
 
-// HubNotify は Discord Webhook 通知の設定。
-type HubNotify struct {
-	// Webhook の取り出し方。どれか 1 つを指定する (providers の秘密と同じ書式)。
-	DiscordWebhookEnv     string   `json:"discord_webhook_env,omitempty"`
-	DiscordWebhookFile    string   `json:"discord_webhook_file,omitempty"`
-	DiscordWebhookCommand []string `json:"discord_webhook_command,omitempty"`
-	// OnSessionStart はセッション開始を通知する (既定: true)。
-	OnSessionStart *bool `json:"on_session_start,omitempty"`
-	// OnApproval は承認ダイアログの発生を通知する (既定: true)。
-	OnApproval *bool `json:"on_approval,omitempty"`
-	// OnReissue はアクセス URL の再発行を通知する (既定: true)。
-	OnReissue *bool `json:"on_reissue,omitempty"`
+// DefaultDiscordAPIBaseURL は本物の Discord API v10 の基点。
+const DefaultDiscordAPIBaseURL = "https://discord.com/api/v10"
+
+// DiscordPolicy は Discord Bot で承認依頼を投稿し、ボタン・モーダルで判断を
+// 受け取る設定。Bot トークンはホスト側だけで使い、VM には渡さない。
+// 既定の接続先は本物の Discord API。noticord のような Discord 互換サービスを
+// 使うときだけ api_base_url を明示する。
+type DiscordPolicy struct {
+	// Bot トークンの取り出し方 (providers の秘密と同じ書式)。どれか 1 つを指定する。
+	BotTokenEnv     string   `json:"bot_token_env,omitempty"`
+	BotTokenFile    string   `json:"bot_token_file,omitempty"`
+	BotTokenCommand []string `json:"bot_token_command,omitempty"`
+	// ChannelID は承認依頼を投稿するテキストチャンネルの ID。
+	ChannelID string `json:"channel_id,omitempty"`
+	// APIBaseURL は Discord API v10 の基点。空なら DefaultDiscordAPIBaseURL。
+	// 例: noticord は "http://127.0.0.1:8080/api/v10"。
+	APIBaseURL string `json:"api_base_url,omitempty"`
 }
 
-// Webhook は Discord Webhook の URL を取り出す。未設定なら空文字列を返す。
-func (n HubNotify) Webhook() (string, error) {
-	if n.DiscordWebhookEnv == "" && n.DiscordWebhookFile == "" && len(n.DiscordWebhookCommand) == 0 {
-		return "", nil
+// Configured は Discord Bot 連携を設定しているかを返す。
+func (p *DiscordPolicy) Configured() bool {
+	if p == nil {
+		return false
 	}
-	p := Provider{SecretEnv: n.DiscordWebhookEnv, SecretFile: n.DiscordWebhookFile, SecretCommand: n.DiscordWebhookCommand}
-	return p.Secret()
+	return p.hasTokenSource() || p.ChannelIDResolved() != ""
 }
 
-// NotifyOnSessionStart はセッション開始通知が有効かを返す (既定: true)。
-func (n HubNotify) NotifyOnSessionStart() bool { return boolDefault(n.OnSessionStart, true) }
+func (p *DiscordPolicy) hasTokenSource() bool {
+	return p != nil && (p.BotTokenEnv != "" || p.BotTokenFile != "" || len(p.BotTokenCommand) > 0)
+}
 
-// NotifyOnApproval は承認通知が有効かを返す (既定: true)。
-func (n HubNotify) NotifyOnApproval() bool { return boolDefault(n.OnApproval, true) }
+// ChannelIDResolved は投稿先チャンネル ID を返す (前後の空白を除く)。
+func (p *DiscordPolicy) ChannelIDResolved() string {
+	if p == nil {
+		return ""
+	}
+	return strings.TrimSpace(p.ChannelID)
+}
 
-// NotifyOnReissue はアクセス URL 再発行の通知が有効かを返す (既定: true)。
-func (n HubNotify) NotifyOnReissue() bool { return boolDefault(n.OnReissue, true) }
+// BaseURLResolved は Discord API の基点 URL を返す (未指定なら本物の Discord)。
+func (p *DiscordPolicy) BaseURLResolved() string {
+	if p != nil {
+		if u := strings.TrimRight(strings.TrimSpace(p.APIBaseURL), "/"); u != "" {
+			return u
+		}
+	}
+	return DefaultDiscordAPIBaseURL
+}
+
+// BotToken は Bot トークンをホスト側で取り出す。
+func (p *DiscordPolicy) BotToken() (string, error) {
+	if !p.hasTokenSource() {
+		return "", fmt.Errorf("bot_token_env / bot_token_file / bot_token_command のどれかが必要")
+	}
+	prov := Provider{SecretEnv: p.BotTokenEnv, SecretFile: p.BotTokenFile, SecretCommand: p.BotTokenCommand}
+	s, err := prov.Secret()
+	if err != nil {
+		return "", fmt.Errorf("Discord の Bot トークンを取得できない: %w", err)
+	}
+	return s, nil
+}
+
+func (p *DiscordPolicy) validate() error {
+	if p == nil {
+		return nil
+	}
+	if !p.hasTokenSource() && p.ChannelIDResolved() == "" {
+		return nil
+	}
+	if !p.hasTokenSource() {
+		return fmt.Errorf("discord: channel_id を指定するなら bot_token_env / bot_token_file / bot_token_command のどれかが必要")
+	}
+	if p.ChannelIDResolved() == "" {
+		return fmt.Errorf("discord: bot トークンの取り出し方を指定するなら channel_id が必要")
+	}
+	if strings.ContainsAny(p.ChannelIDResolved(), " /\\?&=#") {
+		return fmt.Errorf("discord: channel_id が不正: %q", p.ChannelID)
+	}
+	for _, r := range p.ChannelIDResolved() {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("discord: channel_id に制御文字は使えない")
+		}
+	}
+	if len(p.BotTokenCommand) > 0 && p.BotTokenCommand[0] == "" {
+		return fmt.Errorf("discord: bot_token_command の先頭要素が空")
+	}
+	if p.APIBaseURL != "" {
+		u, err := url.Parse(strings.TrimSpace(p.APIBaseURL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("discord: api_base_url が不正: %q", p.APIBaseURL)
+		}
+		if u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("discord: api_base_url に userinfo / query / fragment は使えない")
+		}
+	}
+	return nil
+}
 
 func boolDefault(p *bool, def bool) bool {
 	if p == nil {
@@ -540,6 +608,9 @@ func (c *Config) validate() error {
 		if strings.ContainsRune(arg, '\x00') {
 			return fmt.Errorf("notify_command に NUL 文字は使えません")
 		}
+	}
+	if err := c.Discord.validate(); err != nil {
+		return err
 	}
 	return nil
 }

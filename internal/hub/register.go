@@ -212,7 +212,6 @@ func (s *Server) handleRegister(c net.Conn) {
 		return
 	}
 	s.logf("セッションを登録: %s (%s)", sess.Name, sess.Agent)
-	s.notifySessionStart(sess, url)
 
 	// 接続が切れるまで保持する (切断 = 解除)。run からのデータは再発行要求だけ。
 	for {
@@ -241,7 +240,6 @@ func (s *Server) reissue(sess *Session) (string, error) {
 		return "", err
 	}
 	s.logf("セッションのアクセス URL を再発行: %s", sess.Name)
-	s.notifyReissue(sess, url)
 	return url, nil
 }
 

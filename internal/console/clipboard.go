@@ -92,21 +92,20 @@ func (s *Server) onClipboard(m Msg) {
 	s.broadcast(clipMsg(c))
 }
 
-func (s *Server) clipDecide(id int, ok bool) {
+func (s *Server) clipDecide(id int, ok bool) bool {
 	if ok {
-		s.clipSettle(id, true, "コピーした")
-	} else {
-		s.clipSettle(id, false, "拒否")
+		return s.clipSettle(id, true, "コピーした")
 	}
+	return s.clipSettle(id, false, "拒否")
 }
 
 // clipSettle はクリップボードの確認を決着させ、許可なら host のクリップボードに入れる。
-func (s *Server) clipSettle(id int, ok bool, text string) {
+func (s *Server) clipSettle(id int, ok bool, text string) bool {
 	s.mu.Lock()
 	c := s.clip.pending
 	if c == nil || c.id != id {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	s.clip.pending = nil
 	c.timer.Stop()
@@ -127,6 +126,7 @@ func (s *Server) clipSettle(id int, ok bool, text string) {
 		status = access.Approved
 	}
 	s.broadcast(Msg{Type: "clipsettled", ID: id, Status: status, Text: text})
+	return true
 }
 
 // TmuxClipboard は tmux のバッファに入れ、tmux の set-clipboard の設定に従って
