@@ -48,11 +48,14 @@ import (
 type runOpts struct {
 	Repo string
 	// Repos は複数リポジトリを横並びに渡すときの指定。空なら Repo を使う。
-	Repos  []string
-	Recipe string
-	CPUs   int
-	MemMiB int
-	Allow  []string
+	Repos []string
+	// RemoteRepos はリモートリポジトリの URL (--remote-repo の繰り返し)。
+	// 配置はローカルの複数リポジトリと同じ (単一なら /work、複数なら /work/<Name>)。
+	RemoteRepos []string
+	Recipe      string
+	CPUs        int
+	MemMiB      int
+	Allow       []string
 	// Interactive は端末から使うとき true。tmux でエージェントと承認コンソールを開く。
 	Interactive bool
 	// MountTmp は host の repo の .tmp と VM の /work/.tmp を受け渡す (tmpdisk.go)。
@@ -288,23 +291,30 @@ func run(o runOpts) error {
 			return fmt.Errorf("codex のサブスクリプションを使えない: %w", err)
 		}
 	}
-	targets, err := resolveRepoTargets(o.repoInputs(), o.Copy)
+	remoteURLs, err := remoteRepoInputs(o, cfg)
 	if err != nil {
 		return err
 	}
-	multi := len(targets) > 1
-	repo := targets[0].Host
-	repoLabel := repo
-	repoName := targets[0].Name
-	hostPaths := make([]string, len(targets))
-	targetNames := make([]string, len(targets))
-	for i, t := range targets {
-		hostPaths[i] = t.Host
-		targetNames[i] = t.Name
-	}
-	if multi {
-		repoLabel = strings.Join(hostPaths, ", ")
-		repoName = strings.Join(targetNames, "+")
+	remoteRepoMode := len(remoteURLs) > 0
+	var remoteSpecs []remoteRepoSpec
+	var targets []repoTarget
+	if remoteRepoMode {
+		if err := validateRemoteRepoUse(o); err != nil {
+			return err
+		}
+		var allowed []string
+		if cfg.RemoteRepos != nil {
+			allowed = cfg.RemoteRepos.AllowedHosts
+		}
+		remoteSpecs, err = resolveRemoteRepos(remoteURLs, allowed)
+		if err != nil {
+			return err
+		}
+	} else {
+		targets, err = resolveRepoTargets(o.repoInputs(), o.Copy)
+		if err != nil {
+			return err
+		}
 	}
 	img, err := image.Latest(o.Recipe)
 	if err != nil {
@@ -350,14 +360,6 @@ func run(o runOpts) error {
 		return err
 	}
 	defer lock.Close()
-	// ctl (quagent ctl list / watch) が run を特定できるようにする。古い run には
-	// meta.json が無いので、ctl 側は無くても動くこと。
-	if err := writeRunMeta(work, runMeta{
-		ID: id, Name: repoName, Repo: repoLabel, Repos: hostPaths, Agent: o.Agent,
-		Tmux: "quagent-" + filepath.Base(work), PID: os.Getpid(),
-	}); err != nil {
-		logf("meta.json を書けない (ctl list で名前などが出ない): %v", err)
-	}
 	// 終了時の選択で「ログを残さない」にしたとき true にする
 	discardLogs := false
 	defer func() {
@@ -370,6 +372,38 @@ func run(o runOpts) error {
 		os.RemoveAll(work)
 		logf("VM を破棄した (ログ: %s)", filepath.Join(paths.LogsDir(), filepath.Base(work)))
 	}()
+	if remoteRepoMode {
+		prepared, cleanup, err := prepareRemoteRepos(remoteSpecs, work)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		targets, err = remoteRepoTargets(prepared)
+		if err != nil {
+			return err
+		}
+	}
+	multi := len(targets) > 1
+	repoLabel := targets[0].Display()
+	repoName := targets[0].Name
+	hostPaths := make([]string, len(targets))
+	targetNames := make([]string, len(targets))
+	for i, t := range targets {
+		hostPaths[i] = t.Display()
+		targetNames[i] = t.Name
+	}
+	if multi {
+		repoLabel = strings.Join(hostPaths, ", ")
+		repoName = strings.Join(targetNames, "+")
+	}
+	// ctl (quagent ctl list / watch) が run を特定できるようにする。古い run には
+	// meta.json が無いので、ctl 側は無くても動くこと。
+	if err := writeRunMeta(work, runMeta{
+		ID: id, Name: repoName, Repo: repoLabel, Repos: hostPaths, Agent: o.Agent,
+		Tmux: "quagent-" + filepath.Base(work), PID: os.Getpid(),
+	}); err != nil {
+		logf("meta.json を書けない (ctl list で名前などが出ない): %v", err)
+	}
 	var tmpDir string
 	var disks []vm.DataDisk
 	var workImg string
@@ -817,7 +851,7 @@ runcmd:
 		// カード冒頭に出すリポジトリは origin の URL (取れなければ名前) を使う。
 		cardRepos := make([]string, 0, len(targets))
 		for _, t := range targets {
-			cardRepos = append(cardRepos, repoDisplayName(t.Host))
+			cardRepos = append(cardRepos, t.DisplayName())
 		}
 		bridge := notifyhub.StartBridge(notifyhub.BridgeConfig{
 			Socket: paths.DiscordHubSocket(),
@@ -986,7 +1020,18 @@ runcmd:
 		}
 	} else {
 		for _, t := range targets {
-			logf("repo を %s へコピー: %s", t.GuestPath, t.Host)
+			logf("repo を %s へコピー: %s", t.GuestPath, t.Display())
+			if t.Remote != nil {
+				if err := copyRemoteRepoTo(g, *t.Remote, t.GuestPath, markKey); err != nil {
+					return err
+				}
+				// bundle は取り込み済みなので消す。mirror は PR の作成で使うので
+				// cleanup (run の終わり) まで残す。
+				if err := os.Remove(t.Remote.Bundle); err != nil && !os.IsNotExist(err) {
+					logf("リモートの bundle を片付けられなかった (%s): %v", t.Remote.Bundle, err)
+				}
+				continue
+			}
 			if err := copyRepoTo(g, t.Host, t.GuestPath, work, markKey, o.LocalHead); err != nil {
 				return err
 			}
@@ -1861,6 +1906,13 @@ func copyRepoTo(g vmGuest, repo, guestDir, work, markKey string, localHead bool)
 	if err != nil {
 		return err
 	}
+	return copyBundleTo(g, bundle, guestDir, src, dst, checkout, shallow, markKey, name, email)
+}
+
+// copyBundleTo は host の git bundle を VM の guestDir へ取り込み、checkout する。
+// bundle は /tmp/repo.bundle へ流し込み、取り込み後に消す。捨て鍵の転送と
+// git の利用者設定もここで行う (ローカル repo とリモート repo で共通)。
+func copyBundleTo(g vmGuest, bundle, guestDir, src, dst, checkout string, shallow []byte, markKey, name, email string) error {
 	f, err := os.Open(bundle)
 	if err != nil {
 		return err
@@ -1886,6 +1938,28 @@ func copyRepoTo(g vmGuest, repo, guestDir, work, markKey string, localHead bool)
 	}
 	// コミットは利用者の名前で作り (host と同じ user.name / user.email)、run ごとの
 	// 捨て鍵で署名して「VM で作った」印にする。利用者の鍵での署名は PR 化のときに host で行う。
+	script := "set -e\n" + guestGitIdentityScript(name, email) + repoImportScript("/tmp/repo.bundle", guestDir, name, email, shallow, src, dst, checkout)
+	if out, err := g.sh(script, nil); err != nil {
+		return fmt.Errorf("VM 内での取り込みに失敗 (%s): %v: %s", guestDir, err, out)
+	}
+	return nil
+}
+
+// guestGitIdentityScript は VM の git に利用者の名前と捨て鍵の署名設定を入れる。
+func guestGitIdentityScript(name, email string) string {
+	return `git config --global user.name ` + shellQuote(name) + `
+git config --global user.email ` + shellQuote(email) + `
+git config --global gpg.format ssh
+git config --global user.signingkey ~/.ssh/quagent-mark
+git config --global gpg.ssh.allowedSignersFile ~/.ssh/quagent-allowed-signers
+git config --global commit.gpgsign true
+git config --global tag.gpgsign false
+`
+}
+
+// repoImportScript は VM の guestDir に bundle を取り込んで checkout する
+// シェルの断片。ローカル repo とリモート repo の両方で同じ経路を使う。
+func repoImportScript(bundle, guestDir, name, email string, shallow []byte, src, dst, checkout string) string {
 	shallowCmd := ""
 	if len(shallow) > 0 {
 		shallowCmd = "printf '%s' " + shellQuote(string(shallow)) + " > .git/shallow\n"
@@ -1894,25 +1968,13 @@ func copyRepoTo(g vmGuest, repo, guestDir, work, markKey string, localHead bool)
 	if guestDir != "/work" {
 		enter = "mkdir -p " + shellQuote(guestDir) + "\ncd " + shellQuote(guestDir)
 	}
-	script := `set -e
-git config --global user.name ` + shellQuote(name) + `
-git config --global user.email ` + shellQuote(email) + `
-git config --global gpg.format ssh
-git config --global user.signingkey ~/.ssh/quagent-mark
-git config --global gpg.ssh.allowedSignersFile ~/.ssh/quagent-allowed-signers
-git config --global commit.gpgsign true
-git config --global tag.gpgsign false
-` + enter + `
+	return enter + `
 git init -q -b quagent-init
 git config user.name ` + shellQuote(name) + `
 git config user.email ` + shellQuote(email) + `
-` + shallowCmd + `git fetch -q /tmp/repo.bundle '+refs/remotes/*:refs/remotes/*' ` + shellQuote("+"+src+":"+dst) + `
+` + shallowCmd + `git fetch -q ` + shellQuote(bundle) + ` '+refs/remotes/*:refs/remotes/*' ` + shellQuote("+"+src+":"+dst) + `
 git checkout -q ` + checkout + `
-rm /tmp/repo.bundle`
-	if out, err := g.sh(script, nil); err != nil {
-		return fmt.Errorf("VM 内での取り込みに失敗 (%s): %v: %s", guestDir, err, out)
-	}
-	return nil
+rm ` + shellQuote(bundle)
 }
 
 // shallowBoundary は repo が shallow clone のとき境界コミットの一覧 (.git/shallow)
