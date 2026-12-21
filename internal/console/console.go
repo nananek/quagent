@@ -32,6 +32,10 @@ type Msg struct {
 	Domains  []string `json:"domains,omitempty"`
 	Reason   string   `json:"reason,omitempty"`
 	Deadline string   `json:"deadline,omitempty"`
+	// DeadlineUnix は Deadline と同じ期限を UNIX 秒で持つ。Discord の
+	// 時刻マークアップ (<t:UNIX:R>) のように、表示側が時刻そのものを
+	// 必要とするときに使う (旧来の UI 向けに Deadline も従来どおり残す)。
+	DeadlineUnix int64 `json:"deadline_unix,omitempty"`
 
 	Status   access.Status `json:"status,omitempty"`
 	Kind     access.Kind   `json:"kind,omitempty"`
@@ -557,18 +561,21 @@ func (s *Server) register(cl *client) {
 }
 
 func requestMsg(r *access.Request) Msg {
+	deadline := r.Created.Add(access.DecisionTimeout)
 	return Msg{Type: "request", ID: r.ID, Domains: r.Domains, Reason: r.Reason,
-		Deadline: r.Created.Add(access.DecisionTimeout).Format("15:04:05")}
+		Deadline: deadline.Format("15:04:05"), DeadlineUnix: deadline.Unix()}
 }
 
 func relaxRequestMsg(r *access.RelaxRequest) Msg {
+	deadline := r.Created.Add(access.DecisionTimeout)
 	return Msg{Type: "relaxrequest", ID: r.ID,
 		RelaxHost:    r.Relaxation.Host,
 		RelaxHeaders: r.Relaxation.Headers,
 		RelaxMethods: r.Relaxation.Methods,
 		AllowBody:    r.Relaxation.AllowBody,
 		Reason:       r.Reason,
-		Deadline:     r.Created.Add(access.DecisionTimeout).Format("15:04:05")}
+		Deadline:     deadline.Format("15:04:05"),
+		DeadlineUnix: deadline.Unix()}
 }
 
 // AskPR は PR の作成を承認コンソールに諮り、承認されるまで待つ。拒否・時間切れ・
@@ -629,9 +636,10 @@ func (s *Server) settlePR(id int, status access.Status) bool {
 }
 
 func prRequestMsg(r *prRequest) Msg {
+	deadline := r.created.Add(access.DecisionTimeout)
 	return Msg{Type: "prrequest", ID: r.id, Repo: r.info.Repo, Branch: r.info.Branch, Base: r.info.Base,
 		Title: r.info.Title, Body: r.info.Body, Draft: r.info.Draft,
-		Deadline: r.created.Add(access.DecisionTimeout).Format("15:04:05")}
+		Deadline: deadline.Format("15:04:05"), DeadlineUnix: deadline.Unix()}
 }
 
 // AskDockerDownload は Docker イメージのキャッシュ取得を承認コンソールに諮り、承認されるまで待つ。
@@ -691,13 +699,15 @@ func (s *Server) settleDocker(id int, status access.Status) bool {
 }
 
 func dockerRequestMsg(r *dockerRequest) Msg {
+	deadline := r.created.Add(access.DecisionTimeout)
 	return Msg{
 		Type:             "dockerrequest",
 		ID:               r.id,
 		DockerRegistry:   r.info.Registry,
 		DockerRepository: r.info.Repository,
 		DockerReference:  r.info.Reference,
-		Deadline:         r.created.Add(access.DecisionTimeout).Format("15:04:05"),
+		Deadline:         deadline.Format("15:04:05"),
+		DeadlineUnix:     deadline.Unix(),
 	}
 }
 
@@ -923,6 +933,7 @@ func (s *Server) settleBatch(id int, status access.Status, kind access.Kind, rev
 }
 
 func batchRequestMsg(r *batchRequest) Msg {
+	deadline := r.created.Add(access.DecisionTimeout)
 	return Msg{
 		Type:           "batchrequest",
 		ID:             r.id,
@@ -930,7 +941,8 @@ func batchRequestMsg(r *batchRequest) Msg {
 		BatchItems:     r.info.Items,
 		BatchMetadata:  r.metadata,
 		BatchRevision:  r.revision,
-		Deadline:       r.created.Add(access.DecisionTimeout).Format("15:04:05"),
+		Deadline:       deadline.Format("15:04:05"),
+		DeadlineUnix:   deadline.Unix(),
 	}
 }
 

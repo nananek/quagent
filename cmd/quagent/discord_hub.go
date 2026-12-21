@@ -47,9 +47,10 @@ func cmdDiscordHub(args []string) error {
 		sock = paths.DiscordHubSocket()
 	}
 	srv, err := notifyhub.New(notifyhub.Config{
-		Socket: sock,
-		Bot:    bot,
-		Logger: func(s string) { logf("%s", s) },
+		Socket:         sock,
+		Bot:            bot,
+		Logger:         func(s string) { logf("%s", s) },
+		SplitLongCards: cfg.Discord.SplitLongCards,
 	})
 	if err != nil {
 		return err

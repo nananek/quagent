@@ -288,6 +288,13 @@ func (b *Bot) EditMessage(ctx context.Context, messageID string, payload any) er
 	return err
 }
 
+// DeleteMessage は分割して投稿した続きのメッセージを削除する。
+func (b *Bot) DeleteMessage(ctx context.Context, messageID string) error {
+	path := "/channels/" + url.PathEscape(b.channelID) + "/messages/" + url.PathEscape(messageID)
+	_, err := b.doJSON(ctx, http.MethodDelete, path, nil, true)
+	return err
+}
+
 // InteractionCallback は interaction への応答を送る。interaction token は
 // URL に含まれるため、エラーに URL を出さない。
 func (b *Bot) InteractionCallback(ctx context.Context, interactionID, token string, payload any) error {

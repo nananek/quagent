@@ -388,6 +388,11 @@ type DiscordPolicy struct {
 	// APIBaseURL は Discord API v10 の基点。空なら DefaultDiscordAPIBaseURL。
 	// 例: noticord は "http://127.0.0.1:8080/api/v10"。
 	APIBaseURL string `json:"api_base_url,omitempty"`
+	// SplitLongCards は承認カードの本文が 1 通に収まらないとき、省略せずに
+	// 続きのメッセージへ分割して投稿する。既定 (false) は分割せず、省略
+	// 記号と閉じフェンスで省略したことを明示する。本家 Discord のように
+	// 1 通の上限が硬い相手向けに選べる。
+	SplitLongCards bool `json:"split_long_cards,omitempty"`
 }
 
 // Configured は Discord Bot 連携を設定しているかを返す。

@@ -49,8 +49,9 @@ func preview(data []byte) string {
 }
 
 func clipMsg(c *clipReq) Msg {
+	deadline := c.created.Add(clipTimeout)
 	return Msg{Type: "clip", ID: c.id, Text: preview(c.data), Size: len(c.data),
-		Deadline: c.created.Add(clipTimeout).Format("15:04:05")}
+		Deadline: deadline.Format("15:04:05"), DeadlineUnix: deadline.Unix()}
 }
 
 // onClipboard は __attach から届いた OSC 52 を処理する。
