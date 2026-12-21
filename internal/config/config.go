@@ -66,6 +66,9 @@ type Config struct {
 	// VM を提供する) の設定。未指定なら環境変数 TS_AUTHKEY と
 	// ~/.ssh/authorized_keys を使う。
 	Remote *RemotePolicy `json:"remote,omitempty"`
+	// RemoteRepos はリモートリポジトリから VM をスポーンするときの許可ホストと
+	// 既定のリモート一覧。allowed_hosts が空ならリモートスポーン自体を許可しない。
+	RemoteRepos *RemoteReposPolicy `json:"remote_repos,omitempty"`
 	// Discord は Discord Bot による承認操作の設定。未指定なら承認コンソールだけで動く。
 	// 既定の接続先は本物の Discord API で、noticord などの Discord 互換サービスは
 	// api_base_url を設定したときだけ使う。
@@ -1003,6 +1006,20 @@ func expandHome(p string) string {
 		return filepath.Join(home, rest)
 	}
 	return p
+}
+
+// RemoteReposPolicy はリモートリポジトリから VM をスポーンする設定。
+// ホストが clone してよい remote を allowed_hosts で制限し、urls に並べた
+// リモートを CLI の --remote-repo 省略時の既定にする。
+type RemoteReposPolicy struct {
+	// AllowedHosts は clone を許可するホスト (必要ならリポジトリの接頭辞まで)。
+	// 例: "github.com", "gitea.example.com:8443", "github.com/org/repo"。
+	// 大文字小文字・末尾のスラッシュや .git・既定ポート (22/443/80) の有無は
+	// 同じものとして照合する。file:// の remote は "file:///path/prefix" の
+	// ように明示した場合だけ許可する。空ならリモートスポーンを拒否する。
+	AllowedHosts []string `json:"allowed_hosts,omitempty"`
+	// URLs は --remote-repo を省略したときに使うリモート URL の一覧。
+	URLs []string `json:"urls,omitempty"`
 }
 
 // RemotePolicy は remote agent モードのホスト側 Tailscale / SSH 設定。

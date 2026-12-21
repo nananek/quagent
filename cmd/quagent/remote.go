@@ -346,6 +346,15 @@ func repoDisplayName(path string) string {
 		return v.(string)
 	}
 	name := filepath.Base(path)
+	if looksLikeRemoteURL(path) {
+		// meta.json にはリモートスポーンの表示用 URL を入れる。ホストの一時領域の
+		// パスは見せず、資格情報も落とす。
+		if url := stripURLCredentials(strings.TrimSpace(path)); url != "" {
+			name = url
+		}
+		repoDisplayCache.Store(path, name)
+		return name
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "git", "-C", path, "remote", "get-url", "origin").Output()
@@ -358,6 +367,17 @@ func repoDisplayName(path string) string {
 	return name
 }
 
+// looksLikeRemoteURL は git の remote URL (scheme://... か scp 形式の user@host:path)
+// かを返す。ローカルのパスと区別する。
+func looksLikeRemoteURL(s string) bool {
+	if strings.Contains(s, "://") {
+		return true
+	}
+	at := strings.Index(s, "@")
+	colon := strings.Index(s, ":")
+	return at > 0 && colon > at && !strings.Contains(s[:at], "/")
+}
+
 // stripURLCredentials は URL のユーザー情報 (user:pass@) を除く。
 // git@github.com:owner/repo.git のような scp 形式はそのまま返す。
 func stripURLCredentials(url string) string {
@@ -366,9 +386,15 @@ func stripURLCredentials(url string) string {
 		return url
 	}
 	rest := url[i+3:]
-	at := strings.LastIndex(rest, "@")
 	slash := strings.Index(rest, "/")
-	if at < 0 || (slash >= 0 && at > slash) {
+	authority := rest
+	if slash >= 0 {
+		authority = rest[:slash]
+	}
+	// ユーザー情報はホスト部 (最初の / まで) にしか無い。パスに @ を含む URL で
+	// LastIndex を使うと資格情報を落とし損ねる。
+	at := strings.LastIndex(authority, "@")
+	if at < 0 {
 		return url
 	}
 	return url[:i+3] + rest[at+1:]

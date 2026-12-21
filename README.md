@@ -10,7 +10,7 @@ quagent は、外向き通信をホスト側で厳格に遮断した使い捨て
 - [動作環境](#動作環境)
 - [インストール](#インストール)
 - [基本操作](#基本操作)
-- [実行モード](#実行モード)（本番コピー / remote agent / Web 遠隔操作）
+- [実行モード](#実行モード)（本番コピー / リモートリポジトリ / remote agent / Web 遠隔操作）
 - [LLM 接続](#llm-接続)
 - [外部通信と承認](#外部通信と承認)
 - [セキュリティ機能](#セキュリティ機能)
@@ -169,6 +169,37 @@ TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコー
 - `tailscale` ノード名は `quagent-<run id>` の形になり、起動ログと上部ペインに `ssh agent@<node>.<tailnet>.ts.net` が表示されます。
 - `auth_key_command` で `pass` などから都度取り出すこともできます。OAuth クライアントからの auth key 発行には現在対応していません。
 - remote agent から通常のエージェントへ切り替えると同じ VM は使えますが、remote への切り替えは VM 起動時に選んだ場合のみです。
+
+### リモートリポジトリ（`--remote-repo`）
+
+`--remote-repo` に URL を渡すと、ホスト側で clone してから VM へ渡します（既定はカレントディレクトリのローカルリポジトリ）。clone はホストの git 設定（credential helper など）のままホストで行い、VM へは git bundle だけを渡すので、ホストの資格情報は VM に入りません。
+
+```sh
+quagent run --remote-repo https://github.com/org/app.git \
+            --remote-repo git@github.com:org/lib.git
+```
+
+- **配置:** 1 つだけなら従来どおり `/work` 直下に、複数なら `/work/<名前>` に横並びに置きます（ローカルで `--repo` を複数指定したときと同じ並びです）。PR を作る場合は `create_pull_request` の `repo`（remote agent の CLI は `quagent pr create --repo`）でディレクトリ名を指定します。
+- **許可ホスト（必須）:** 設定ファイルの `remote_repos.allowed_hosts` が空なら、リモートからのスポーン自体を拒否します。`--remote-repo` と `--repo` は併用できません。
+- **取得する ref:** v1 では各リモートの既定ブランチ（`origin/HEAD`）だけを bundle に載せます。`--local-head` とリモートの併用はできません（未 push のローカルコミットは対象外）。
+- **`.tmp` の受け渡し:** `--mount-tmp` はホストの作業ディレクトリが必要なので、リモート指定では使えません（終了時の `.tmp` 回収もありません）。`--copy` も併用できません。
+- **一時領域:** host の run ディレクトリ配下に mirror clone と bundle を作り、bundle は VM へ取り込んだあと、mirror は run の終了時にまとめて削除します（PR 作成時に origin と既定ブランチを引くため、mirror はセッション中だけ保持します）。
+
+設定例 (`~/.config/quagent/config.json`):
+
+```json
+{
+  "remote_repos": {
+    "allowed_hosts": ["github.com", "gitea.example.com:8443", "github.com/org/private"],
+    "urls": ["https://github.com/org/app.git", "git@github.com:org/lib.git"]
+  }
+}
+```
+
+- `allowed_hosts` は `host[:port]` のほか、`host/owner/repo` のようにリポジトリのパス接頭辞まで指定できます。大文字小文字・末尾のスラッシュ・`.git` の有無・既定ポート (`22` / `443` / `80`) は同じものとして照合します。パスの接頭辞は `/` の区切り単位で照合します（`org/repo` は `org/repo2` に一致しません）。
+- 対応する URL は `https://`、`ssh://`、`git@host:path`（scp 形式）と、`allowed_hosts` に `file:///path/prefix` を明示したときだけ `file://` です。`http://` や `git://`、`ext::` は拒否します。
+- 資格情報入り URL（`https://user:token@host/...` など）と、query / fragment 付きの URL は拒否します。エラーやログ、meta.json、hub への登録には資格情報を出しません。
+- `urls` は `--remote-repo` も `--repo` も付けず、`--copy` / `--mount-tmp` / `--local-head` も付けていないときの既定値です。`--remote-repo` を指定すると設定の `urls` は使いません。
 
 ### Web 遠隔操作（hub）
 

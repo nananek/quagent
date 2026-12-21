@@ -21,6 +21,27 @@ type repoTarget struct {
 	Host      string
 	Name      string
 	GuestPath string
+	// RemoteURL はリモートリポジトリの表示用 URL (資格情報なし)。空ならローカル。
+	RemoteURL string
+	// Remote はリモートリポジトリの host 側の用意 (mirror clone と bundle)。
+	Remote *remoteRepoPrepared
+}
+
+// Display はログや meta.json に出す位置を返す。リモートは一時領域ではなく URL を出す。
+func (t repoTarget) Display() string {
+	if t.RemoteURL != "" {
+		return t.RemoteURL
+	}
+	return t.Host
+}
+
+// DisplayName は画面に出すリポジトリ名を返す。ローカルは origin の URL
+// (取れなければディレクトリ名) を使う。
+func (t repoTarget) DisplayName() string {
+	if t.RemoteURL != "" {
+		return t.RemoteURL
+	}
+	return repoDisplayName(t.Host)
 }
 
 // repoInputs は --repo の指定をまとめる。どちらも空ならカレントディレクトリ。
@@ -85,31 +106,37 @@ func resolveRepoTargets(inputs []string, copyMode bool) ([]repoTarget, error) {
 			}
 		}
 	}
-	if len(hosts) == 1 {
-		return []repoTarget{{
-			Host:      hosts[0],
-			Name:      filepath.Base(hosts[0]),
-			GuestPath: "/work",
-		}}, nil
+	targets := make([]repoTarget, len(hosts))
+	for i, host := range hosts {
+		targets[i] = repoTarget{Host: host, Name: filepath.Base(host)}
 	}
-	names := map[string]string{}
-	targets := make([]repoTarget, 0, len(hosts))
-	for _, host := range hosts {
-		name := filepath.Base(host)
-		if err := validateRepoName(name); err != nil {
-			return nil, fmt.Errorf("%s: %w", host, err)
-		}
-		if prev, ok := names[name]; ok {
-			return nil, fmt.Errorf("リポジトリ名が重複する: %q (%s と %s)。別のディレクトリ名にする", name, prev, host)
-		}
-		names[name] = host
-		targets = append(targets, repoTarget{
-			Host:      host,
-			Name:      name,
-			GuestPath: "/work/" + name,
-		})
+	if err := assignGuestPaths(targets); err != nil {
+		return nil, err
 	}
 	return targets, nil
+}
+
+// assignGuestPaths は repoTarget の GuestPath を既存の配置に合わせて決める。
+// 1 つだけなら /work、複数なら /work/<Name> に横並びに置く。複数のときは
+// 名前の検証と重複の確認もここで行う。
+func assignGuestPaths(targets []repoTarget) error {
+	if len(targets) == 1 {
+		targets[0].GuestPath = "/work"
+		return nil
+	}
+	names := map[string]string{}
+	for i := range targets {
+		name := targets[i].Name
+		if err := validateRepoName(name); err != nil {
+			return fmt.Errorf("%s: %w", targets[i].Host, err)
+		}
+		if prev, ok := names[name]; ok {
+			return fmt.Errorf("リポジトリ名が重複する: %q (%s と %s)。別のディレクトリ名にする", name, prev, targets[i].Host)
+		}
+		names[name] = targets[i].Host
+		targets[i].GuestPath = "/work/" + name
+	}
+	return nil
 }
 
 // gitWorkspaceRepos は git 管理外のディレクトリの直下にある git リポジトリを返す。

@@ -96,6 +96,37 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestLoadRemoteRepos(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+	cfgFile := filepath.Join(tmp, "quagent", "config.json")
+	if err := os.MkdirAll(filepath.Dir(cfgFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `{
+		"remote_repos": {
+			"allowed_hosts": ["github.com", "gitea.example.com:8443", "github.com/org/repo"],
+			"urls": ["https://github.com/org/main.git", "git@gitea.example.com:8443/team/tools.git"]
+		}
+	}`
+	if err := os.WriteFile(cfgFile, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RemoteRepos == nil {
+		t.Fatal("remote_repos が読み込まれていない")
+	}
+	if len(cfg.RemoteRepos.AllowedHosts) != 3 || cfg.RemoteRepos.AllowedHosts[2] != "github.com/org/repo" {
+		t.Errorf("allowed_hosts = %v", cfg.RemoteRepos.AllowedHosts)
+	}
+	if len(cfg.RemoteRepos.URLs) != 2 || cfg.RemoteRepos.URLs[1] != "git@gitea.example.com:8443/team/tools.git" {
+		t.Errorf("urls = %v", cfg.RemoteRepos.URLs)
+	}
+}
+
 func TestLoadNotifyCommand(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", tmp)

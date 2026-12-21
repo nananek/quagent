@@ -38,8 +38,8 @@ const usage = `usage:
   quagent hub                                    Web 遠隔操作モードを起動 (Tailscale 越しにブラウザから操作)
   quagent hub set-password USERNAME              hub のパスワードログイン用ハッシュを設定 (パスワードは対話入力)
   quagent discord-hub                            Discord Bot の承認ハブを起動 (Bot トークンと Gateway 接続を集約)
-  quagent run [--repo DIR]... [--copy] [--work-size SIZE] [--image RECIPE] [--cpus N] [--mem MiB] [--agent opencode|claude|agy|codex|remote] [--allow "d1 d2"] [--tools "a,b"|all|none] [--with-tool NAME] [--without-tool NAME] [--mount-tmp] [--nested-virt] [--local-head] [--pr-approval[=false]] [--hub]
-                                               VM を起動し、tmux でエージェントと承認コンソールを開く (--repo を複数指定すると /work/<名前> に横並びで渡す)
+  quagent run [--repo DIR]... [--remote-repo URL]... [--copy] [--work-size SIZE] [--image RECIPE] [--cpus N] [--mem MiB] [--agent opencode|claude|agy|codex|remote] [--allow "d1 d2"] [--tools "a,b"|all|none] [--with-tool NAME] [--without-tool NAME] [--mount-tmp] [--nested-virt] [--local-head] [--pr-approval[=false]] [--hub]
+                                               VM を起動し、tmux でエージェントと承認コンソールを開く (--repo を複数指定すると /work/<名前> に横並びで渡す。--remote-repo は許可ホストのみ)
 `
 
 func main() {
@@ -229,6 +229,8 @@ func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	var repos stringListFlag
 	fs.Var(&repos, "repo", "VM に渡すディレクトリ (既定: cwd。繰り返し指定すると /work/<名前> に横並び。git repo なら履歴ごと、--copy ならそのまま)")
+	var remoteRepos stringListFlag
+	fs.Var(&remoteRepos, "remote-repo", "リモートリポジトリの URL (繰り返し指定可。1 件なら /work、複数なら /work/<名前> に横並び。設定 remote_repos.allowed_hosts で許可したホストのみ)")
 	cpus := fs.Int("cpus", 4, "VM の CPU 数")
 	mem := fs.Int("mem", 8192, "VM のメモリ (MiB)")
 	recipe := fs.String("image", image.DefaultRecipe, "使うベースイメージのレシピ (quagent image recipes)")
@@ -288,6 +290,7 @@ func cmdRun(args []string) error {
 	o := runOpts{
 		Repo:         singleRepo,
 		Repos:        repos,
+		RemoteRepos:  remoteRepos,
 		Recipe:       *recipe,
 		CPUs:         *cpus,
 		MemMiB:       *mem,
