@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>quagent</title>
+<script src="/assets/theme.js"></script>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+<header>
+  <h1>ログイン</h1>
+  <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
+</header>
+<main class="login-main">
+  <section class="login-panel">
+    <h2>パスキー</h2>
+    <p class="reason">この端末に登録済みのパスキーでログインします。</p>
+    <button type="button" id="passkey-login" class="primary">パスキーでログイン</button>
+    {{if .PasswordEnabled}}
+    <hr class="login-sep">
+    <h2>ユーザー名とパスワード</h2>
+    <form id="password-login">
+      <label for="username">ユーザー名</label>
+      <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" required>
+      <label for="password">パスワード</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit" class="primary">パスワードでログイン</button>
+    </form>
+    {{else}}
+    <hr class="login-sep">
+    <p class="notice">パスワードログインは設定されていません。パスキーでログインしてください。</p>
+    {{end}}
+    <p id="login-status" class="login-status" role="status" aria-live="polite"></p>
+  </section>
+</main>
+<script src="/assets/login.js"></script>
+</body>
+</html>

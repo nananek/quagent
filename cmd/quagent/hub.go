@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -12,8 +13,11 @@ import (
 	"strings"
 	"syscall"
 
+	"golang.org/x/term"
+
 	"github.com/nananek/quagent/internal/config"
 	"github.com/nananek/quagent/internal/hub"
+	"github.com/nananek/quagent/internal/passhash"
 	"github.com/nananek/quagent/internal/paths"
 	"github.com/nananek/quagent/internal/tailnet"
 )
@@ -21,6 +25,9 @@ import (
 // cmdHub は Web 遠隔操作モード (Tailscale 越しにブラウザからセッションを操作する) を
 // 起動する。run 側で登録を有効にしたセッションが対象になる。
 func cmdHub(args []string) error {
+	if len(args) > 0 && args[0] == "set-password" {
+		return cmdHubSetPassword(args[1:])
+	}
 	fs := flag.NewFlagSet("hub", flag.ExitOnError)
 	listen := fs.String("listen", "", `待ち受けアドレス ("tailscale" または host:port。既定: config の hub.listen)`)
 	port := fs.Int("port", 0, "待ち受けポート (既定: config の hub.port)")
@@ -93,6 +100,10 @@ func cmdHub(args []string) error {
 			RPID:      pol.WebAuthnRPID(),
 			RPOrigins: pol.WebAuthnOrigins(),
 		},
+		Operator: hub.OperatorAuth{
+			Username:     pol.OperatorUsername(),
+			PasswordHash: pol.OperatorPasswordHash(),
+		},
 		Logger: func(s string) { logf("%s", s) },
 	})
 
@@ -104,6 +115,62 @@ func cmdHub(args []string) error {
 
 	logf("hub を起動: %s (run 側は --hub で登録)", srv.BaseURL())
 	return srv.Serve(paths.HubSocket())
+}
+
+// cmdHubSetPassword は `quagent hub set-password USERNAME` を実行する。
+// パスワードは端末からの対話入力だけで受け取り、argv や設定ファイルには平文を載せない。
+func cmdHubSetPassword(args []string) error {
+	return hubSetPassword(args, func(prompt string) (string, error) {
+		return readPasswordInteractive(os.Stdin, os.Stderr, prompt)
+	})
+}
+
+// hubSetPassword は対話入力を差し替えられる形で set-password の本体を実行する。
+func hubSetPassword(args []string, prompt func(string) (string, error)) error {
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		return fmt.Errorf("hub set-password: ユーザー名を 1 つ指定してください (例: quagent hub set-password alice)")
+	}
+	username := strings.TrimSpace(args[0])
+	if err := config.ValidateHubOperatorUsername(username); err != nil {
+		return fmt.Errorf("hub set-password: %w", err)
+	}
+	pass, err := prompt("パスワード: ")
+	if err != nil {
+		return err
+	}
+	if pass == "" {
+		return fmt.Errorf("hub set-password: パスワードが空です")
+	}
+	confirm, err := prompt("パスワード (確認): ")
+	if err != nil {
+		return err
+	}
+	if pass != confirm {
+		return fmt.Errorf("hub set-password: パスワードが一致しません")
+	}
+	hash, err := passhash.Hash(pass)
+	if err != nil {
+		return fmt.Errorf("hub set-password: パスワードのハッシュを作れない: %w", err)
+	}
+	if err := config.SaveHubOperator(username, hash); err != nil {
+		return fmt.Errorf("hub set-password: %w", err)
+	}
+	fmt.Printf("hub の運用者 %q のパスワードハッシュを %s に保存しました\n", username, config.Path())
+	return nil
+}
+
+// readPasswordInteractive は端末からパスワードをエコーなしで読む。
+func readPasswordInteractive(f *os.File, out io.Writer, prompt string) (string, error) {
+	if !term.IsTerminal(int(f.Fd())) {
+		return "", fmt.Errorf("パスワードは端末で対話入力してください")
+	}
+	fmt.Fprint(out, prompt)
+	b, err := term.ReadPassword(int(f.Fd()))
+	fmt.Fprintln(out)
+	if err != nil {
+		return "", fmt.Errorf("パスワードを読めない: %w", err)
+	}
+	return string(b), nil
 }
 
 // resolveHubListen は待ち受けアドレスと外部から見た基点 URL を決める。

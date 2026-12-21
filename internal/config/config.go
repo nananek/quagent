@@ -247,6 +247,9 @@ type HubPolicy struct {
 	// WebAuthn はパスキー (WebAuthn) の RP 設定の上書き。未指定なら BaseURL の
 	// ホスト名を RP ID、scheme://host[:port] を Origin として使う。
 	WebAuthn *HubWebAuthnPolicy `json:"webauthn,omitempty"`
+	// Operator はパスワードログインに使う運用者の認証情報。password_hash が
+	// 空ならパスワードログインの経路は開かない。
+	Operator *HubOperatorPolicy `json:"operator,omitempty"`
 }
 
 // DefaultHubTSNetHostname は内蔵 Tailscale ノードのホスト名の既定値。
@@ -290,7 +293,13 @@ func (p *HubTSNetPolicy) PortResolved() int {
 }
 
 func (p *HubPolicy) validate() error {
-	if p == nil || p.TSNet == nil {
+	if p == nil {
+		return nil
+	}
+	if err := p.Operator.validate(); err != nil {
+		return err
+	}
+	if p.TSNet == nil {
 		return nil
 	}
 	if p.TSNet.Port < 0 || p.TSNet.Port > 65535 {

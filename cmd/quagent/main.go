@@ -36,6 +36,7 @@ const usage = `usage:
   quagent ctl list | watch | decide             承認の流れを読む・判断する (外部プロセス向け)
   quagent cache ls | clean [docker|go|cargo|npm|pypi|all]  ローカルキャッシュの一覧・削除
   quagent hub                                    Web 遠隔操作モードを起動 (Tailscale 越しにブラウザから操作)
+  quagent hub set-password USERNAME              hub のパスワードログイン用ハッシュを設定 (パスワードは対話入力)
   quagent discord-hub                            Discord Bot の承認ハブを起動 (Bot トークンと Gateway 接続を集約)
   quagent run [--repo DIR]... [--copy] [--work-size SIZE] [--image RECIPE] [--cpus N] [--mem MiB] [--agent opencode|claude|agy|codex|remote] [--allow "d1 d2"] [--tools "a,b"|all|none] [--with-tool NAME] [--without-tool NAME] [--mount-tmp] [--nested-virt] [--local-head] [--pr-approval[=false]] [--hub]
                                                VM を起動し、tmux でエージェントと承認コンソールを開く (--repo を複数指定すると /work/<名前> に横並びで渡す)

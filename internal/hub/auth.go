@@ -7,9 +7,16 @@ import (
 	"time"
 )
 
-// loginTTL はパスキーでログインした状態を保つ期間。トークンは hub のメモリに
+// loginTTL は運用者がログインした状態を保つ期間。トークンは hub のメモリに
 // だけ置くので、hub を再起動するとログインし直しになる。
 const loginTTL = 30 * 24 * time.Hour
+
+// OperatorAuth はパスワードログインに使う運用者の認証情報。PasswordHash は
+// Argon2id の PHC 文字列で、空ならパスワードログインの経路を開かない。
+type OperatorAuth struct {
+	Username     string
+	PasswordHash string
+}
 
 // authKind は Cookie による認証の種類。
 type authKind int
@@ -17,13 +24,13 @@ type authKind int
 const (
 	// authNone は認証されていない。
 	authNone authKind = iota
-	// authOperator はパスキーでログインした運用者。すべてのセッションを開ける。
+	// authOperator はパスキーまたはパスワードでログインした運用者。すべてのセッションを開ける。
 	authOperator
 	// authSession はワンタイム URL を交換した端末。交換したセッションだけを開ける。
 	authSession
 )
 
-// loginStore はパスキーでログインした運用者のトークンを保持する。
+// loginStore はログインした運用者のトークンを保持する。
 type loginStore struct {
 	mu     sync.Mutex
 	tokens map[string]time.Time // トークン -> 期限
@@ -72,9 +79,9 @@ func (l *loginStore) valid(tok string) bool {
 	return false
 }
 
-// authenticate は Cookie から認証状態を調べる。パスキーでログインした運用者の
-// Cookie と、ワンタイム URL を交換した端末の Cookie は同じ名前を使い、
-// トークンの発行元で区別する。
+// authenticate は Cookie から認証状態を調べる。ログインした運用者の Cookie と、
+// ワンタイム URL を交換した端末の Cookie は同じ名前を使い、トークンの発行元で
+// 区別する。
 func (s *Server) authenticate(r *http.Request) (authKind, *Session) {
 	ck, err := r.Cookie(cookieName)
 	if err != nil || ck.Value == "" {
@@ -89,7 +96,7 @@ func (s *Server) authenticate(r *http.Request) (authKind, *Session) {
 	return authNone, nil
 }
 
-// loginCookie はパスキーでのログイン状態を保つ Cookie を返す。
+// loginCookie は運用者のログイン状態を保つ Cookie を返す。
 func (s *Server) loginCookie(token string) *http.Cookie {
 	return &http.Cookie{
 		Name: cookieName, Value: token, Path: "/",

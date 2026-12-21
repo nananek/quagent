@@ -13,3 +13,6 @@ var indexTemplate = template.Must(template.ParseFS(assetsFS, "assets/index.html"
 
 // sessionListTemplate はパスキーでログインした運用者に見せるセッション一覧。
 var sessionListTemplate = template.Must(template.ParseFS(assetsFS, "assets/sessions.html"))
+
+// loginTemplate は未ログインのブラウザに見せるログイン画面。
+var loginTemplate = template.Must(template.ParseFS(assetsFS, "assets/login.html"))

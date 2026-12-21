@@ -210,6 +210,45 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 button.danger { background: var(--danger-bg); border-color: var(--danger-line); color: var(--danger-fg); }
 button:disabled { opacity: .5; cursor: default; }
 .notice { padding: 1rem; color: var(--ng); }
+
+/* ログイン画面 (パスキーとユーザー名/パスワードを併記する)。 */
+main.login-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 1.5rem 1rem;
+  overflow-y: auto;
+}
+.login-panel {
+  width: 100%;
+  max-width: 24rem;
+  display: flex;
+  flex-direction: column;
+  gap: .55rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+  background: var(--card);
+}
+.login-panel h2 { margin: 0; font-size: .9rem; }
+.login-panel .reason { margin: 0; color: var(--muted); font-size: .8rem; }
+.login-panel form { display: flex; flex-direction: column; gap: .35rem; }
+.login-panel label { color: var(--muted); font-size: .78rem; }
+.login-panel input {
+  font: inherit;
+  padding: .45rem .55rem;
+  border: 1px solid var(--line);
+  border-radius: .45rem;
+  background: var(--surface);
+  color: var(--fg);
+}
+.login-panel input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.login-panel button { margin-top: .25rem; }
+.login-sep { width: 100%; margin: .35rem 0; border: 0; border-top: 1px solid var(--line); }
+.login-status { min-height: 1.2em; margin: .15rem 0 0; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+.login-status.ng { color: var(--ng); }
 @media (max-width: 720px) {
   main { flex-direction: column; }
   #terminal-wrap { flex: 1 1 55%; }

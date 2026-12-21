@@ -310,6 +310,7 @@ func TestAssetServing(t *testing.T) {
 	for _, tc := range []struct{ path, ctype string }{
 		{"/assets/app.css", "text/css"},
 		{"/assets/app.js", "javascript"},
+		{"/assets/login.js", "javascript"},
 		{"/assets/theme.js", "javascript"},
 		{"/assets/xterm.js", "javascript"},
 		{"/assets/xterm.css", "text/css"},

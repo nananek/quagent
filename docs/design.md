@@ -429,11 +429,16 @@ hub はセッションの `console.sock` へ `{"type":"ui"}` として接続し�
     "enabled": false,
     "hostname": "quagent-hub",
     "port": 443
+  },
+  "operator": {
+    "username": "",
+    "password_hash": ""
   }
 }
 ```
 
 - `enabled` は既定 false（オプトイン）。`quagent hub` で起動します。
+- `operator` はパスワードログインの運用者。`password_hash` は Argon2id の PHC 文字列で、`quagent hub set-password USERNAME` が対話入力 (確認のため 2 回) から作って保存します。平文は argv にも設定ファイルにも置かず、`password_hash` が空ならパスワードログインの経路 (`POST /api/password/login`) は登録しません。ログインは同じ送信元 + ユーザー名の連続失敗 5 回まで許し、5 分間 (最初の失敗から) 拒否します。ユーザー名違いでも設定済みハッシュでダミーの Argon2id 検証を行い、失敗応答は一律 401 です。
 - `listen` は `"tailscale"`（既定。`tailscale ip -4` の IP にバインド）または `"127.0.0.1:PORT"` のような明示アドレス。`tailscale serve` で HTTPS を前置する場合は `127.0.0.1` を使います。
 - `base_url` は URL 生成に使う外部からの基点。未指定なら `http://<tailscale-ip>:<port>`（tsnet 有効時は `https://<ノードの DNS 名>`）。
 - `tsnet` はホストの Tailscale とは別のノードとして内蔵 Tailscale で待ち受ける設定（既定は無効）。有効時は `hostname`（既定 `quagent-hub`）と `port`（既定 `443`）で tailnet 上の HTTPS を待ち受けます。認証キーは付けず、未ログイン時はログに出力されるログイン URL でログインします。state は `~/.local/state/quagent/tsnet` に 0700 で永続化し、終了時にも消しません。`base_url` が未指定ならノードの DNS 名から `https://<DNS名>` を導出し、WebAuthn の RP ID / Origin もそこから導出されます。

@@ -20,15 +20,16 @@ const (
 )
 
 // newPasskeyTestServer は base_url から WebAuthn の RP 設定を導出できる hub を作る。
-// 認証情報はテストごとの一時ディレクトリに保存する。
-func newPasskeyTestServer(t *testing.T, grants RegistrationGrantSource) *Server {
+// 認証情報はテストごとの一時ディレクトリに保存する。運用者のパスワードログインも
+// 設定しておき、そのセッションから初回登録を始められるようにする。
+func newPasskeyTestServer(t *testing.T) *Server {
 	t.Helper()
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	return New(Config{
-		Addr:               "127.0.0.1:0",
-		BaseURL:            testOrigin,
-		RegistrationGrants: grants,
-		Logger:             func(string) {},
+		Addr:     "127.0.0.1:0",
+		BaseURL:  testOrigin,
+		Operator: testOperatorAuth(t),
+		Logger:   func(string) {},
 	})
 }
 
@@ -133,14 +134,14 @@ func TestPasskeyUnavailableWhenMisconfigured(t *testing.T) {
 		t.Errorf("設定できない hub の login/begin = %d, want 503", resp.StatusCode)
 	}
 	resp, _ = postJSON(t, c, ts.URL+"/api/webauthn/register/begin", nil, nil)
-	if resp.StatusCode != http.StatusForbidden {
-		t.Errorf("グラント無しの register/begin = %d, want 403", resp.StatusCode)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("未認証の register/begin = %d, want 401", resp.StatusCode)
 	}
 }
 
 // TestLoginBeginWithoutPasskey は認証情報がまだ無いときログインを始められないことを確かめる。
 func TestLoginBeginWithoutPasskey(t *testing.T) {
-	s := newPasskeyTestServer(t, nil)
+	s := newPasskeyTestServer(t)
 	ts := httptest.NewServer(s.routes())
 	defer ts.Close()
 
@@ -156,16 +157,18 @@ func TestLoginBeginWithoutPasskey(t *testing.T) {
 	}
 }
 
-// TestRegisterRequiresGrant は登録グラントが無ければ登録を開始できないことを確かめる。
-func TestRegisterRequiresGrant(t *testing.T) {
-	// 1. 発行実装を差し込んでいない hub (本番の既定) では常に拒否。
-	s := newPasskeyTestServer(t, nil)
+// TestRegisterRequiresOperator は未認証やワンタイム URL の端末セッションでは
+// 登録を開始できず、手順なしの finish も拒否されることを確かめる。
+func TestRegisterRequiresOperator(t *testing.T) {
+	s := newPasskeyTestServer(t)
 	ts := httptest.NewServer(s.routes())
 	defer ts.Close()
+
+	// 1. 未認証は拒否 (一時 Cookie も付けない)。
 	c := newJarClient(t)
 	resp, _ := postJSON(t, c, ts.URL+"/api/webauthn/register/begin", nil, nil)
-	if resp.StatusCode != http.StatusForbidden {
-		t.Errorf("グラント無しの register/begin = %d, want 403", resp.StatusCode)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("未認証の register/begin = %d, want 401", resp.StatusCode)
 	}
 	for _, ck := range resp.Cookies() {
 		if ck.Name == ceremonyCookieName {
@@ -173,31 +176,37 @@ func TestRegisterRequiresGrant(t *testing.T) {
 		}
 	}
 
-	// 2. 発行実装があっても、グラントを提示しなければ拒否。
-	grants := newTestRegistrationGrants()
-	s2 := newPasskeyTestServer(t, grants)
-	ts2 := httptest.NewServer(s2.routes())
-	defer ts2.Close()
-	c2 := newJarClient(t)
-	for _, header := range []map[string]string{nil, {registrationGrantHeader: "bogus"}} {
-		resp, _ := postJSON(t, c2, ts2.URL+"/api/webauthn/register/begin", nil, header)
-		if resp.StatusCode != http.StatusForbidden {
-			t.Errorf("無効なグラントの register/begin (header=%v) = %d, want 403", header, resp.StatusCode)
-		}
+	// 2. ワンタイム URL を交換した端末セッションも運用者ではないので拒否。
+	sess := mustTestSession(t, "r1", "repo-one", "/repo/a", "opencode")
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	lc := newJarClient(t)
+	resp, err := lc.Get(ts.URL + "/s/" + sess.secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("交換 = %d, want 302", resp.StatusCode)
+	}
+	resp, _ = postJSON(t, lc, ts.URL+"/api/webauthn/register/begin", nil, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("端末セッションの register/begin = %d, want 401", resp.StatusCode)
 	}
 
-	// 3. 有効なグラントでも、手順を始めていなければ finish は拒否。
-	resp, _ = postJSON(t, c2, ts2.URL+"/api/webauthn/register/finish", []byte("{}"), nil)
+	// 3. 手順を始めていなければ finish は拒否。
+	resp, _ = postJSON(t, c, ts.URL+"/api/webauthn/register/finish", []byte("{}"), nil)
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Errorf("手順なしの register/finish = %d, want 400", resp.StatusCode)
 	}
 }
 
-// TestPasskeyRegisterAndLogin は登録グラント付きの登録から、パスキーでのログイン、
-// ログイン後のセッション一覧・セッション画面・API までを通しで確かめる。
+// TestPasskeyRegisterAndLogin はパスワードログインの運用者セッションからパスキーの
+// 初回登録を始め、そのあとパスキーでログインしてセッション一覧・セッション画面・
+// API まで通しで確かめる。
 func TestPasskeyRegisterAndLogin(t *testing.T) {
-	grants := newTestRegistrationGrants()
-	s := newPasskeyTestServer(t, grants)
+	s := newPasskeyTestServer(t)
 	sess, err := newSession("r1", "repo-one", "/repo/a", "opencode", "quagent-r1", "/tmp/c.sock")
 	if err != nil {
 		t.Fatal(err)
@@ -211,13 +220,11 @@ func TestPasskeyRegisterAndLogin(t *testing.T) {
 	auth := newTestAuthenticator(t)
 	rc := newJarClient(t)
 
-	// --- 登録 ---
-	grant, err := grants.IssueRegistrationGrant()
-	if err != nil {
-		t.Fatal(err)
+	// --- パスワードログインした運用者セッションで初回登録を開始する ---
+	if resp, body := loginWithPassword(t, rc, ts.URL, testOperatorUsername, testOperatorPassword); resp.StatusCode != http.StatusOK {
+		t.Fatalf("password login = %d: %s", resp.StatusCode, body)
 	}
-	resp, body := postJSON(t, rc, ts.URL+"/api/webauthn/register/begin", nil,
-		map[string]string{registrationGrantHeader: grant})
+	resp, body := postJSON(t, rc, ts.URL+"/api/webauthn/register/begin", nil, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("register/begin = %d: %s", resp.StatusCode, body)
 	}
@@ -226,12 +233,6 @@ func TestPasskeyRegisterAndLogin(t *testing.T) {
 		auth.creationResponse(t, testRPID, testOrigin, regChallenge), nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("register/finish = %d: %s", resp.StatusCode, body)
-	}
-	// グラントは一度きり。
-	resp, _ = postJSON(t, rc, ts.URL+"/api/webauthn/register/begin", nil,
-		map[string]string{registrationGrantHeader: grant})
-	if resp.StatusCode != http.StatusForbidden {
-		t.Errorf("使用済みグラントの register/begin = %d, want 403", resp.StatusCode)
 	}
 	// 認証情報がファイルに保存されている。
 	store, err := openCredentialStore(paths.HubCredentials())
