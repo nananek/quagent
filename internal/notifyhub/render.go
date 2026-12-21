@@ -81,7 +81,7 @@ func parseCustomID(id string) (requestID, action string, ok bool) {
 		}
 	}
 	switch parts[1] {
-	case "a", "d", "q", "m":
+	case "a", "s", "w", "d", "q", "m":
 		return req, parts[1], true
 	default:
 		return "", "", false
@@ -165,9 +165,48 @@ func renderApprovalBody(m console.Msg) string {
 }
 
 func buildButtons(kind, requestID string) []discordActionRow {
-	buttons := []discordButton{
-		{Type: 2, Style: 3, Label: "承認", CustomID: customID(requestID, "a")},
-		{Type: 2, Style: 4, Label: "拒否", CustomID: customID(requestID, "d")},
+	return buildButtonsFor(kind, requestID, false)
+}
+
+// buildButtonsFor は承認カードのボタンを組み立てる。batchMetadata が true の
+// ときだけバッチのメタデータ参照カードとして「このセッション」承認と拒否を出す
+// (メタデータ参照は run 単位の許可しかなく、コンソールも今回のみは出さない)。
+func buildButtonsFor(kind, requestID string, batchMetadata bool) []discordActionRow {
+	// Discord のコンポーネント行は 5 ボタンまで。request の 5 ボタンが
+	// ちょうど収まるよう、承認スコープは種別ごとに絞る (コンソールと同じ)。
+	var buttons []discordButton
+	switch kind {
+	case "request":
+		buttons = []discordButton{
+			{Type: 2, Style: 3, Label: "承認（今回のみ）", CustomID: customID(requestID, "a")},
+			{Type: 2, Style: 3, Label: "承認（このセッション）", CustomID: customID(requestID, "s")},
+			{Type: 2, Style: 1, Label: "承認（以後確認しない）", CustomID: customID(requestID, "w")},
+			{Type: 2, Style: 4, Label: "拒否", CustomID: customID(requestID, "d")},
+		}
+	case "relaxrequest":
+		buttons = []discordButton{
+			{Type: 2, Style: 3, Label: "承認（今回のみ）", CustomID: customID(requestID, "a")},
+			{Type: 2, Style: 3, Label: "承認（このセッション）", CustomID: customID(requestID, "s")},
+			{Type: 2, Style: 4, Label: "拒否", CustomID: customID(requestID, "d")},
+		}
+	case "batchrequest":
+		if batchMetadata {
+			buttons = []discordButton{
+				{Type: 2, Style: 3, Label: "承認（このセッション）", CustomID: customID(requestID, "s")},
+				{Type: 2, Style: 4, Label: "拒否", CustomID: customID(requestID, "d")},
+			}
+		} else {
+			buttons = []discordButton{
+				{Type: 2, Style: 3, Label: "承認（今回のみ）", CustomID: customID(requestID, "a")},
+				{Type: 2, Style: 3, Label: "承認（このセッション）", CustomID: customID(requestID, "s")},
+				{Type: 2, Style: 4, Label: "拒否", CustomID: customID(requestID, "d")},
+			}
+		}
+	default:
+		buttons = []discordButton{
+			{Type: 2, Style: 3, Label: "承認", CustomID: customID(requestID, "a")},
+			{Type: 2, Style: 4, Label: "拒否", CustomID: customID(requestID, "d")},
+		}
 	}
 	if supportsQuestion(kind) {
 		buttons = append(buttons, discordButton{Type: 2, Style: 2, Label: "質問", CustomID: customID(requestID, "q")})
@@ -193,7 +232,7 @@ func buildMessagePayload(kind string, msg console.Msg, requestID string, settled
 		body = truncateRunesStrict(body+suffix, maxEmbedDescription)
 		color = c
 	} else {
-		components = buildButtons(kind, requestID)
+		components = buildButtonsFor(kind, requestID, kind == "batchrequest" && msg.BatchMetadata)
 		body = truncateRunesStrict(body, maxEmbedDescription)
 	}
 	return discordMessagePayload{
@@ -226,11 +265,9 @@ func settledResult(kind string, m console.Msg) (string, int) {
 	switch m.Status {
 	case access.Approved:
 		switch kind {
-		case "request", "relaxrequest":
-			return "承認 (" + kindLabel(m.Kind) + ")", colorApprove
-		case "batchrequest":
-			if m.Kind == access.Session {
-				return "承認 (この run 中まとめて許可)", colorApprove
+		case "request", "relaxrequest", "batchrequest":
+			if m.Kind != "" {
+				return "承認 (" + kindLabel(m.Kind) + ")", colorApprove
 			}
 			return "承認", colorApprove
 		case "clip":

@@ -108,21 +108,32 @@ func applyMsgForKind(kind string, id int, status access.Status, approveKind acce
 	return console.Msg{}, false
 }
 
-func decisionForButton(kind string, id int, approve bool, metadata bool, revision int) (console.Msg, bool) {
-	if !approve {
+// decisionForButton は押されたボタンの action から (Status, Kind) を決める。
+// "a" は今回のみの承認、"s" はこのセッションの承認、"w" は以後確認しない
+// 承認、"d" は拒否。batch の BatchMetadata も専用の分岐を設けず、押された
+// 明示ボタンの kind をそのまま使う (メタデータ参照のカードはセッション承認
+// だけを出す)。
+func decisionForButton(kind string, id int, action string, revision int) (console.Msg, bool) {
+	switch action {
+	case "d":
 		return applyMsgForKind(kind, id, access.Denied, "", "", revision)
-	}
-	switch kind {
-	case "request", "relaxrequest":
-		return applyMsgForKind(kind, id, access.Approved, access.Once, "", revision)
-	case "batchrequest":
-		k := access.Once
-		if metadata {
-			k = access.Session
+	case "a":
+		switch kind {
+		case "request", "relaxrequest", "batchrequest":
+			return applyMsgForKind(kind, id, access.Approved, access.Once, "", revision)
+		case "prrequest", "dockerrequest", "clip":
+			// Kind を持たない種別。承認は 1 回だけの意味で Kind は空のまま。
+			return applyMsgForKind(kind, id, access.Approved, "", "", revision)
 		}
-		return applyMsgForKind(kind, id, access.Approved, k, "", revision)
-	case "prrequest", "dockerrequest", "clip":
-		return applyMsgForKind(kind, id, access.Approved, "", "", revision)
+	case "s":
+		switch kind {
+		case "request", "relaxrequest", "batchrequest":
+			return applyMsgForKind(kind, id, access.Approved, access.Session, "", revision)
+		}
+	case "w":
+		if kind == "request" {
+			return applyMsgForKind(kind, id, access.Approved, access.Always, "", revision)
+		}
 	}
 	return console.Msg{}, false
 }

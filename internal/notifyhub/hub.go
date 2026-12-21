@@ -773,7 +773,7 @@ func (s *Server) handleInteraction(ctx context.Context, in notify.Interaction) {
 	}
 	if in.Type == notify.InteractionTypeMessageComponent {
 		switch action {
-		case "a", "d":
+		case "a", "s", "w", "d":
 			s.handleDecisionButton(ctx, in, reqID, action)
 		case "q":
 			s.handleQuestionButton(ctx, in, reqID)
@@ -802,7 +802,7 @@ func (s *Server) handleDecisionButton(ctx context.Context, in notify.Interaction
 		s.respondNotice(ctx, in, "既に処理済みです")
 		return
 	}
-	apply, ok := decisionForButton(rec.Kind, rec.Msg.ID, action == "a", rec.Msg.BatchMetadata, rec.Revision)
+	apply, ok := decisionForButton(rec.Kind, rec.Msg.ID, action, rec.Revision)
 	if !ok {
 		s.mu.Unlock()
 		s.respondNotice(ctx, in, "既に処理済みです")

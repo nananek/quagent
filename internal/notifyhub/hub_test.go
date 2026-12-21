@@ -23,7 +23,7 @@ func TestParseCustomID(t *testing.T) {
 	if !ok || gotID != reqID || action != "a" {
 		t.Fatalf("parseCustomID = %q %q %v", gotID, action, ok)
 	}
-	for _, act := range []string{"a", "d", "q", "m"} {
+	for _, act := range []string{"a", "s", "w", "d", "q", "m"} {
 		if _, a, ok := parseCustomID(customID(reqID, act)); !ok || a != act {
 			t.Errorf("action %q が解釈できない", act)
 		}
@@ -110,6 +110,257 @@ func TestApprovalPayloadTruncatesAndSanitizes(t *testing.T) {
 	}
 	if supportsQuestion("request") != true || supportsQuestion("relaxrequest") != true || supportsQuestion("prrequest") {
 		t.Error("supportsQuestion が不正")
+	}
+}
+
+func TestBuildButtonsScopes(t *testing.T) {
+	type wantButton struct {
+		label  string
+		action string
+		style  int
+	}
+	cases := []struct {
+		kind string
+		want []wantButton
+	}{
+		{"request", []wantButton{
+			{"承認（今回のみ）", "a", 3},
+			{"承認（このセッション）", "s", 3},
+			{"承認（以後確認しない）", "w", 1},
+			{"拒否", "d", 4},
+			{"質問", "q", 2},
+		}},
+		{"relaxrequest", []wantButton{
+			{"承認（今回のみ）", "a", 3},
+			{"承認（このセッション）", "s", 3},
+			{"拒否", "d", 4},
+			{"質問", "q", 2},
+		}},
+		{"batchrequest", []wantButton{
+			{"承認（今回のみ）", "a", 3},
+			{"承認（このセッション）", "s", 3},
+			{"拒否", "d", 4},
+		}},
+		{"prrequest", []wantButton{
+			{"承認", "a", 3},
+			{"拒否", "d", 4},
+		}},
+		{"dockerrequest", []wantButton{
+			{"承認", "a", 3},
+			{"拒否", "d", 4},
+		}},
+		{"clip", []wantButton{
+			{"承認", "a", 3},
+			{"拒否", "d", 4},
+		}},
+	}
+	const reqID = "req-1"
+	for _, tc := range cases {
+		t.Run(tc.kind, func(t *testing.T) {
+			rows := buildButtons(tc.kind, reqID)
+			if len(rows) != 1 || rows[0].Type != 1 {
+				t.Fatalf("action row が 1 行でない: %+v", rows)
+			}
+			got := rows[0].Components
+			if len(got) > 5 {
+				t.Errorf("1 行のボタンが 5 個を超えた: %d", len(got))
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("ボタン数 = %d, want %d: %+v", len(got), len(tc.want), got)
+			}
+			for i, w := range tc.want {
+				b := got[i]
+				if b.Type != 2 {
+					t.Errorf("[%d] type = %d, want 2", i, b.Type)
+				}
+				if b.Label != w.label {
+					t.Errorf("[%d] label = %q, want %q", i, b.Label, w.label)
+				}
+				if b.Style != w.style {
+					t.Errorf("[%d] style = %d, want %d", i, b.Style, w.style)
+				}
+				if wantID := customID(reqID, w.action); b.CustomID != wantID {
+					t.Errorf("[%d] custom_id = %q, want %q", i, b.CustomID, wantID)
+				}
+			}
+		})
+	}
+}
+
+func TestBuildButtonsBatchMetadata(t *testing.T) {
+	const reqID = "req-1"
+	rows := buildButtonsFor("batchrequest", reqID, true)
+	if len(rows) != 1 || len(rows[0].Components) != 2 {
+		t.Fatalf("メタデータ参照のボタン = %+v", rows)
+	}
+	want := []struct{ label, action string }{
+		{"承認（このセッション）", "s"},
+		{"拒否", "d"},
+	}
+	for i, w := range want {
+		b := rows[0].Components[i]
+		if b.Label != w.label || b.CustomID != customID(reqID, w.action) {
+			t.Errorf("[%d] button = %+v, want label=%q action=%q", i, b, w.label, w.action)
+		}
+	}
+
+	// メッセージ生成でもメタデータ参照カードは明示ボタンを使う。
+	p := buildMessagePayload("batchrequest", console.Msg{
+		Type: "batchrequest", BatchEcosystem: "npm", BatchMetadata: true,
+	}, reqID, false, console.Msg{})
+	if len(p.Components) != 1 || len(p.Components[0].Components) != 2 {
+		t.Fatalf("メタデータ参照の payload ボタン = %+v", p.Components)
+	}
+	if got := p.Components[0].Components[0].CustomID; got != customID(reqID, "s") {
+		t.Errorf("先頭ボタンの custom_id = %q", got)
+	}
+}
+
+func TestDecisionForButtonScopes(t *testing.T) {
+	type want struct {
+		typ    string
+		status access.Status
+		kind   access.Kind
+		ok     bool
+	}
+	cases := []struct {
+		kind   string
+		action string
+		want   want
+	}{
+		{"request", "a", want{"decide", access.Approved, access.Once, true}},
+		{"request", "s", want{"decide", access.Approved, access.Session, true}},
+		{"request", "w", want{"decide", access.Approved, access.Always, true}},
+		{"request", "d", want{"decide", access.Denied, "", true}},
+		{"relaxrequest", "a", want{"relaxdecide", access.Approved, access.Once, true}},
+		{"relaxrequest", "s", want{"relaxdecide", access.Approved, access.Session, true}},
+		{"relaxrequest", "w", want{"", "", "", false}},
+		{"relaxrequest", "d", want{"relaxdecide", access.Denied, "", true}},
+		{"batchrequest", "a", want{"batchdecide", access.Approved, access.Once, true}},
+		{"batchrequest", "s", want{"batchdecide", access.Approved, access.Session, true}},
+		{"batchrequest", "w", want{"", "", "", false}},
+		{"batchrequest", "d", want{"batchdecide", access.Denied, "", true}},
+		{"prrequest", "a", want{"prdecide", access.Approved, "", true}},
+		{"prrequest", "s", want{"", "", "", false}},
+		{"prrequest", "d", want{"prdecide", access.Denied, "", true}},
+		{"dockerrequest", "a", want{"dockerdecide", access.Approved, "", true}},
+		{"dockerrequest", "s", want{"", "", "", false}},
+		{"dockerrequest", "d", want{"dockerdecide", access.Denied, "", true}},
+		{"clip", "a", want{"clipdecide", access.Approved, "", true}},
+		{"clip", "w", want{"", "", "", false}},
+		{"clip", "d", want{"clipdecide", access.Denied, "", true}},
+		{"request", "q", want{"", "", "", false}},
+		{"unknown", "a", want{"", "", "", false}},
+	}
+	const id = 42
+	const revision = 7
+	for _, tc := range cases {
+		t.Run(tc.kind+"/"+tc.action, func(t *testing.T) {
+			msg, ok := decisionForButton(tc.kind, id, tc.action, revision)
+			if ok != tc.want.ok {
+				t.Fatalf("ok = %v, want %v (msg=%+v)", ok, tc.want.ok, msg)
+			}
+			if !ok {
+				return
+			}
+			if msg.Type != tc.want.typ || msg.ID != id || msg.Status != tc.want.status || msg.Kind != tc.want.kind {
+				t.Errorf("msg = %+v, want type=%q id=%d status=%q kind=%q", msg, tc.want.typ, id, tc.want.status, tc.want.kind)
+			}
+			if tc.kind == "batchrequest" && msg.BatchRevision != revision {
+				t.Errorf("BatchRevision = %d, want %d", msg.BatchRevision, revision)
+			}
+		})
+	}
+}
+
+func TestSettledResultShowsApprovalScope(t *testing.T) {
+	cases := []struct {
+		kind string
+		m    console.Msg
+		want string
+	}{
+		{"request", console.Msg{Status: access.Approved, Kind: access.Once}, "承認 (今回のみ)"},
+		{"request", console.Msg{Status: access.Approved, Kind: access.Session}, "承認 (このセッション)"},
+		{"request", console.Msg{Status: access.Approved, Kind: access.Always}, "承認 (以後確認しない)"},
+		{"relaxrequest", console.Msg{Status: access.Approved, Kind: access.Session}, "承認 (このセッション)"},
+		{"batchrequest", console.Msg{Status: access.Approved, Kind: access.Once}, "承認 (今回のみ)"},
+		{"batchrequest", console.Msg{Status: access.Approved, Kind: access.Session}, "承認 (このセッション)"},
+		{"prrequest", console.Msg{Status: access.Approved}, "承認"},
+		{"dockerrequest", console.Msg{Status: access.Approved}, "承認"},
+		{"clip", console.Msg{Status: access.Approved}, "承認"},
+	}
+	for _, tc := range cases {
+		got, color := settledResult(tc.kind, tc.m)
+		if got != tc.want {
+			t.Errorf("%s %q: settledResult = %q, want %q", tc.kind, tc.m.Kind, got, tc.want)
+		}
+		if color != colorApprove {
+			t.Errorf("%s: color = %#x, want %#x", tc.kind, color, colorApprove)
+		}
+	}
+
+	p := buildMessagePayload("request", console.Msg{Type: "request", Domains: []string{"x.example.com"}}, "req-id", true,
+		console.Msg{Type: "settled", Status: access.Approved, Kind: access.Always})
+	desc := embedDescription(t, p)
+	if !strings.Contains(desc, "**結果:** 承認 (以後確認しない)") {
+		t.Errorf("決着後の文面に選んだスコープが無い: %q", desc)
+	}
+	if p.Embeds[0].Color != colorApprove {
+		t.Errorf("決着後の色 = %#x", p.Embeds[0].Color)
+	}
+}
+
+func TestHubScopedApprovalButtons(t *testing.T) {
+	env := startHubEnv(t)
+
+	// セッション承認のボタン。
+	reqS, err := env.mgr.Submit([]string{"session.example.com"}, "セッション承認の確認")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mS := env.f.waitPosted(t, 1)[0]
+	buttonsS := buttonCustomIDs(t, mS.Payload)
+	if buttonsS["s"] == "" {
+		t.Fatalf("セッション承認のボタンが無い: %+v", mS.Payload.Components)
+	}
+	env.f.button(t, "int-session", "itok-session", mS.ID, buttonsS["s"])
+	if got := callbackType(t, env.f.waitCallback(t, "int-session")); got != 6 {
+		t.Fatalf("セッション承認の応答 type = %d", got)
+	}
+	resS := waitSettled(t, env.mgr, reqS.ID, access.Approved)
+	if resS.Kind != access.Session {
+		t.Errorf("承認 kind = %q, want session", resS.Kind)
+	}
+	editedS := env.f.waitEdit(t, mS.ID, func(p discordMessagePayload) bool {
+		return len(p.Components) == 0 && strings.Contains(embedDescription(t, p), "**結果:**")
+	})
+	if desc := embedDescription(t, editedS); !strings.Contains(desc, "承認 (このセッション)") {
+		t.Errorf("セッション承認の文面 = %q", desc)
+	}
+
+	// 以後確認しない承認のボタン。
+	reqW, err := env.mgr.Submit([]string{"always.example.com"}, "恒久承認の確認")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mW := env.f.waitPosted(t, 2)[1]
+	buttonsW := buttonCustomIDs(t, mW.Payload)
+	if buttonsW["w"] == "" {
+		t.Fatalf("恒久承認のボタンが無い: %+v", mW.Payload.Components)
+	}
+	env.f.button(t, "int-always", "itok-always", mW.ID, buttonsW["w"])
+	if got := callbackType(t, env.f.waitCallback(t, "int-always")); got != 6 {
+		t.Fatalf("恒久承認の応答 type = %d", got)
+	}
+	resW := waitSettled(t, env.mgr, reqW.ID, access.Approved)
+	if resW.Kind != access.Always {
+		t.Errorf("承認 kind = %q, want always", resW.Kind)
+	}
+	editedW := env.f.waitEdit(t, mW.ID, func(p discordMessagePayload) bool {
+		return len(p.Components) == 0 && strings.Contains(embedDescription(t, p), "**結果:**")
+	})
+	if desc := embedDescription(t, editedW); !strings.Contains(desc, "承認 (以後確認しない)") {
+		t.Errorf("恒久承認の文面 = %q", desc)
 	}
 }
 

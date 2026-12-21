@@ -637,14 +637,14 @@ func TestNoticordApprovalE2E(t *testing.T) {
 		t.Fatalf("承認依頼の embed が不正: %s", msgApprove.Embeds)
 	}
 	buttons := componentButtons(parseComponents(t, msgApprove.Components))
-	if len(buttons) != 3 {
-		t.Fatalf("ボタンが 3 個でない: %s", msgApprove.Components)
+	if len(buttons) != 5 {
+		t.Fatalf("ボタンが 5 個でない: %s", msgApprove.Components)
 	}
 	labels := map[string]bool{}
 	for _, b := range buttons {
 		labels[b.Label] = true
 	}
-	for _, want := range []string{"承認", "拒否", "質問"} {
+	for _, want := range []string{"承認（今回のみ）", "承認（このセッション）", "承認（以後確認しない）", "拒否", "質問"} {
 		if !labels[want] {
 			t.Errorf("ボタン %q が無い: %s", want, msgApprove.Components)
 		}
