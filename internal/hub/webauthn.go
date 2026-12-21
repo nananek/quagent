@@ -269,7 +269,8 @@ func (s *Server) handleLoginBegin(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleLoginFinish はパスキーでのログインを検証し、成功したらログイン状態の
-// Cookie を返す (POST /api/webauthn/login/finish)。
+// Cookie を返す (POST /api/webauthn/login/finish)。Origin は WebAuthn の検証が
+// RPOrigins と照合するため、checkOrigin は重ねない (許可する基点の集合が異なる)。
 func (s *Server) handleLoginFinish(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePost(w, r) {
 		return
@@ -317,6 +318,9 @@ func (s *Server) handleRegisterBegin(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePost(w, r) {
 		return
 	}
+	if !s.checkOrigin(w, r) {
+		return
+	}
 	if kind, _ := s.authenticate(r); kind != authOperator {
 		http.Error(w, "運用者としてログインしてください", http.StatusUnauthorized)
 		return
@@ -353,7 +357,8 @@ func (s *Server) handleRegisterBegin(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleRegisterFinish はパスキーの登録を検証し、認証情報を保存する
-// (POST /api/webauthn/register/finish)。
+// (POST /api/webauthn/register/finish)。login/finish と同じく、Origin は
+// WebAuthn の検証が RPOrigins と照合するため、checkOrigin は重ねない。
 func (s *Server) handleRegisterFinish(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePost(w, r) {
 		return
