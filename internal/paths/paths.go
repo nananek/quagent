@@ -35,6 +35,10 @@ func LogsDir() string { return filepath.Join(StateDir(), "logs") }
 // HubSocket は Web 遠隔操作 (hub) が run からの登録を待ち受ける socket。
 func HubSocket() string { return filepath.Join(StateDir(), "hub.sock") }
 
+// DiscordHubSocket は Discord Bot 集約 hub (discord-hub) が run からの
+// セッション登録と承認依頼を待ち受ける socket。
+func DiscordHubSocket() string { return filepath.Join(StateDir(), "discord-hub.sock") }
+
 // HubCredentials は hub の WebAuthn (パスキー) 認証情報を保存するファイル。
 // 公開鍵と利用回数だけを保存し、秘密鍵は置かない。
 func HubCredentials() string { return filepath.Join(StateDir(), "hub-credentials.json") }
