@@ -5,18 +5,30 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="dark light">
 <title>quagent</title>
+<script src="/assets/theme.js"></script>
 <link rel="stylesheet" href="/assets/app.css">
 </head>
-<body>
+<body data-screen="sessions">
 <header>
   <h1>セッション</h1>
+  <nav class="hub-nav" aria-label="画面の導線">
+    <a href="/" class="active" aria-current="page">セッション一覧</a>
+    <a href="/account">アカウント・パスキー</a>
+  </nav>
+  <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
 </header>
 <main>
   <section id="session-pane">
     {{if .Sessions}}
     <ul id="session-list">
       {{range .Sessions}}
-      <li><a href="{{.Href}}"><span class="sname">{{.Name}}</span><span class="smeta">{{.Agent}} / {{.Repo}}</span></a></li>
+      <li>
+        <a href="{{.Href}}"><span class="sname">{{.Name}}</span><span class="smeta">{{.Agent}} / {{.Repo}}{{if eq .State "terminating"}} / 終了処理中{{end}}</span></a>
+        <div class="session-row-actions">
+          <a href="{{.DetailHref}}">詳細</a>
+          <button type="button" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}">終了</button>
+        </div>
+      </li>
       {{end}}
     </ul>
     {{else}}

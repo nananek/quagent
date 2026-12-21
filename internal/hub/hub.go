@@ -218,6 +218,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/s/", s.handleExchange)
 	mux.HandleFunc("/assets/", s.handleAsset)
 	mux.HandleFunc("/api/session", s.handleSessionInfo)
+	mux.HandleFunc("/api/sessions/", s.handleSessionAPI)
+	mux.HandleFunc("/api/session/", s.handleSessionAPI)
 	mux.HandleFunc("/api/terminal", s.handleTerminal)
 	mux.HandleFunc("/api/console", s.handleConsole)
 	mux.HandleFunc("/api/webauthn/login/begin", s.handleLoginBegin)
@@ -231,6 +233,8 @@ func (s *Server) routes() http.Handler {
 		mux.HandleFunc(passwordLoginPath, s.handlePasswordLogin)
 	}
 	mux.HandleFunc("/session/", s.handleSessionPage)
+	mux.HandleFunc("/sessions/", s.handleSessionDetailPage)
+	mux.HandleFunc("/account", s.handleAccount)
 	mux.HandleFunc("/", s.handleIndex)
 	return s.securityHeaders(s.checkHost(mux))
 }

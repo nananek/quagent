@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -218,21 +217,7 @@ func (s *Server) handleSessionInfo(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	runVersion := ""
-	if sess.RunVersion > 0 {
-		runVersion = strconv.Itoa(sess.RunVersion)
-	}
-	status := sess.VersionStatus
-	if status == "" {
-		status = VersionUnknown
-	}
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	_ = json.NewEncoder(w).Encode(map[string]string{
-		"id": sess.ID, "name": sess.Name, "repo": sess.Repo, "agent": sess.Agent,
-		"hub_version":    strconv.Itoa(ProtocolVersion),
-		"run_version":    runVersion,
-		"version_status": status,
-	})
+	writeJSON(w, sessionDetailInfo(sess))
 }
 
 // isDecision はブラウザから受け付ける判断メッセージかを返す。承認コンソールの
@@ -381,10 +366,24 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleSessionPage は /session/<ID> のセッション画面を返す。パスキーで
-// ログインした運用者と、そのセッションに束縛された端末だけが開ける。
+// handleSessionPage は /session/<ID> のセッション画面と、
+// /session/<ID>/detail のセッション詳細画面を返す。パスキーでログインした
+// 運用者と、そのセッションに束縛された端末だけが開ける。
 func (s *Server) handleSessionPage(w http.ResponseWriter, r *http.Request) {
-	id := strings.TrimPrefix(r.URL.Path, "/session/")
+	rest := strings.TrimPrefix(r.URL.Path, "/session/")
+	if id, ok := strings.CutSuffix(rest, "/detail"); ok {
+		if id == "" || strings.ContainsRune(id, '/') {
+			http.NotFound(w, r)
+			return
+		}
+		sess, ok := s.authSessionByID(w, r, id)
+		if !ok {
+			return
+		}
+		s.renderSessionDetail(w, sess)
+		return
+	}
+	id := rest
 	if id == "" || strings.ContainsRune(id, '/') {
 		http.NotFound(w, r)
 		return
@@ -409,6 +408,38 @@ func (s *Server) handleSessionPage(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleSessionDetailPage は /sessions/<ID> の別名を処理する。
+func (s *Server) handleSessionDetailPage(w http.ResponseWriter, r *http.Request) {
+	id, err := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/sessions/"))
+	if err != nil || id == "" || strings.ContainsRune(id, '/') {
+		http.NotFound(w, r)
+		return
+	}
+	sess, ok := s.authSessionByID(w, r, id)
+	if !ok {
+		return
+	}
+	s.renderSessionDetail(w, sess)
+}
+
+// handleAccount はログイン済みの運用者にアカウント・パスキー設定画面を返す。
+func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		http.Error(w, "GET で呼んでください", http.StatusMethodNotAllowed)
+		return
+	}
+	kind, _ := s.authenticate(r)
+	switch kind {
+	case authOperator:
+		s.renderAccount(w)
+	case authNone:
+		s.renderLogin(w, http.StatusUnauthorized)
+	default:
+		s.unauthorized(w)
+	}
+}
+
 // renderSessionPage はセッションの操作画面 (端末と承認パネル) を返す。
 func (s *Server) renderSessionPage(w http.ResponseWriter, sess *Session) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -416,13 +447,30 @@ func (s *Server) renderSessionPage(w http.ResponseWriter, sess *Session) {
 	_ = indexTemplate.Execute(w, map[string]string{"Name": sess.Name, "ID": sess.ID})
 }
 
+// renderSessionDetail はセッション詳細画面を返す。詳細の中身は JS が
+// /api/sessions/<ID> から取得し、読み込み中・未存在・失敗を出し分ける。
+func (s *Server) renderSessionDetail(w http.ResponseWriter, sess *Session) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = sessionDetailTemplate.Execute(w, map[string]string{"Name": sess.Name, "ID": sess.ID})
+}
+
+// renderAccount はアカウント・パスキー設定画面を返す。
+func (s *Server) renderAccount(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = accountTemplate.Execute(w, map[string]string{
+		"Username": s.cfg.Operator.Username,
+	})
+}
+
 // sessionListEntry はセッション一覧の 1 行分。
 type sessionListEntry struct {
-	ID    string
-	Name  string
-	Agent string
-	Repo  string
-	Href  string
+	ID         string
+	Name       string
+	Agent      string
+	Repo       string
+	Href       string
+	DetailHref string
+	State      string
 }
 
 type sessionListView struct {
@@ -440,12 +488,15 @@ func (s *Server) renderSessionList(w http.ResponseWriter) {
 	})
 	view := sessionListView{Sessions: make([]sessionListEntry, 0, len(list))}
 	for _, sess := range list {
+		escaped := url.PathEscape(sess.ID)
 		view.Sessions = append(view.Sessions, sessionListEntry{
-			ID:    sess.ID,
-			Name:  sess.Name,
-			Agent: sess.Agent,
-			Repo:  sess.Repo,
-			Href:  "/session/" + url.PathEscape(sess.ID),
+			ID:         sess.ID,
+			Name:       sess.Name,
+			Agent:      sess.Agent,
+			Repo:       sess.Repo,
+			Href:       "/session/" + escaped,
+			DetailHref: "/session/" + escaped + "/detail",
+			State:      sess.State(),
 		})
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

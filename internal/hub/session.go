@@ -37,12 +37,20 @@ type Session struct {
 	RunVersion    int
 	VersionStatus string
 
-	mu        sync.Mutex
-	conns     int      // このセッションに紐づく登録接続の数 (登録時は 1)
-	secret    string   // 現在のワンタイム URL のシークレット (交換で消費される)
-	exchanged bool     // 現在のシークレットを交換済みか
-	cookies   []string // 交換で発行した Cookie のトークン (再発行しても残す)
+	mu          sync.Mutex
+	conns       int      // このセッションに紐づく登録接続の数 (登録時は 1)
+	secret      string   // 現在のワンタイム URL のシークレット (交換で消費される)
+	exchanged   bool     // 現在のシークレットを交換済みか
+	terminating bool     // hub から終了を要求済みか
+	cookies     []string // 交換で発行した Cookie のトークン (再発行しても残す)
 }
+
+// セッションの状態。登録が生きている間は running、hub から終了を要求したら
+// terminating。run が終了して登録接続が切れると Registry から消える。
+const (
+	SessionStateRunning     = "running"
+	SessionStateTerminating = "terminating"
+)
 
 // addConn は登録接続を 1 つ紐づける。同じ run が dial 登録と hub からの
 // 再発見で二重に接続しても、セッションは 1 つのままにする。
@@ -61,6 +69,40 @@ func (s *Session) releaseConn() bool {
 	last := s.conns == 0
 	s.mu.Unlock()
 	return last
+}
+
+// MarkTerminating は hub からの終了要求を受け付けたことを記録する。既に記録済み
+// なら false を返し、同時に来た 2 本目の要求が quit を二重に送らないようにする。
+func (s *Session) MarkTerminating() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.terminating {
+		return false
+	}
+	s.terminating = true
+	return true
+}
+
+// ClearTerminating は終了要求を送れなかったときに記録を取り消す (再要求できるように)。
+func (s *Session) ClearTerminating() {
+	s.mu.Lock()
+	s.terminating = false
+	s.mu.Unlock()
+}
+
+// Terminating は終了要求済みかを返す。
+func (s *Session) Terminating() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.terminating
+}
+
+// State は画面に出すセッションの状態を返す。
+func (s *Session) State() string {
+	if s.Terminating() {
+		return SessionStateTerminating
+	}
+	return SessionStateRunning
 }
 
 // URL は base を基点としたアクセス URL を返す。
