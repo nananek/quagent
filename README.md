@@ -192,7 +192,7 @@ quagent run --hub               # `--hub` を付けた run (または TUI の「
   quagent hub set-password alice
   ```
 
-  パスワードログインで得た運用者セッションからパスキーの初回登録を開始でき、登録後はパスキーでもログインできます。`hub.operator.password_hash` が無ければパスワードログインの経路は開きません。連続失敗は同一送信元 + ユーザー名で 5 回まで許し、5 分間拒否します。
+  パスワードログインで得た運用者セッションはセッション一覧画面 (`/`) に移動し、パスキーでログインした場合も同じ一覧画面に移動します。一覧画面の「パスキーを登録」ボタン (右側のパスキーパネル) からパスキーの初回登録・追加登録を開始でき、登録後はパスキーでもログインできます。`hub.operator.password_hash` が無ければパスワードログインの経路は開きません。連続失敗は同一送信元 + ユーザー名で 5 回まで許し、5 分間拒否します。
 - **内蔵 Tailscale (tsnet):** `hub.tsnet.enabled` を `true` にすると、ホストの Tailscale とは別のノードとして内蔵 Tailscale (tsnet) で HTTPS を待ち受けます。`hostname` の既定は `quagent-hub`、`port` の既定は `443` です。認証キーは付けないので、初回はログに出力されるログイン URL からログインします。state は `~/.local/state/quagent/tsnet` に 0700 で保存され、再起動後も同じノードとして復帰します。`base_url` が未指定なら `https://<ノードの DNS 名>` を導出し、WebAuthn の RP ID / Origin もそこから決まります（`base_url` を明示した場合はそちらを優先します）。
 
 設定ファイル: `~/.config/quagent/config.json`

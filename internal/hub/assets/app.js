@@ -113,6 +113,87 @@
 
   initTheme();
 
+  // --- パスキー登録 (セッション一覧画面) ---
+  // ログイン済みの運用者 (パスワードでもパスキーでも同じ一覧画面) が、この端末に
+  // パスキーを追加する。begin の応答変換と finish の本文組み立てはログイン側と
+  // 共有する passkey.js (window.quagentPasskey) を使う。
+  function errorBody(res) {
+    return res.text().then((text) => {
+      const t = String(text || "").trim();
+      return t.length > 300 ? t.slice(0, 300) + "…" : t;
+    }).catch(() => "");
+  }
+
+  function initPasskeyRegister() {
+    const btn = document.getElementById("passkey-register");
+    if (!btn) return;
+    const statusEl = document.getElementById("register-status");
+    function setStatus(text, ok) {
+      if (!statusEl) return;
+      statusEl.textContent = text;
+      statusEl.classList.toggle("ng", !ok);
+    }
+    if (!window.PublicKeyCredential || !navigator.credentials) {
+      btn.disabled = true;
+      btn.title = "このブラウザはパスキーに対応していません";
+      setStatus("このブラウザはパスキーに対応していません。", false);
+      return;
+    }
+    const passkey = window.quagentPasskey;
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      setStatus("パスキーの登録を準備しています…", true);
+      try {
+        const begin = await fetch("/api/webauthn/register/begin", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+        });
+        if (!begin.ok) {
+          const detail = await errorBody(begin);
+          setStatus("パスキーの登録を開始できませんでした (" + begin.status + ")" + (detail ? ": " + detail : ""), false);
+          return;
+        }
+        const optionsJSON = await begin.json();
+        const publicKey = passkey.decodeCreationOptions(optionsJSON.publicKey || optionsJSON);
+        setStatus("認証器でパスキーを作成しています…", true);
+        const cred = await navigator.credentials.create({ publicKey: publicKey });
+        if (!cred) {
+          setStatus("パスキーの作成がキャンセルされました。", false);
+          return;
+        }
+        setStatus("パスキーを保存しています…", true);
+        const finish = await fetch("/api/webauthn/register/finish", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(passkey.encodeAttestation(cred)),
+        });
+        if (finish.ok) {
+          setStatus("パスキーを登録しました。次回からパスキーでログインできます。", true);
+          return;
+        }
+        const detail = await errorBody(finish);
+        setStatus("パスキーを登録できませんでした (" + finish.status + ")" + (detail ? ": " + detail : ""), false);
+      } catch (e) {
+        if (e && e.name === "NotAllowedError") {
+          setStatus("パスキーの操作がキャンセルまたはタイムアウトしました。", false);
+        } else if (e && e.name === "InvalidStateError") {
+          setStatus("この端末には既にパスキーが登録されています。", false);
+        } else {
+          setStatus("パスキーを登録できませんでした (通信エラー)。", false);
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+  initPasskeyRegister();
+
+  // セッション画面 (index.html) だけが端末と承認パネルを持つ。セッション一覧画面
+  // (sessions.html) には端末が無いので、ここから先 (端末・承認パネル) へは進まない。
+  if (!document.getElementById("terminal")) return;
+
   // --- 端末 ---
   // xterm.js が同梱されていない場合は端末ビューだけを諦め、承認パネルは動かす。
   if (typeof Terminal === "undefined" || typeof FitAddon === "undefined") {
