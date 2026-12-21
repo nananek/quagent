@@ -16,9 +16,35 @@ import (
 	"github.com/nananek/quagent/internal/paths"
 )
 
+// ProtocolVersion は hub と run の登録プロトコルの版数。run と hub は独立して
+// 起動されるため、接続のたびに申告して確認する。既存のアプリ版数やビルド情報は
+// 無いので、この境界の互換性を表す版数としてここで定義する。
+const ProtocolVersion = 1
+
+// 登録プロトコルの版の確認結果。hub は古い run を拒否せず、結果をセッション
+// 情報に残して吸収する。
+const (
+	VersionMatch    = "match"    // 申告された版が一致
+	VersionMismatch = "mismatch" // 申告された版が一致しない
+	VersionUnknown  = "unknown"  // 申告が無い (古い run)
+)
+
+// versionStatus は相手が申告した版を現在の ProtocolVersion と比べる。
+func versionStatus(peer int) string {
+	switch {
+	case peer <= 0:
+		return VersionUnknown
+	case peer == ProtocolVersion:
+		return VersionMatch
+	default:
+		return VersionMismatch
+	}
+}
+
 // 登録の接続でやり取りするメッセージ (新行区切り JSON)。run が登録を送り、
 // hub が URL を返す。接続を保持している間だけ登録が有効 (切断 = 解除)。
-// 登録後も同じ接続で URL の再発行を要求できる。
+// 登録後も同じ接続で URL の再発行を要求できる。hub が run の state から
+// 能動的に接続する場合も、run が同じ register を送って始める。
 type registerMsg struct {
 	Type    string `json:"type"` // "register" / "reissue"
 	ID      string `json:"id"`
@@ -30,12 +56,20 @@ type registerMsg struct {
 	// ThemeFile は hub がブラウザの配色を書き込むファイル。run が端末の配色を
 	// 判定できなかったとき、__attach が色問い合わせに答えるのに使う。
 	ThemeFile string `json:"theme_file"`
+	// Version は登録プロトコルの版数。任意項目で、古い run は送らない
+	// (hub は不明として吸収する)。
+	Version int `json:"version,omitempty"`
+	// Instance は run プロセスの識別子。run が hub へ dial する経路と hub が
+	// run の socket へ接続する経路の両方で同じ値を送り、二重登録を防ぐ。
+	Instance string `json:"instance,omitempty"`
 }
 
 type registerReply struct {
 	Type  string `json:"type"` // "registered" / "reissued" / "error"
 	URL   string `json:"url,omitempty"`
 	Error string `json:"error,omitempty"`
+	// Version は hub の登録プロトコルの版数。古い hub は送らない。
+	Version int `json:"version,omitempty"`
 }
 
 // Request は run が hub へ登録する内容。
@@ -47,6 +81,8 @@ type Request struct {
 	Session   string
 	Console   string
 	ThemeFile string
+	Version   int    // 登録プロトコルの版数 (古い run は 0 のまま送る)
+	Instance  string // run プロセスの識別子 (同じ run の二重接続を識別する)
 }
 
 // Registration は run から hub への登録。Close するまで (接続を保持する間) 有効。
@@ -54,6 +90,11 @@ type Registration struct {
 	conn net.Conn
 	enc  *json.Encoder
 	dec  *json.Decoder
+
+	// HubVersion は hub が申告した登録プロトコルの版数。HubVersionStatus は
+	// それを現在の ProtocolVersion と比べた結果 (match / mismatch / unknown)。
+	HubVersion       int
+	HubVersionStatus string
 
 	mu  sync.Mutex
 	url string
@@ -107,7 +148,7 @@ func Register(sock string, req Request, timeout time.Duration) (*Registration, e
 	msg := registerMsg{
 		Type: "register", ID: req.ID, Name: req.Name, Repo: req.Repo,
 		Agent: req.Agent, Session: req.Session, Console: req.Console,
-		ThemeFile: req.ThemeFile,
+		ThemeFile: req.ThemeFile, Version: req.Version, Instance: req.Instance,
 	}
 	if err := enc.Encode(msg); err != nil {
 		c.Close()
@@ -127,7 +168,10 @@ func Register(sock string, req Request, timeout time.Duration) (*Registration, e
 		}
 		return nil, errors.New("hub が登録を拒否した")
 	}
-	return &Registration{conn: c, enc: enc, dec: dec, url: rep.URL}, nil
+	return &Registration{
+		conn: c, enc: enc, dec: dec, url: rep.URL,
+		HubVersion: rep.Version, HubVersionStatus: versionStatus(rep.Version),
+	}, nil
 }
 
 // listenRegister は sock (0600) で run からの登録を待ち受ける。
@@ -162,6 +206,8 @@ func (s *Server) listenRegister(sock string) (net.Listener, error) {
 // (URL の再発行) にも応える。
 func (s *Server) handleRegister(c net.Conn) {
 	defer c.Close()
+	s.trackConn(c)
+	defer s.untrackConn(c)
 	enc := json.NewEncoder(c)
 	dec := json.NewDecoder(c)
 	_ = c.SetReadDeadline(time.Now().Add(registerTimeout))
@@ -202,16 +248,35 @@ func (s *Server) handleRegister(c net.Conn) {
 		return
 	}
 	sess.ThemeFile = m.ThemeFile
-	if err := s.reg.add(sess); err != nil {
+	sess.Instance = cleanMeta(m.Instance, 64)
+	sess.RunVersion = m.Version
+	sess.VersionStatus = versionStatus(m.Version)
+	switch sess.VersionStatus {
+	case VersionMismatch:
+		s.logf("登録プロトコルの版が一致しない: run=%d hub=%d (%s)。古い/新しい相手を吸収して続行する",
+			m.Version, ProtocolVersion, sess.ID)
+	case VersionUnknown:
+		s.logf("登録プロトコルの版が申告されない (不明として吸収): %s", sess.ID)
+	}
+	actual, err := s.reg.addOrJoin(sess)
+	if err != nil {
 		reject(err.Error())
 		return
 	}
-	url := sess.URL(s.baseURL)
-	if err := enc.Encode(registerReply{Type: "registered", URL: url}); err != nil {
-		s.reg.removeIf(sess.ID, sess)
+	defer func() {
+		if actual.releaseConn() {
+			s.reg.removeIf(actual.ID, actual)
+			s.logf("セッションの登録が切れた: %s", actual.Name)
+		}
+	}()
+	if actual != sess {
+		s.logf("同じ run の別経路の接続を同じセッションに紐づけた: %s (%s)", actual.Name, actual.Instance)
+	}
+	url := actual.URL(s.baseURL)
+	if err := enc.Encode(registerReply{Type: "registered", URL: url, Version: ProtocolVersion}); err != nil {
 		return
 	}
-	s.logf("セッションを登録: %s (%s)", sess.Name, sess.Agent)
+	s.logf("セッションを登録: %s (%s)", actual.Name, actual.Agent)
 
 	// 接続が切れるまで保持する (切断 = 解除)。run からのデータは再発行要求だけ。
 	for {
@@ -222,15 +287,13 @@ func (s *Server) handleRegister(c net.Conn) {
 		if req.Type != "reissue" {
 			continue
 		}
-		newURL, err := s.reissue(sess)
+		newURL, err := s.reissue(actual)
 		if err != nil {
 			_ = enc.Encode(registerReply{Type: "error", Error: err.Error()})
 			continue
 		}
 		_ = enc.Encode(registerReply{Type: "reissued", URL: newURL})
 	}
-	s.reg.removeIf(sess.ID, sess)
-	s.logf("セッションの登録が切れた: %s", sess.Name)
 }
 
 // reissue はセッションの URL を再発行する (登録中の run からの要求で呼ぶ)。
@@ -246,6 +309,10 @@ func (s *Server) reissue(sess *Session) (string, error) {
 // validConsolePath は console.sock のパスが run の作業ディレクトリ配下の
 // console.sock であることを確かめる。
 func validConsolePath(p string) bool { return validRunsFile(p, "console.sock") }
+
+// validRunSocketPath は run の待ち受け socket が run の作業ディレクトリ配下の
+// run.sock であることを確かめる。
+func validRunSocketPath(p string) bool { return validRunsFile(p, paths.RunSocketName) }
 
 // validThemeFile はテーマファイルのパスが run の作業ディレクトリ配下の theme で
 // あることを確かめる。hub はここへブラウザの配色を書き込むので、run が使う値に
@@ -270,10 +337,14 @@ func validRunsFile(p, base string) bool {
 	}
 	root := filepath.Clean(paths.RunsDir())
 	rel, err := filepath.Rel(root, clean)
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if err != nil || filepath.IsAbs(rel) || filepath.Base(rel) != base {
 		return false
 	}
-	return !filepath.IsAbs(rel)
+	dir := filepath.Dir(rel)
+	if dir == "." || dir == ".." || strings.ContainsRune(dir, filepath.Separator) {
+		return false
+	}
+	return true
 }
 
 var sessionNameRe = regexp.MustCompile(`^quagent-[0-9A-Za-z._-]{1,120}$`)

@@ -41,6 +41,9 @@ type Config struct {
 	// パスワードログインの経路は開かない。
 	Operator OperatorAuth
 	Logger   func(string)
+	// DiscoverInterval は run の state (RunsDir) を走査して socket を再発見する
+	// 間隔。0 なら既定値 (console.sock の再接続と同じ 2 秒) を使う。
+	DiscoverInterval time.Duration
 }
 
 // Server は Web 遠隔操作の hub 本体。
@@ -51,6 +54,7 @@ type Server struct {
 	secure  bool
 
 	httpSrv *http.Server
+	lnMu    sync.Mutex // httpLn / regLn の読み書き (Addr と待ち受け開始の競合を防ぐ)
 	httpLn  net.Listener
 	regLn   net.Listener
 
@@ -63,6 +67,14 @@ type Server struct {
 	loginLimits *rateLimiter
 
 	passkey *passkeyAuth
+
+	done             chan struct{}
+	closeOnce        sync.Once
+	connsMu          sync.Mutex
+	conns            map[net.Conn]struct{}
+	discoverMu       sync.Mutex
+	discovered       map[string]bool
+	discoverInterval time.Duration
 }
 
 // New は hub を作る (待ち受けは Serve で開始する)。
@@ -71,14 +83,22 @@ func New(cfg Config) *Server {
 		cfg.Logger = func(string) {}
 	}
 	base := strings.TrimRight(cfg.BaseURL, "/")
+	discoverInterval := cfg.DiscoverInterval
+	if discoverInterval <= 0 {
+		discoverInterval = defaultDiscoverInterval
+	}
 	s := &Server{
-		cfg:          cfg,
-		reg:          newRegistry(maxSessions),
-		baseURL:      base,
-		viewers:      map[string]int{},
-		limits:       newRateLimiter(),
-		loginLimits:  newRateLimiterWith(passwordLoginWindow, passwordLoginMaxFails),
-		allowedHosts: map[string]bool{},
+		cfg:              cfg,
+		reg:              newRegistry(maxSessions),
+		baseURL:          base,
+		viewers:          map[string]int{},
+		limits:           newRateLimiter(),
+		loginLimits:      newRateLimiterWith(passwordLoginWindow, passwordLoginMaxFails),
+		allowedHosts:     map[string]bool{},
+		done:             make(chan struct{}),
+		conns:            map[net.Conn]struct{}{},
+		discovered:       map[string]bool{},
+		discoverInterval: discoverInterval,
 	}
 	s.secure = cfg.Secure || strings.HasPrefix(base, "https://")
 	// 許可するホスト名: 基点のホストと、バインド先のホスト (DNS リバインディング対策)。
@@ -104,10 +124,17 @@ func (s *Server) BaseURL() string { return s.baseURL }
 
 // Addr は実際に待ち受けているアドレスを返す (Serve 後)。
 func (s *Server) Addr() string {
-	if s.httpLn == nil {
-		return s.cfg.Addr
+	if ln := s.httpListener(); ln != nil {
+		return ln.Addr().String()
 	}
-	return s.httpLn.Addr().String()
+	return s.cfg.Addr
+}
+
+// httpListener は HTTP のリスナーを返す (まだ無ければ nil)。
+func (s *Server) httpListener() net.Listener {
+	s.lnMu.Lock()
+	defer s.lnMu.Unlock()
+	return s.httpLn
 }
 
 func (s *Server) logf(format string, args ...any) { s.cfg.Logger(fmt.Sprintf(format, args...)) }
@@ -118,7 +145,9 @@ func (s *Server) Serve(registerSock string) error {
 	if err != nil {
 		return fmt.Errorf("登録用 socket を作れない: %w", err)
 	}
+	s.lnMu.Lock()
 	s.regLn = rl
+	s.lnMu.Unlock()
 
 	var hl net.Listener
 	if s.cfg.Listen != nil {
@@ -133,8 +162,11 @@ func (s *Server) Serve(registerSock string) error {
 		}
 		return fmt.Errorf("待ち受けできない (%s): %w", s.cfg.Addr, err)
 	}
+	s.lnMu.Lock()
 	s.httpLn = hl
+	s.lnMu.Unlock()
 	s.httpSrv = &http.Server{Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
+	go s.discoverRuns()
 	s.logf("待ち受け開始: %s (外部 URL: %s)", hl.Addr(), s.baseURL)
 	err = s.httpSrv.Serve(hl)
 	if errors.Is(err, http.ErrServerClosed) {
@@ -143,17 +175,42 @@ func (s *Server) Serve(registerSock string) error {
 	return err
 }
 
-// Close は待ち受けを止める。
+// Close は待ち受けを止める。再発見した run との接続も閉じる。
 func (s *Server) Close() {
+	s.closeOnce.Do(func() { close(s.done) })
 	if s.httpSrv != nil {
 		_ = s.httpSrv.Close()
 	}
-	if s.httpLn != nil {
-		_ = s.httpLn.Close()
+	s.lnMu.Lock()
+	httpLn, regLn := s.httpLn, s.regLn
+	s.lnMu.Unlock()
+	if httpLn != nil {
+		_ = httpLn.Close()
 	}
-	if s.regLn != nil {
-		_ = s.regLn.Close()
+	if regLn != nil {
+		_ = regLn.Close()
 	}
+	s.connsMu.Lock()
+	conns := make([]net.Conn, 0, len(s.conns))
+	for c := range s.conns {
+		conns = append(conns, c)
+	}
+	s.connsMu.Unlock()
+	for _, c := range conns {
+		_ = c.Close()
+	}
+}
+
+func (s *Server) trackConn(c net.Conn) {
+	s.connsMu.Lock()
+	s.conns[c] = struct{}{}
+	s.connsMu.Unlock()
+}
+
+func (s *Server) untrackConn(c net.Conn) {
+	s.connsMu.Lock()
+	delete(s.conns, c)
+	s.connsMu.Unlock()
 }
 
 func (s *Server) routes() http.Handler {

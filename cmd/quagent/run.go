@@ -1057,13 +1057,35 @@ runcmd:
 	// tmux クライアントの接続状況で配色が揺れない (デタッチで黒く転ぶのを防ぐ)。
 	themeFile := filepath.Join(work, "theme")
 	// Web 遠隔操作 (hub) への登録。登録はオプトインで、hub が居なくても run は続ける。
+	// 自身の state に socket を置くので、後から起動した hub が状態を走査して
+	// 能動的に接続してくる (hub の再起動で orphan にならない)。
 	if o.Hub {
-		reg, err := hubRegisterAs(session, work, repoName, repoLabel, o.Agent, themeFile)
+		req := hubRequest(session, work, repoName, repoLabel, o.Agent, themeFile, hub.NewInstanceID())
+		runSrv, err := hub.ListenRun(paths.RunSocket(work), req, func(s string) { logf("%s", s) })
 		if err != nil {
-			logf("hub に登録できない: %v (quagent hub を起動してから再実行すると遠隔操作できる)", err)
+			logf("hub 用の待ち受け socket を作れない: %v", err)
+		} else {
+			defer runSrv.Close()
+			con.SetHubReissue(runSrv.Reissue)
+		}
+		reg, err := hubDial(req)
+		if err != nil {
+			if runSrv != nil {
+				logf("hub に登録できない: %v (hub を起動すると run の状態から再発見される)", err)
+			} else {
+				logf("hub に登録できない: %v (quagent hub を起動してから再実行すると遠隔操作できる)", err)
+			}
 		} else {
 			defer reg.Close()
-			con.SetHubReissue(reg.Reissue)
+			if runSrv != nil {
+				runSrv.Attach(reg)
+			} else {
+				con.SetHubReissue(reg.Reissue)
+			}
+			if reg.HubVersionStatus != hub.VersionMatch {
+				logf("hub の登録プロトコルの版を確認: %s (hub=%d, run=%d)",
+					reg.HubVersionStatus, reg.HubVersion, hub.ProtocolVersion)
+			}
 			logf("hub に登録した。スマホから開く: %s", reg.URL())
 		}
 	}
@@ -1557,18 +1579,10 @@ func holdWindowName(pane string) func() {
 	}
 }
 
-// hubRegister は Web 遠隔操作 (hub) にセッションを登録する。hub の socket が無ければ
-// エラーを返す (呼び出し側は警告して続行する)。
-func hubRegister(session, work, repo, agent, themeFile string) (*hub.Registration, error) {
-	return hubRegisterAs(session, work, filepath.Base(repo), repo, agent, themeFile)
-}
-
-func hubRegisterAs(session, work, name, repo, agent, themeFile string) (*hub.Registration, error) {
-	sock := paths.HubSocket()
-	if _, err := os.Stat(sock); err != nil {
-		return nil, fmt.Errorf("hub の socket が無い (%s)", sock)
-	}
-	req := hub.Request{
+// hubRequest は hub への登録内容を組み立てる。登録プロトコルの版と、
+// 二重登録を識別するための run インスタンス ID を含める。
+func hubRequest(session, work, name, repo, agent, themeFile, instance string) hub.Request {
+	return hub.Request{
 		ID:        filepath.Base(work),
 		Name:      name,
 		Repo:      repo,
@@ -1576,8 +1590,29 @@ func hubRegisterAs(session, work, name, repo, agent, themeFile string) (*hub.Reg
 		Session:   session,
 		Console:   filepath.Join(work, "console.sock"),
 		ThemeFile: themeFile,
+		Version:   hub.ProtocolVersion,
+		Instance:  instance,
+	}
+}
+
+// hubDial は従来の run -> hub の dial 登録を行う (古い hub との互換のため残す)。
+func hubDial(req hub.Request) (*hub.Registration, error) {
+	sock := paths.HubSocket()
+	if _, err := os.Stat(sock); err != nil {
+		return nil, fmt.Errorf("hub の socket が無い (%s)", sock)
 	}
 	return hub.Register(sock, req, 5*time.Second)
+}
+
+// hubRegister は Web 遠隔操作 (hub) にセッションを登録する。hub の socket が無ければ
+// エラーを返す (呼び出し側は警告して続行する)。
+func hubRegister(session, work, repo, agent, themeFile string) (*hub.Registration, error) {
+	return hubRegisterAs(session, work, filepath.Base(repo), repo, agent, themeFile)
+}
+
+func hubRegisterAs(session, work, name, repo, agent, themeFile string) (*hub.Registration, error) {
+	req := hubRequest(session, work, name, repo, agent, themeFile, hub.NewInstanceID())
+	return hubDial(req)
 }
 
 // runTmux は上にエージェント、下に承認コンソールを置いた tmux セッションを作り、

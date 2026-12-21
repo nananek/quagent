@@ -29,6 +29,13 @@ func ImagesDir() string { return filepath.Join(DataDir(), "images") }
 // RunsDir は run ごとの作業ディレクトリの親。
 func RunsDir() string { return filepath.Join(StateDir(), "runs") }
 
+// RunSocketName は run の作業ディレクトリの下に置く、hub からの接続を受ける
+// socket の名前。
+const RunSocketName = "run.sock"
+
+// RunSocket は run が hub からの接続を受ける socket のパスを返す。
+func RunSocket(work string) string { return filepath.Join(work, RunSocketName) }
+
 // LogsDir は run 終了後も残す host 側ログの置き場。
 func LogsDir() string { return filepath.Join(StateDir(), "logs") }
 
