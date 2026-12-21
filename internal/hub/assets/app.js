@@ -8,6 +8,14 @@
   let termWS = null;
   let term = null;
 
+  // パスキーでログインした運用者は複数のセッションを開けるため、画面が対象
+  // セッションの ID を data-session に埋め込む。ワンタイム URL を交換した端末
+  // では空で、Cookie に束縛されたセッションが使われる。
+  const SESSION_QUERY = (() => {
+    const id = document.body && document.body.dataset ? document.body.dataset.session : "";
+    return id ? "?session=" + encodeURIComponent(id) : "";
+  })();
+
   // --- 接続状態の表示 ---
   const connEl = document.getElementById("conn");
   const setConn = (ok, text) => {
@@ -155,7 +163,7 @@
 
     function connectTerminal() {
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      const ws = new WebSocket(proto + "//" + location.host + "/api/terminal");
+      const ws = new WebSocket(proto + "//" + location.host + "/api/terminal" + SESSION_QUERY);
       ws.binaryType = "arraybuffer";
       termWS = ws;
       ws.onopen = () => { setConn(true, "接続済み"); termFit(); sendTermTheme(); };
@@ -487,7 +495,7 @@
 
   function connectConsole() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(proto + "//" + location.host + "/api/console");
+    const ws = new WebSocket(proto + "//" + location.host + "/api/console" + SESSION_QUERY);
     consoleWS = ws;
     ws.onmessage = (ev) => {
       try { renderApproval(JSON.parse(ev.data)); } catch (e) { /* 壊れたメッセージは無視 */ }
