@@ -237,11 +237,9 @@ type HubPolicy struct {
 	Listen string `json:"listen,omitempty"`
 	// Port は Listen が "tailscale" のときのポート (既定: DefaultHubPort)。
 	Port int `json:"port,omitempty"`
-	// BaseURL は外部から見た基点 (通知の URL と Host 検査に使う)。未指定なら
+	// BaseURL は外部から見た基点 (URL 生成と Host 検査に使う)。未指定なら
 	// "http://<bind host>:<port>"。tailscale serve 等で HTTPS を前置する場合は指定する。
 	BaseURL string `json:"base_url,omitempty"`
-	// Notify は Discord Webhook 通知の設定。
-	Notify HubNotify `json:"notify,omitempty"`
 }
 
 // IsEnabled は hub を起動するかどうかを返す (既定: false)。
@@ -360,38 +358,6 @@ func (p *DiscordPolicy) validate() error {
 	}
 	return nil
 }
-
-// HubNotify は Discord Webhook 通知の設定。
-type HubNotify struct {
-	// Webhook の取り出し方。どれか 1 つを指定する (providers の秘密と同じ書式)。
-	DiscordWebhookEnv     string   `json:"discord_webhook_env,omitempty"`
-	DiscordWebhookFile    string   `json:"discord_webhook_file,omitempty"`
-	DiscordWebhookCommand []string `json:"discord_webhook_command,omitempty"`
-	// OnSessionStart はセッション開始を通知する (既定: true)。
-	OnSessionStart *bool `json:"on_session_start,omitempty"`
-	// OnApproval は承認ダイアログの発生を通知する (既定: true)。
-	OnApproval *bool `json:"on_approval,omitempty"`
-	// OnReissue はアクセス URL の再発行を通知する (既定: true)。
-	OnReissue *bool `json:"on_reissue,omitempty"`
-}
-
-// Webhook は Discord Webhook の URL を取り出す。未設定なら空文字列を返す。
-func (n HubNotify) Webhook() (string, error) {
-	if n.DiscordWebhookEnv == "" && n.DiscordWebhookFile == "" && len(n.DiscordWebhookCommand) == 0 {
-		return "", nil
-	}
-	p := Provider{SecretEnv: n.DiscordWebhookEnv, SecretFile: n.DiscordWebhookFile, SecretCommand: n.DiscordWebhookCommand}
-	return p.Secret()
-}
-
-// NotifyOnSessionStart はセッション開始通知が有効かを返す (既定: true)。
-func (n HubNotify) NotifyOnSessionStart() bool { return boolDefault(n.OnSessionStart, true) }
-
-// NotifyOnApproval は承認通知が有効かを返す (既定: true)。
-func (n HubNotify) NotifyOnApproval() bool { return boolDefault(n.OnApproval, true) }
-
-// NotifyOnReissue はアクセス URL 再発行の通知が有効かを返す (既定: true)。
-func (n HubNotify) NotifyOnReissue() bool { return boolDefault(n.OnReissue, true) }
 
 func boolDefault(p *bool, def bool) bool {
 	if p == nil {

@@ -578,33 +578,6 @@ func TestHubPolicy(t *testing.T) {
 	if p.ListenResolved() != "127.0.0.1:1" {
 		t.Errorf("ListenResolved = %q", p.ListenResolved())
 	}
-
-	// 通知の既定は有効。明示的な無効化が効く。
-	if !p.Notify.NotifyOnSessionStart() || !p.Notify.NotifyOnApproval() || !p.Notify.NotifyOnReissue() {
-		t.Error("通知の既定は有効のはず")
-	}
-	off := false
-	n := HubNotify{OnSessionStart: &off, OnApproval: &off, OnReissue: &off}
-	if n.NotifyOnSessionStart() || n.NotifyOnApproval() || n.NotifyOnReissue() {
-		t.Error("明示的な無効化が効いていない")
-	}
-}
-
-func TestHubWebhookSecret(t *testing.T) {
-	// 未設定なら空。
-	if v, err := (HubNotify{}).Webhook(); err != nil || v != "" {
-		t.Errorf("未設定: %q, %v", v, err)
-	}
-	// 環境変数から取得。
-	t.Setenv("QUAGENT_TEST_WEBHOOK", "https://example/hook")
-	v, err := (HubNotify{DiscordWebhookEnv: "QUAGENT_TEST_WEBHOOK"}).Webhook()
-	if err != nil || v != "https://example/hook" {
-		t.Errorf("env: %q, %v", v, err)
-	}
-	// 環境変数が無ければエラー。
-	if _, err := (HubNotify{DiscordWebhookEnv: "QUAGENT_TEST_MISSING"}).Webhook(); err == nil {
-		t.Error("未設定の環境変数でエラーにならない")
-	}
 }
 
 func TestForgeResolved(t *testing.T) {
@@ -684,17 +657,13 @@ func TestGiteaConfigJSON(t *testing.T) {
 
 func TestHubSectionRoundTrip(t *testing.T) {
 	// JSON から読み込めること。
-	doc := `{"hub":{"enabled":true,"listen":"tailscale","port":1234,
-		"notify":{"discord_webhook_env":"X","on_approval":false}}}`
+	doc := `{"hub":{"enabled":true,"listen":"tailscale","port":1234}}`
 	var c Config
 	if err := json.Unmarshal([]byte(doc), &c); err != nil {
 		t.Fatal(err)
 	}
 	if !c.Hub.IsEnabled() || c.Hub.PortResolved() != 1234 {
 		t.Errorf("読み込み: %+v", c.Hub)
-	}
-	if c.Hub.Notify.NotifyOnApproval() {
-		t.Error("on_approval=false が反映されていない")
 	}
 	if c.Hub.BaseURL != "" {
 		t.Error("BaseURL が不正")

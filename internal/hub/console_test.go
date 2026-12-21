@@ -69,39 +69,3 @@ func TestConsoleBridge(t *testing.T) {
 		t.Fatal("判断が届かない")
 	}
 }
-
-func TestApprovalSummary(t *testing.T) {
-	cases := []struct {
-		msg   console.Msg
-		ok    bool
-		title string
-	}{
-		{console.Msg{Type: "request", Domains: []string{"a.com"}}, true, "接続先の申請"},
-		{console.Msg{Type: "relaxrequest"}, true, "ヘッダ緩和の申請"},
-		{console.Msg{Type: "prrequest", Branch: "f", Base: "main"}, true, "PR 作成の承認"},
-		{console.Msg{Type: "dockerrequest"}, true, "Docker イメージの取得"},
-		{console.Msg{Type: "batchrequest"}, true, "パッケージ取得の承認"},
-		{console.Msg{Type: "clip"}, true, "クリップボードへの書き込み"},
-		{console.Msg{Type: "settled", ID: 1}, false, ""},
-		{console.Msg{Type: "log", Text: "x"}, false, ""},
-	}
-	for _, c := range cases {
-		title, _, ok := approvalSummary(c.msg)
-		if ok != c.ok || title != c.title {
-			t.Errorf("approvalSummary(%q) = (%q, %v), want (%q, %v)", c.msg.Type, title, ok, c.title, c.ok)
-		}
-	}
-}
-
-func TestMarkNotifiedDedupes(t *testing.T) {
-	s := newTestServer()
-	if !s.markNotified("k") {
-		t.Fatal("1 回目は通知するはず")
-	}
-	if s.markNotified("k") {
-		t.Fatal("2 回目は抑制されるはず")
-	}
-	if !s.markNotified("k2") {
-		t.Fatal("別のキーは通知するはず")
-	}
-}

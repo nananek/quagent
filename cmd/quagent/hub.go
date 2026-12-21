@@ -13,7 +13,6 @@ import (
 
 	"github.com/nananek/quagent/internal/config"
 	"github.com/nananek/quagent/internal/hub"
-	"github.com/nananek/quagent/internal/notify"
 	"github.com/nananek/quagent/internal/paths"
 )
 
@@ -40,24 +39,10 @@ func cmdHub(args []string) error {
 		return err
 	}
 
-	webhook, err := pol.Notify.Webhook()
-	if err != nil {
-		return fmt.Errorf("Discord Webhook を取得できない: %w", err)
-	}
-	notifier := notify.New(webhook)
-	defer notifier.Close()
-	if notifier.Enabled() {
-		logf("Discord Webhook 通知: 有効")
-	}
-
 	srv := hub.New(hub.Config{
-		Addr:               addr,
-		BaseURL:            base,
-		Notifier:           notifier,
-		NotifySessionStart: pol.Notify.NotifyOnSessionStart(),
-		NotifyApproval:     pol.Notify.NotifyOnApproval(),
-		NotifyReissue:      pol.Notify.NotifyOnReissue(),
-		Logger:             func(s string) { logf("%s", s) },
+		Addr:    addr,
+		BaseURL: base,
+		Logger:  func(s string) { logf("%s", s) },
 	})
 
 	sig := make(chan os.Signal, 1)

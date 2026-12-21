@@ -61,7 +61,7 @@ NOTICORD_DIR=/path/to/noticord scripts/e2e-noticord.sh   # または make e2e-no
 - `internal/remote` / `internal/control` / `internal/guestcli` — remote agent 用の host 側 Tailscale/SSH ブリッジ、MCP 相当の CLI API、ゲスト内向け CLI と組み込みスキル
 - `internal/access` / `internal/mcpsrv` / `internal/console` — ネットワークアクセス申請、タブ付き承認コンソール TUI、MCP サーバー
 - `internal/exttool` / `internal/toolserver` / `internal/mcpproxy` — 外部ツール (OpenAPI / MCP サーバー) のセッションごとの選択・中継レジストリと、各上流への接続
-- `internal/hub` / `internal/notify` — Web 遠隔操作 (hub) の登録・認証・端末中継、Discord Webhook 通知、Discord Bot 承認 (REST / Gateway / ボタン・モーダル)
+- `internal/hub` / `internal/notify` — Web 遠隔操作 (hub) の登録・認証・端末中継、Discord Bot 承認 (REST / Gateway / ボタン・モーダル)
 - `e2e` — 通常のテストから分けて実行する noticord 実物との Discord 承認フロー E2E (`-tags=e2e`)
 - `internal/authproxy` / `internal/headerpolicy` / `internal/tlsmitm` — LLM 認証プロキシ、ヘッダ制限ポリシー、動的使い捨て CA
 - `internal/pr` — VM 内コミットの取り込み、ホスト側での再署名と PR 作成
