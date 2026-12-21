@@ -424,13 +424,19 @@ hub はセッションの `console.sock` へ `{"type":"ui"}` として接続し�
   "enabled": false,
   "listen": "tailscale",
   "port": 8787,
-  "base_url": ""
+  "base_url": "",
+  "tsnet": {
+    "enabled": false,
+    "hostname": "quagent-hub",
+    "port": 443
+  }
 }
 ```
 
 - `enabled` は既定 false（オプトイン）。`quagent hub` で起動します。
 - `listen` は `"tailscale"`（既定。`tailscale ip -4` の IP にバインド）または `"127.0.0.1:PORT"` のような明示アドレス。`tailscale serve` で HTTPS を前置する場合は `127.0.0.1` を使います。
-- `base_url` は URL 生成に使う外部からの基点。未指定なら `http://<tailscale-ip>:<port>`。
+- `base_url` は URL 生成に使う外部からの基点。未指定なら `http://<tailscale-ip>:<port>`（tsnet 有効時は `https://<ノードの DNS 名>`）。
+- `tsnet` はホストの Tailscale とは別のノードとして内蔵 Tailscale で待ち受ける設定（既定は無効）。有効時は `hostname`（既定 `quagent-hub`）と `port`（既定 `443`）で tailnet 上の HTTPS を待ち受けます。認証キーは付けず、未ログイン時はログに出力されるログイン URL でログインします。state は `~/.local/state/quagent/tsnet` に 0700 で永続化し、終了時にも消しません。`base_url` が未指定ならノードの DNS 名から `https://<DNS名>` を導出し、WebAuthn の RP ID / Origin もそこから導出されます。
 - run 側は `quagent run --hub` または TUI の「hub に登録する」でオプトインします。hub が起動していない場合は警告して登録せずに続行します（run を失敗させません）。
 
 ### 6. 上限と脅威モデル
