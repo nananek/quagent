@@ -112,28 +112,150 @@ func (r *mcpNotifyRelay) Created(view approvalView) {
 	r.bridge.Observe(msg)
 }
 
-// mcpNotifyDetailText は承認の詳細をカード本文向けの行へ整える。
+// mcpNotifyDetailFields は詳細の表示順と見出し。ここに無いキーは元の
+// 名前のまま後ろへ出す。
+var mcpNotifyDetailFields = []struct {
+	key, label, zero string
+}{
+	{"urls", "リポジトリ", ""},
+	{"repo", "リポジトリ", ""},
+	{"session_name", "セッション", ""},
+	{"session_id", "セッション ID", ""},
+	{"agent", "エージェント", "既定 (opencode)"},
+	{"image", "イメージ", "既定"},
+	{"branch", "ブランチ", "既定ブランチ"},
+	{"cpus", "CPU", "既定"},
+	{"mem_mib", "メモリ", "既定"},
+	{"tools", "外部ツール", "既定"},
+	{"with_tools", "追加するツール", "なし"},
+	{"without_tools", "除外するツール", "なし"},
+	{"allow", "許可ドメイン", "なし"},
+	{"local_head", "ローカル HEAD", ""},
+	{"nested_virt", "Nested Virtualization", ""},
+	{"pr_approval_off", "PR 承認の省略", ""},
+	{"note", "備考", ""},
+}
+
+// mcpNotifyDetailText は承認の詳細をカード本文向けの行へ整える。未指定を
+// 意味するゼロ値 (空文字、0、false、空のリスト) は行ごと省き、指定された
+// 項目だけを見出し付きで並べる。
 func mcpNotifyDetailText(detail map[string]any) string {
 	if len(detail) == 0 {
 		return ""
 	}
+	seen := map[string]bool{}
+	var lines []string
+	for _, f := range mcpNotifyDetailFields {
+		v, ok := detail[f.key]
+		if !ok {
+			continue
+		}
+		seen[f.key] = true
+		s := mcpNotifyDetailValue(f.key, v)
+		if s == "" {
+			s = f.zero
+		}
+		if s != "" {
+			lines = append(lines, f.label+": "+s)
+		}
+	}
 	keys := make([]string, 0, len(detail))
 	for k := range detail {
-		keys = append(keys, k)
+		if !seen[k] {
+			keys = append(keys, k)
+		}
 	}
 	sort.Strings(keys)
-	var lines []string
 	for _, k := range keys {
-		v := detail[k]
-		if v == nil {
-			continue
+		if s := mcpNotifyDetailValue(k, detail[k]); s != "" {
+			lines = append(lines, k+": "+s)
 		}
-		if s, ok := v.(string); ok && strings.TrimSpace(s) == "" {
-			continue
-		}
-		lines = append(lines, fmt.Sprintf("%s: %v", k, v))
 	}
 	return strings.Join(lines, "\n")
+}
+
+// mcpNotifyDetailValue は値をカード向けの文字列にする。未指定を意味する
+// ゼロ値は空を返す。
+func mcpNotifyDetailValue(key string, v any) string {
+	switch t := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(t)
+	case bool:
+		return mcpNotifyBoolText(key, t)
+	case int:
+		return mcpNotifyNumberValue(key, int64(t))
+	case int64:
+		return mcpNotifyNumberValue(key, t)
+	case float64:
+		if t == float64(int64(t)) {
+			return mcpNotifyNumberValue(key, int64(t))
+		}
+		return fmt.Sprintf("%v", t)
+	case []string:
+		parts := make([]string, 0, len(t))
+		for _, e := range t {
+			if s := strings.TrimSpace(e); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return mcpNotifyListValue(key, parts)
+	case []any:
+		parts := make([]string, 0, len(t))
+		for _, e := range t {
+			if s := mcpNotifyDetailValue("", e); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return mcpNotifyListValue(key, parts)
+	}
+	return fmt.Sprintf("%v", v)
+}
+
+// mcpNotifyBoolText は真偽値の項目を、項目の意味に沿った文言にする。
+func mcpNotifyBoolText(key string, b bool) string {
+	switch key {
+	case "local_head":
+		if b {
+			return "使う"
+		}
+		return "使わない"
+	case "pr_approval_off":
+		if b {
+			return "省略する"
+		}
+		return "省略しない"
+	}
+	if b {
+		return "有効"
+	}
+	return "無効"
+}
+
+func mcpNotifyNumberValue(key string, n int64) string {
+	if n == 0 {
+		return ""
+	}
+	if key == "mem_mib" {
+		if n >= 1024 && n%1024 == 0 {
+			return fmt.Sprintf("%d GiB", n/1024)
+		}
+		return fmt.Sprintf("%d MiB", n)
+	}
+	return fmt.Sprintf("%d", n)
+}
+
+// mcpNotifyListValue はリストを 1 行へつなぐ。リポジトリの URL だけは
+// 複数あるときに 1 行 1 件で並べる。
+func mcpNotifyListValue(key string, parts []string) string {
+	if len(parts) == 0 {
+		return ""
+	}
+	if key == "urls" {
+		return strings.Join(parts, "\n")
+	}
+	return strings.Join(parts, ", ")
 }
 
 // ApplyDecision は notifyhub.DecisionApplier の実装。Discord のボタン判断を
