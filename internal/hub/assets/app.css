@@ -901,3 +901,7 @@ main.startup-main {
   background: var(--bg);
   color: var(--fg);
 }
+
+.resource-fields { display: grid; grid-template-columns: auto 1fr; gap: .15rem .8rem; margin: .4rem 0 0; font-size: .82rem; }
+.resource-fields dt { color: var(--muted); }
+.resource-fields dd { margin: 0; word-break: break-word; }

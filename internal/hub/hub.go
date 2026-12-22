@@ -305,6 +305,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/images/remove", s.handleImageRemove)
 	mux.HandleFunc("/api/approvals", s.handleApprovalsAPI)
 	mux.HandleFunc("/api/approvals/decide", s.handleApprovalDecision)
+	mux.HandleFunc("/api/resources", s.handleResourcesAPI)
 	mux.HandleFunc("/api/webauthn/login/begin", s.handleLoginBegin)
 	mux.HandleFunc("/api/webauthn/login/finish", s.handleLoginFinish)
 	mux.HandleFunc("/api/webauthn/register/begin", s.handleRegisterBegin)
@@ -322,6 +323,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/settings", s.handleSettings)
 	mux.HandleFunc("/images", s.handleImagesPage)
 	mux.HandleFunc("/approvals", s.handleApprovalsPage)
+	mux.HandleFunc("/resources", s.handleResourcesPage)
 	mux.Handle("/mcp", s.handleMCP())
 	// /startup/<ID> は起動ログ画面の短い別名 (MCP の launch_run が返す URL)。
 	mux.HandleFunc("/startup/", s.handleStartupShortPage)
@@ -340,6 +342,7 @@ var assetContentType = map[string]string{
 	"passkey.js":    "text/javascript; charset=utf-8",
 	"mcp-tokens.js": "text/javascript; charset=utf-8",
 	"approvals.js":  "text/javascript; charset=utf-8",
+	"resources.js":  "text/javascript; charset=utf-8",
 	"theme.js":      "text/javascript; charset=utf-8",
 	"xterm.js":      "text/javascript; charset=utf-8",
 	"xterm.css":     "text/css; charset=utf-8",

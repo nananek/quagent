@@ -250,7 +250,7 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 		t.Fatalf("tools/list が失敗した: %v", err)
 	}
 	want := []string{
-		"get_session", "get_startup_log", "launch_run", "list_agents", "list_external_tools", "list_sessions", "terminate_session", "wait_approval",
+		"get_resources", "get_session", "get_startup_log", "launch_run", "list_agents", "list_external_tools", "list_sessions", "terminate_session", "wait_approval",
 	}
 	got := make([]string, 0, len(toolsRes.Tools))
 	byName := map[string]*mcp.Tool{}
@@ -269,7 +269,7 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 
 	// 注釈: 読み取り系は read-only、terminate_session は破壊的、launch_run は
 	// どちらも付けない。
-	for _, name := range []string{"list_sessions", "get_session", "get_startup_log", "wait_approval", "list_agents", "list_external_tools"} {
+	for _, name := range []string{"list_sessions", "get_session", "get_startup_log", "wait_approval", "list_agents", "list_external_tools", "get_resources"} {
 		tool := byName[name]
 		if tool == nil {
 			continue
