@@ -702,6 +702,10 @@
     }
     function renderDetail(data) {
       applyDetailFields(data);
+      const subRepo = document.getElementById("subnav-repo");
+      if (subRepo) subRepo.textContent = data.repo || "";
+      const subState = document.getElementById("subnav-state");
+      if (subState) subState.textContent = data.state || "";
       syncTerminateButton(terminateBtn, data);
     }
     // 戻り値は "ok" / "gone" (対象なし) / "error"。
@@ -789,6 +793,82 @@
             }
           },
         });
+      });
+    }
+    // 詳細と起動ログは常時表示せず、ボタンからダイアログで開く。
+    const detailsDialog = document.getElementById("session-details-dialog");
+    const detailsOpenBtn = document.getElementById("session-details-open");
+    const detailsCloseBtn = document.getElementById("session-details-close");
+    if (detailsDialog && detailsOpenBtn) {
+      detailsOpenBtn.addEventListener("click", () => {
+        fetchDetail(false);
+        if (!detailsDialog.open) detailsDialog.showModal();
+      });
+    }
+    if (detailsDialog && detailsCloseBtn) {
+      detailsCloseBtn.addEventListener("click", () => detailsDialog.close());
+    }
+    const startupDialog = document.getElementById("startup-dialog");
+    const startupOpenBtn = document.getElementById("startup-open");
+    const startupCloseBtn = document.getElementById("startup-dialog-close");
+    const startupCopyBtn = document.getElementById("startup-dialog-copy");
+    const startupStatusEl = document.getElementById("startup-dialog-status");
+    const startupLogEl = document.getElementById("startup-dialog-log");
+    let startupTimer = null;
+    let startupLogText = "";
+    async function loadStartupLog() {
+      try {
+        const res = await fetch("/api/startup/" + encodeURIComponent(id), {
+          credentials: "same-origin",
+        });
+        if (!res.ok) {
+          if (startupStatusEl) startupStatusEl.textContent = "起動ログを取得できませんでした (" + res.status + ")";
+          return;
+        }
+        const state = await res.json();
+        startupLogText = state.log || "";
+        if (startupLogEl) startupLogEl.textContent = startupLogText || "（起動ログはありません）";
+        if (startupStatusEl) {
+          startupStatusEl.textContent =
+            state.state === "running" ? "起動しました。" :
+            state.state === "failed" ? ("起動に失敗しました。" + (state.error ? " " + state.error : "")) :
+            state.state === "starting" ? "起動中です…" :
+            "このセッションの起動ログは保存されていません。";
+        }
+        if (state.state !== "starting" && startupTimer) {
+          clearInterval(startupTimer);
+          startupTimer = null;
+        }
+      } catch (e) {
+        if (startupStatusEl) startupStatusEl.textContent = "起動ログを取得できませんでした (通信エラー)。";
+      }
+    }
+    if (startupDialog && startupOpenBtn) {
+      startupOpenBtn.addEventListener("click", () => {
+        if (!startupDialog.open) startupDialog.showModal();
+        loadStartupLog();
+        if (startupTimer) clearInterval(startupTimer);
+        startupTimer = setInterval(loadStartupLog, 1000);
+      });
+      startupDialog.addEventListener("close", () => {
+        if (startupTimer) {
+          clearInterval(startupTimer);
+          startupTimer = null;
+        }
+      });
+    }
+    if (startupDialog && startupCloseBtn) {
+      startupCloseBtn.addEventListener("click", () => startupDialog.close());
+    }
+    if (startupCopyBtn) {
+      startupCopyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(startupLogText);
+          startupCopyBtn.textContent = "コピーしました";
+        } catch (e) {
+          startupCopyBtn.textContent = "コピーできません";
+        }
+        setTimeout(() => { startupCopyBtn.textContent = "ログをコピー"; }, 1500);
       });
     }
     fetchDetail(true);

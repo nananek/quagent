@@ -489,17 +489,86 @@ main.detail-main {
 #session-detail .op-section h2 { margin: 0; font-size: .9rem; }
 /* セッション画面は縦に積まず、平面のグリッドで構成する。広い画面では
    概要・操作・remote 情報を横に並べ、承認と端末は行いっぱいに広げる。 */
-#detail-content {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: .75rem;
-  align-items: start;
+/* セッション画面は vh で仕切る。上の navbar の下にサブ navbar (リポジトリ名と
+   ボタン) を置き、残りの高さを履歴 (または端末) のペインと承認コンソールの
+   ペインで割り、ページ自体はスクロールさせず各ペインの内部だけがスクロール
+   する。概要や起動ログはボタンからダイアログで開く。 */
+body[data-screen="detail"] {
+  height: 100dvh;
+  overflow: hidden;
 }
-#detail-content #approvals-section,
-#detail-content #terminal-section,
-#detail-content .op-link { grid-column: 1 / -1; }
-@media (max-width: 720px) {
-  #detail-content { grid-template-columns: minmax(0, 1fr); }
+.sub-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem .9rem;
+  align-items: center;
+  padding: .45rem 1rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--card);
+}
+.sub-nav-name { font-weight: 700; }
+.sub-nav-repo { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+.sub-nav-state { color: var(--muted); font-size: .85rem; }
+.sub-nav .session-toolbar { margin-left: auto; }
+.sub-nav #terminate-status { flex-basis: 100%; margin: 0; }
+body[data-screen="detail"] main.detail-main { overflow: hidden; }
+body[data-screen="detail"] #session-detail {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.detail-main #detail-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) minmax(9rem, 36%);
+  gap: .75rem;
+}
+.detail-main #history-card,
+.detail-main #terminal-section,
+.detail-main #approvals-section { min-height: 0; }
+.detail-main #history-card .remote-history {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+.detail-main #terminal-section #terminal-wrap {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+.detail-main #approvals-section #approvals {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+.session-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  align-items: center;
+}
+.session-toolbar .toolbar-link {
+  display: inline-block;
+  padding: .4rem .6rem;
+  border: 1px solid var(--accent);
+  border-radius: .45rem;
+  background: var(--accent);
+  color: var(--btn-primary-fg);
+  font-size: .8rem;
+  text-decoration: none;
+}
+.session-toolbar #session-terminate { margin-left: auto; }
+#startup-dialog-log {
+  max-height: 50vh;
+  overflow: auto;
+  margin: 0;
+  padding: .6rem .7rem;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--surface);
+  font-size: .8rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .remote-history {
   margin: 0;

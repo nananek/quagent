@@ -82,9 +82,9 @@ func TestSessionOperationPageStructuredAndAuth(t *testing.T) {
 	}
 	for _, want := range []string{
 		`data-screen="detail"`, `data-session="r1"`,
-		`id="detail-fields"`, `id="detail-actions"`, `id="session-terminate"`,
+		`id="detail-fields"`, `id="session-details-open"`, `id="session-terminate"`,
 		`id="terminate-dialog"`, `id="terminate-cancel"`, `id="terminate-confirm"`,
-		`id="terminal"`, `/assets/xterm.js`, `id="approvals"`, `href="/sessions/r1/startup"`,
+		`id="terminal"`, `/assets/xterm.js`, `id="approvals"`, `id="startup-dialog"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("操作画面に %q が無い: %s", want, body)
@@ -155,7 +155,7 @@ func TestSessionOperationRemoteAgentStructured(t *testing.T) {
 		t.Fatalf("remote agent の操作画面 = %d: %s", code, body)
 	}
 	for _, want := range []string{
-		`id="remote-agent-section"`, `id="approvals"`,
+		`id="history-card"`, `id="subnav-repo"`, `class="sub-nav"`, `id="approvals"`,
 		`id="session-terminate"`, `id="terminate-dialog"`, `id="terminate-confirm"`,
 	} {
 		if !strings.Contains(body, want) {
@@ -376,9 +376,9 @@ func TestTerminalLeaseOneBrowserSession(t *testing.T) {
 func TestStructuredUIAssets(t *testing.T) {
 	detail := readAsset(t, "assets/session_detail.html")
 	for _, want := range []string{
-		`id="detail-fields"`, `id="detail-actions"`, `id="session-terminate"`,
-		`id="terminal"`, `id="remote-agent-section"`, `id="approvals"`,
-		`href="/sessions/{{.ID}}/startup"`, `{{if eq .Agent "remote"}}`,
+		`id="detail-fields"`, `id="session-details-open"`, `id="session-terminate"`,
+		`id="terminal"`, `id="history-card"`, `id="approvals"`,
+		`id="startup-dialog"`, `{{if eq .Agent "remote"}}`,
 		"/assets/xterm.js", "/assets/app.js",
 	} {
 		if !strings.Contains(detail, want) {

@@ -11,7 +11,6 @@
 </head>
 <body data-session="{{.ID}}" data-agent="{{.Agent}}" data-screen="detail">
 <header>
-  <h1>セッション: {{.Name}}</h1>
   <nav class="hub-nav" aria-label="画面の導線">
     <a href="/">セッション一覧</a>
     <a href="/settings">設定</a>
@@ -20,6 +19,18 @@
   <span id="conn" class="conn" hidden>接続中…</span>
   <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
 </header>
+<div class="sub-nav" aria-label="セッションの情報と操作">
+  <span class="sub-nav-name">{{.Name}}</span>
+  <span class="sub-nav-repo" id="subnav-repo"></span>
+  <span class="sub-nav-state" id="subnav-state"></span>
+  <div class="session-toolbar" role="toolbar" aria-label="セッションの補助操作">
+    <button type="button" id="session-details-open" aria-haspopup="dialog">詳細</button>
+    <button type="button" id="startup-open" aria-haspopup="dialog">起動ログ</button>
+    {{if ne .Agent "remote"}}<a class="toolbar-link" href="/session/{{.ID}}">端末を開く</a>{{end}}
+    <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}" aria-haspopup="dialog">エージェントを終了</button>
+  </div>
+  <p id="terminate-status" class="login-status" role="status" aria-live="polite"></p>
+</div>
 <main class="detail-main">
   <section id="session-detail" data-session="{{.ID}}" aria-live="polite">
     <p id="detail-loading" class="reason" role="status">セッションの詳細を読み込んでいます…</p>
@@ -32,37 +43,10 @@
       <button type="button" id="detail-retry">再読み込み</button>
     </div>
     <div id="detail-content" hidden>
-      <section class="op-section" aria-labelledby="overview-title">
-        <h2 id="overview-title">概要</h2>
-        <dl id="detail-fields">
-          <dt>名前</dt><dd id="detail-name"></dd>
-          <dt>状態</dt><dd id="detail-state"></dd>
-          <dt>リポジトリ</dt><dd id="detail-repo"></dd>
-          <dt>エージェント</dt><dd id="detail-agent"></dd>
-          <dt>開始時刻</dt><dd id="detail-started"></dd>
-          <dt>run の識別子</dt><dd id="detail-run-id"></dd>
-          <dt>登録プロトコル</dt><dd id="detail-version"></dd>
-        </dl>
-      </section>
-      <section class="op-section" aria-labelledby="actions-title">
-        <h2 id="actions-title">操作</h2>
-        <div id="detail-actions">
-          {{if ne .Agent "remote"}}<a class="primary-link" href="/session/{{.ID}}">端末を開く</a>{{end}}
-          <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}" aria-haspopup="dialog">エージェントを終了</button>
-        </div>
-        <p id="terminate-status" class="login-status" role="status" aria-live="polite"></p>
-      </section>
       {{if eq .Agent "remote"}}
-      <section class="op-section" id="remote-agent-section" aria-labelledby="remote-title">
-        <h2 id="remote-title">remote agent</h2>
-        <p class="reason">remote agent セッションは Tailscale 経由の SSH で外部エージェントから操作します。このページでは承認パネルと接続情報、SSH コマンド履歴を扱います。</p>
-        <dl id="remote-fields" hidden>
-          <dt>ノード</dt><dd id="remote-hostname"></dd>
-          <dt>DNS</dt><dd id="remote-dns"></dd>
-          <dt>IP</dt><dd id="remote-ips"></dd>
-          <dt>SSH</dt><dd id="remote-ssh"></dd>
-        </dl>
-        <h3 id="remote-history-title">SSH コマンド履歴</h3>
+      <section class="op-section" id="history-card" aria-labelledby="remote-history-title">
+        <h2 id="remote-history-title">SSH コマンド履歴</h2>
+        <p class="reason">remote agent が SSH で実行したコマンドを、実行順に表示します。</p>
         <p id="remote-history-status" class="reason" role="status">履歴を読み込んでいます…</p>
         <ol id="remote-history" class="remote-history"></ol>
       </section>
@@ -87,10 +71,42 @@
           <div id="history-list" class="panel" hidden></div>
         </aside>
       </section>
-      <p class="op-link"><a href="/sessions/{{.ID}}/startup">起動ログを見る</a></p>
     </div>
   </section>
 </main>
+<dialog id="session-details-dialog" class="confirm-dialog details-dialog" aria-labelledby="session-details-title">
+  <h2 id="session-details-title">セッションの詳細</h2>
+  <dl id="detail-fields">
+    <dt>名前</dt><dd id="detail-name"></dd>
+    <dt>状態</dt><dd id="detail-state"></dd>
+    <dt>リポジトリ</dt><dd id="detail-repo"></dd>
+    <dt>エージェント</dt><dd id="detail-agent"></dd>
+    <dt>開始時刻</dt><dd id="detail-started"></dd>
+    <dt>run の識別子</dt><dd id="detail-run-id"></dd>
+    <dt>登録プロトコル</dt><dd id="detail-version"></dd>
+  </dl>
+  {{if eq .Agent "remote"}}
+  <p class="reason">remote agent セッションは Tailscale 経由の SSH で外部エージェントから操作します。</p>
+  <dl id="remote-fields" hidden>
+    <dt>ノード</dt><dd id="remote-hostname"></dd>
+    <dt>DNS</dt><dd id="remote-dns"></dd>
+    <dt>IP</dt><dd id="remote-ips"></dd>
+    <dt>SSH</dt><dd id="remote-ssh"></dd>
+  </dl>
+  {{end}}
+  <div class="dialog-actions">
+    <button type="button" id="session-details-close">閉じる</button>
+  </div>
+</dialog>
+<dialog id="startup-dialog" class="confirm-dialog details-dialog" aria-labelledby="startup-dialog-title">
+  <h2 id="startup-dialog-title">起動ログ</h2>
+  <p id="startup-dialog-status" class="reason" role="status">起動ログを読み込んでいます…</p>
+  <pre id="startup-dialog-log" tabindex="0" aria-label="起動ログ"></pre>
+  <div class="dialog-actions">
+    <button type="button" id="startup-dialog-copy">ログをコピー</button>
+    <button type="button" id="startup-dialog-close">閉じる</button>
+  </div>
+</dialog>
 <dialog id="terminate-dialog" class="confirm-dialog" aria-labelledby="terminate-title">
   <h2 id="terminate-title">エージェントを終了しますか？</h2>
   <p id="terminate-message" class="reason"></p>
