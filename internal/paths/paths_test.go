@@ -46,6 +46,9 @@ func TestPathsWithEnv(t *testing.T) {
 	if got := HubTSNetStateDir(); got != filepath.Join(tmp, "state", "quagent", "tsnet") {
 		t.Errorf("HubTSNetStateDir() = %q, want %q", got, filepath.Join(tmp, "state", "quagent", "tsnet"))
 	}
+	if got := HubMCPTokens(); got != filepath.Join(tmp, "state", "quagent", "hub-mcp-tokens.json") {
+		t.Errorf("HubMCPTokens() = %q, want %q", got, filepath.Join(tmp, "state", "quagent", "hub-mcp-tokens.json"))
+	}
 }
 
 func TestPathsFallback(t *testing.T) {
@@ -82,5 +85,8 @@ func TestPathsFallback(t *testing.T) {
 	}
 	if got := HubTSNetStateDir(); got != filepath.Join(home, ".local/state", "quagent", "tsnet") {
 		t.Errorf("HubTSNetStateDir() = %q, want %q", got, filepath.Join(home, ".local/state", "quagent", "tsnet"))
+	}
+	if got := HubMCPTokens(); got != filepath.Join(home, ".local/state", "quagent", "hub-mcp-tokens.json") {
+		t.Errorf("HubMCPTokens() = %q, want %q", got, filepath.Join(home, ".local/state", "quagent", "hub-mcp-tokens.json"))
 	}
 }

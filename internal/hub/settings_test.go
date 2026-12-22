@@ -61,6 +61,12 @@ func TestSettingsPageAuthorization(t *testing.T) {
 			`<section id="passkey-panel"`,
 			`<h2 id="passkey-title">パスキー</h2>`,
 			`<dialog id="passkey-delete-dialog"`,
+			`<section id="mcp-token-panel"`,
+			`<h2 id="mcp-token-title">MCP トークン</h2>`,
+			`<dialog id="mcp-token-revoke-dialog"`,
+			`id="mcp-token-issue"`,
+			`id="mcp-token-issued"`,
+			`/assets/mcp-tokens.js`,
 			`<code>` + testOperatorUsername + `</code>`,
 		} {
 			if !strings.Contains(page, want) {

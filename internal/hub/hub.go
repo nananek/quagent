@@ -90,6 +90,11 @@ type Server struct {
 
 	passkey *passkeyAuth
 
+	mcpTokensPath string
+	mcpTokensOnce sync.Once
+	mcpTokens     *mcpTokenStore
+	mcpTokensErr  error
+
 	done             chan struct{}
 	closeOnce        sync.Once
 	connsMu          sync.Mutex
@@ -124,6 +129,7 @@ func New(cfg Config) *Server {
 		conns:            map[net.Conn]struct{}{},
 		discovered:       map[string]bool{},
 		discoverInterval: discoverInterval,
+		mcpTokensPath:    paths.HubMCPTokens(),
 	}
 	s.secure = cfg.Secure || strings.HasPrefix(base, "https://")
 	// 許可するホスト名: 基点のホストと、バインド先のホスト (DNS リバインディング対策)。
@@ -257,6 +263,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/passkeys", s.handlePasskeys)
 	mux.HandleFunc("/api/passkeys/delete", s.handlePasskeyDelete)
 	mux.HandleFunc("/api/passkeys/rename", s.handlePasskeyRename)
+	mux.HandleFunc("/api/mcp-tokens", s.handleMCPTokens)
+	mux.HandleFunc("/api/mcp-tokens/revoke", s.handleMCPTokenRevoke)
 	if s.passwordLoginEnabled() {
 		mux.HandleFunc(passwordLoginPath, s.handlePasswordLogin)
 	}
@@ -272,14 +280,15 @@ func (s *Server) routes() http.Handler {
 // assetContentType は配信を許す同梱資産と、その Content-Type。
 // 許可リストにすることで、テンプレートや README が /assets/ から漏れないようにする。
 var assetContentType = map[string]string{
-	"app.css":      "text/css; charset=utf-8",
-	"app.js":       "text/javascript; charset=utf-8",
-	"login.js":     "text/javascript; charset=utf-8",
-	"passkey.js":   "text/javascript; charset=utf-8",
-	"theme.js":     "text/javascript; charset=utf-8",
-	"xterm.js":     "text/javascript; charset=utf-8",
-	"xterm.css":    "text/css; charset=utf-8",
-	"addon-fit.js": "text/javascript; charset=utf-8",
+	"app.css":       "text/css; charset=utf-8",
+	"app.js":        "text/javascript; charset=utf-8",
+	"login.js":      "text/javascript; charset=utf-8",
+	"passkey.js":    "text/javascript; charset=utf-8",
+	"mcp-tokens.js": "text/javascript; charset=utf-8",
+	"theme.js":      "text/javascript; charset=utf-8",
+	"xterm.js":      "text/javascript; charset=utf-8",
+	"xterm.css":     "text/css; charset=utf-8",
+	"addon-fit.js":  "text/javascript; charset=utf-8",
 }
 
 // handleAsset は同梱資産のうち許可したものだけを返す。

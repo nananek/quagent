@@ -33,6 +33,32 @@
     <button type="button" id="passkey-register" class="primary">パスキーを登録</button>
     <p id="register-status" class="login-status" role="status" aria-live="polite"></p>
   </section>
+  <section id="mcp-token-panel" class="settings-section" aria-labelledby="mcp-token-title">
+    <h2 id="mcp-token-title">MCP トークン</h2>
+    <p class="reason">MCP クライアントの認証に使うトークンです。発行時に一度だけ表示され、あとから確認できません。不要になったら個別に失効できます。</p>
+    <p id="mcp-token-loading" class="reason" role="status">MCP トークンを読み込んでいます…</p>
+    <p id="mcp-token-error" class="notice mcp-token-error" role="alert" hidden></p>
+    <div id="mcp-token-empty" hidden>
+      <p class="reason">MCP トークンはまだ発行されていません。</p>
+    </div>
+    <div id="mcp-token-list-wrap" hidden>
+      <p class="reason">発行済みの MCP トークンです。失効すると、そのトークンを使う MCP クライアントは接続できなくなります。</p>
+      <ul id="mcp-token-list"></ul>
+    </div>
+    <div id="mcp-token-issue-form" class="mcp-token-issue-form">
+      <label for="mcp-token-name">トークンの名前</label>
+      <input type="text" id="mcp-token-name" maxlength="64" autocomplete="off" placeholder="例: 開発用 PC">
+      <button type="button" id="mcp-token-issue" class="primary">トークンを発行</button>
+    </div>
+    <div id="mcp-token-issued" class="mcp-token-issued" hidden>
+      <p class="reason"><strong>このトークンは今だけ表示されます。</strong>安全な場所に保存してください。この画面を離れると二度と確認できません。</p>
+      <div class="mcp-token-copy-row">
+        <input type="text" id="mcp-token-value" readonly aria-label="発行した MCP トークン">
+        <button type="button" id="mcp-token-copy">コピー</button>
+      </div>
+    </div>
+    <p id="mcp-token-status" class="login-status" role="status" aria-live="polite"></p>
+  </section>
 </main>
 <dialog id="passkey-delete-dialog" class="confirm-dialog" aria-labelledby="passkey-delete-title">
   <h2 id="passkey-delete-title">パスキーを削除しますか？</h2>
@@ -43,7 +69,17 @@
     <button type="button" id="passkey-delete-confirm" class="danger">削除する</button>
   </div>
 </dialog>
+<dialog id="mcp-token-revoke-dialog" class="confirm-dialog" aria-labelledby="mcp-token-revoke-title">
+  <h2 id="mcp-token-revoke-title">MCP トークンを失効しますか？</h2>
+  <p id="mcp-token-revoke-message" class="reason"></p>
+  <p class="reason">失効すると、このトークンを使う MCP クライアントは接続できなくなります。</p>
+  <div class="dialog-actions">
+    <button type="button" id="mcp-token-revoke-cancel">キャンセル</button>
+    <button type="button" id="mcp-token-revoke-confirm" class="danger">失効する</button>
+  </div>
+</dialog>
 <script src="/assets/passkey.js"></script>
+<script src="/assets/mcp-tokens.js"></script>
 <script src="/assets/app.js"></script>
 </body>
 </html>

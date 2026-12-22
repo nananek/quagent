@@ -50,6 +50,10 @@ func DiscordHubSocket() string { return filepath.Join(StateDir(), "discord-hub.s
 // 公開鍵と利用回数だけを保存し、秘密鍵は置かない。
 func HubCredentials() string { return filepath.Join(StateDir(), "hub-credentials.json") }
 
+// HubMCPTokens は hub が発行する MCP クライアント用トークンを保存するファイル。
+// トークンの平文は置かず、SHA-256 のハッシュと表示用のメタデータだけを保存する。
+func HubMCPTokens() string { return filepath.Join(StateDir(), "hub-mcp-tokens.json") }
+
 // HubTSNetStateDir は hub の内蔵 Tailscale (tsnet) の永続 state ディレクトリ。
 // 再起動後も同じノードとして復帰するため、終了時に消さない (0700 で作る)。
 func HubTSNetStateDir() string { return filepath.Join(StateDir(), "tsnet") }
