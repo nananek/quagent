@@ -1570,9 +1570,52 @@
     const statusEl = document.getElementById("launch-status");
     const submitBtn = document.getElementById("launch-submit");
     const cancelBtn = document.getElementById("launch-cancel");
+    const presetsEl = document.getElementById("launch-presets");
+    const allowedEl = document.getElementById("launch-allowed");
+    const toolsEl = document.getElementById("launch-tools");
+    const toolsCustomWrap = document.getElementById("launch-tools-custom-wrap");
     let busy = false;
+    let optionsLoaded = false;
+    async function loadLaunchOptions() {
+      if (optionsLoaded) return;
+      optionsLoaded = true;
+      try {
+        const res = await fetch("/api/launch/options", { credentials: "same-origin" });
+        if (!res.ok) return;
+        const data = await res.json();
+        const defaults = Array.isArray(data.default_urls) ? data.default_urls : [];
+        if (presetsEl && defaults.length > 0) {
+          presetsEl.hidden = false;
+          defaults.forEach((u) => {
+            const label = document.createElement("label");
+            const box = document.createElement("input");
+            box.type = "checkbox";
+            box.className = "launch-preset";
+            box.value = u;
+            const span = document.createElement("span");
+            span.textContent = u;
+            label.append(box, span);
+            presetsEl.appendChild(label);
+          });
+        }
+        const hosts = Array.isArray(data.allowed_hosts) ? data.allowed_hosts : [];
+        if (allowedEl) {
+          allowedEl.textContent = hosts.length > 0
+            ? "許可ホスト: " + hosts.join(", ")
+            : "許可ホストが未設定です。設定 remote_repos.allowed_hosts が必要です。";
+        }
+      } catch (e) {
+        // 材料が取れなくても自由入力で起動は続けられる。
+      }
+    }
+    if (toolsEl && toolsCustomWrap) {
+      toolsEl.addEventListener("change", () => {
+        toolsCustomWrap.hidden = toolsEl.value !== "custom";
+      });
+    }
     openBtn.addEventListener("click", () => {
       if (!dialog.open) dialog.showModal();
+      loadLaunchOptions();
     });
     if (cancelBtn) {
       cancelBtn.addEventListener("click", () => {
@@ -1582,10 +1625,13 @@
     if (submitBtn) {
       submitBtn.addEventListener("click", async () => {
         if (busy) return;
-        const urls = (urlsEl ? urlsEl.value : "")
+        const presetUrls = Array.from(document.querySelectorAll(".launch-preset:checked"))
+          .map((b) => b.value);
+        const typedUrls = (urlsEl ? urlsEl.value : "")
           .split("\n")
           .map((u) => u.trim())
           .filter((u) => u !== "");
+        const urls = Array.from(new Set(presetUrls.concat(typedUrls)));
         if (urls.length === 0) {
           if (statusEl) statusEl.textContent = "リポジトリ URL を入力してください。";
           return;
@@ -1597,11 +1643,36 @@
           statusEl.textContent = "起動しています…";
         }
         try {
+          const num = (id) => {
+            const el = document.getElementById(id);
+            const v = el ? parseInt(el.value, 10) : NaN;
+            return Number.isFinite(v) && v > 0 ? v : 0;
+          };
+          const checked = (id) => {
+            const el = document.getElementById(id);
+            return !!(el && el.checked);
+          };
+          let tools = toolsEl ? toolsEl.value : "";
+          if (tools === "custom") {
+            const custom = document.getElementById("launch-tools-custom");
+            tools = custom ? custom.value.trim() : "";
+          }
+          const allowText = (document.getElementById("launch-allow") || {}).value || "";
           const res = await fetch("/api/launch", {
             method: "POST",
             credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ urls: urls, agent: agentEl ? agentEl.value : "" }),
+            body: JSON.stringify({
+              urls: urls,
+              agent: agentEl ? agentEl.value : "",
+              cpus: num("launch-cpus"),
+              mem_mib: num("launch-mem"),
+              tools: tools,
+              allow: allowText.split(/\s+/).filter((d) => d !== ""),
+              local_head: checked("launch-local-head"),
+              nested_virt: checked("launch-nested"),
+              pr_approval_off: checked("launch-pr-off"),
+            }),
           });
           if (!res.ok) {
             const detail = await errorBody(res);

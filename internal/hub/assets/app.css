@@ -570,6 +570,43 @@ body[data-screen="detail"] #session-detail {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.launch-presets {
+  display: flex;
+  flex-direction: column;
+  gap: .3rem;
+  margin-top: .7rem;
+}
+.launch-presets-title { margin: 0; font-size: .85rem; }
+.launch-presets label {
+  display: flex;
+  gap: .5rem;
+  align-items: baseline;
+  font-family: Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  font-size: .8rem;
+  overflow-wrap: anywhere;
+}
+.launch-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: .6rem;
+}
+.launch-grid .launch-field input { width: 100%; }
+.launch-field input[type="number"],
+.launch-field input[type="text"] {
+  padding: .45rem .55rem;
+  border: 1px solid var(--line);
+  border-radius: .45rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+.launch-checks {
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+  margin-top: .7rem;
+  font-size: .85rem;
+}
 .launch-field {
   display: flex;
   flex-direction: column;

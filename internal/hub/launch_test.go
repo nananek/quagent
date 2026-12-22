@@ -16,14 +16,16 @@ import (
 
 // fakeLaunchProcess はテスト用の子プロセス起動関数。出力と終了をテスト側で制御する。
 type fakeLaunchProcess struct {
-	calls   atomic.Int32
-	out     io.ReadCloser
-	waitErr error
-	waitCh  chan struct{} // nil でなければ wait はこのチャネルが閉じるまで待つ
+	calls    atomic.Int32
+	lastOpts launchOptions
+	out      io.ReadCloser
+	waitErr  error
+	waitCh   chan struct{} // nil でなければ wait はこのチャネルが閉じるまで待つ
 }
 
-func (f *fakeLaunchProcess) start(launchID string, urls []string, agent string) (io.ReadCloser, func() error, error) {
+func (f *fakeLaunchProcess) start(launchID string, opts launchOptions) (io.ReadCloser, func() error, error) {
 	f.calls.Add(1)
+	f.lastOpts = opts
 	out := f.out
 	if out == nil {
 		out = io.NopCloser(strings.NewReader(""))
@@ -262,5 +264,59 @@ func TestLaunchOldRunUnaffected(t *testing.T) {
 	}
 	if !info.SessionExists {
 		t.Errorf("古い run のセッションが見えない: %+v", info)
+	}
+}
+
+// TestLaunchPassesOptions は拡張した起動選択肢が子プロセス起動関数へ渡り、
+// 不正な値は 400 で弾かれること、フォーム材料の API が許可ホストと既定 URL を
+// 返すことを確かめる。
+func TestLaunchPassesOptions(t *testing.T) {
+	fake := &fakeLaunchProcess{}
+	s := newLaunchTestServer(t, fake, []string{"github.com"})
+	s.cfg.RemoteRepos.URLs = []string{"https://github.com/nananek/quagent"}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	c := operatorClient(t, ts)
+
+	resp, body := postLaunch(t, c, ts.URL, `{"urls":["https://github.com/nananek/quagent"],"agent":"claude","cpus":8,"mem_mib":16384,"tools":"all","allow":["example.com"],"local_head":true,"pr_approval_off":true}`, nil)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("起動 = %d: %s", resp.StatusCode, body)
+	}
+	got := fake.lastOpts
+	if got.CPUs != 8 || got.MemMiB != 16384 || got.Tools != "all" || !got.LocalHead || !got.PRApprovalOff || len(got.Allow) != 1 || got.Allow[0] != "example.com" || got.Agent != "claude" {
+		t.Fatalf("選択肢が渡っていない: %+v", got)
+	}
+
+	for _, bad := range []string{
+		`{"urls":["https://github.com/a/b"],"cpus":100}`,
+		`{"urls":["https://github.com/a/b"],"mem_mib":100}`,
+		`{"urls":["https://github.com/a/b"],"tools":"bad name!"}`,
+		`{"urls":["https://github.com/a/b"],"allow":["https://example.com"]}`,
+	} {
+		resp, body := postLaunch(t, c, ts.URL, bad, nil)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("不正な選択肢 %s = %d: %s", bad, resp.StatusCode, body)
+		}
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/launch/options", nil)
+	resp2, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("options = %d", resp2.StatusCode)
+	}
+	var opts struct {
+		AllowedHosts []string `json:"allowed_hosts"`
+		DefaultURLs  []string `json:"default_urls"`
+	}
+	if err := json.NewDecoder(resp2.Body).Decode(&opts); err != nil {
+		t.Fatal(err)
+	}
+	if len(opts.AllowedHosts) != 1 || opts.AllowedHosts[0] != "github.com" ||
+		len(opts.DefaultURLs) != 1 || opts.DefaultURLs[0] != "https://github.com/nananek/quagent" {
+		t.Fatalf("options の中身が違う: %+v", opts)
 	}
 }
