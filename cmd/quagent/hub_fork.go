@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/term"
+
 	"github.com/nananek/quagent/internal/hub"
 )
 
@@ -320,7 +322,35 @@ func notifyForkStay(ready *os.File) {
 // detachForkedChild は起動に成功した子を端末から切り離す。新しいセッションへ
 // 移り、標準入出力をログファイル (work/run.log) と /dev/null へ付け替えてから
 // 親へ ready を返す。以降のログは run.log に残り、終了時にログ保存先へ写される。
+// drainTerminalInput は端末入力に残っているバイト列を短時間だけ読み捨てる。
+// OSC 11 の応答のように、問い合わせへの返答が切り離しの直後に届くと、親の
+// 終了後に利用者のシェルへ漏れて文字の羅列のように見える。静かになるまで
+// 最大で 1 秒ほど吸ってから切り離す。
+func drainTerminalInput() {
+	if !isTerminal(os.Stdin) {
+		return
+	}
+	fd := int(os.Stdin.Fd())
+	old, err := term.MakeRaw(fd)
+	if err != nil {
+		return
+	}
+	defer func() { _ = term.Restore(fd, old) }()
+	defer func() { _ = os.Stdin.SetReadDeadline(time.Time{}) }()
+	buf := make([]byte, 256)
+	deadline := time.Now().Add(1 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := os.Stdin.SetReadDeadline(time.Now().Add(120 * time.Millisecond)); err != nil {
+			return
+		}
+		if _, err := os.Stdin.Read(buf); err != nil {
+			return // 期限切れ = 静かになった
+		}
+	}
+}
+
 func detachForkedChild(work string, ready *os.File, sessionURL string) error {
+	drainTerminalInput()
 	logPath := filepath.Join(work, "run.log")
 	logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
