@@ -21,6 +21,21 @@ jobs:
         run: test -z "$(gofmt -l . | tee /dev/stderr)"
       - name: go.mod / go.sum が整っている
         run: go mod tidy -diff
+      - name: hub の手書き JS の構文チェック
+        # xterm.js と addon-fit.js は make hub-assets で取得するベンダリング物のため除く。
+        run: |
+          for f in internal/hub/assets/*.js; do
+            case "$(basename "$f")" in
+              xterm.js|addon-fit.js) continue ;;
+            esac
+            node --check "$f"
+          done
       - run: go vet ./...
+      - name: tmux を入れる
+        # hub の端末テスト (internal/hub/terminal_test.go) は実物の tmux が
+        # 無い環境ではスキップされるため、go test の前に用意する。
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tmux
       - run: go test ./...
       - run: make build
