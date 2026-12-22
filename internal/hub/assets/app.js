@@ -1495,6 +1495,73 @@
     connectConsole();
   }
 
+  // リモートリポジトリからの起動。一覧のボタンからダイアログを開き、
+  // POST /api/launch が返した起動ログ画面へ遷移する。
+  function initLaunch() {
+    const openBtn = document.getElementById("launch-open");
+    const dialog = document.getElementById("launch-dialog");
+    if (!openBtn || !dialog) return;
+    const urlsEl = document.getElementById("launch-urls");
+    const agentEl = document.getElementById("launch-agent");
+    const statusEl = document.getElementById("launch-status");
+    const submitBtn = document.getElementById("launch-submit");
+    const cancelBtn = document.getElementById("launch-cancel");
+    let busy = false;
+    openBtn.addEventListener("click", () => {
+      if (!dialog.open) dialog.showModal();
+    });
+    if (cancelBtn) {
+      cancelBtn.addEventListener("click", () => {
+        if (!busy) dialog.close();
+      });
+    }
+    if (submitBtn) {
+      submitBtn.addEventListener("click", async () => {
+        if (busy) return;
+        const urls = (urlsEl ? urlsEl.value : "")
+          .split("\n")
+          .map((u) => u.trim())
+          .filter((u) => u !== "");
+        if (urls.length === 0) {
+          if (statusEl) statusEl.textContent = "リポジトリ URL を入力してください。";
+          return;
+        }
+        busy = true;
+        submitBtn.disabled = true;
+        if (statusEl) {
+          statusEl.classList.remove("ng");
+          statusEl.textContent = "起動しています…";
+        }
+        try {
+          const res = await fetch("/api/launch", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ urls: urls, agent: agentEl ? agentEl.value : "" }),
+          });
+          if (!res.ok) {
+            const detail = await errorBody(res);
+            throw new Error(detail || ("起動できませんでした (" + res.status + ")"));
+          }
+          const data = await res.json();
+          if (data.startup_url) {
+            location.assign(data.startup_url);
+            return;
+          }
+          throw new Error("起動応答に起動ログ画面の URL がありません。");
+        } catch (e) {
+          busy = false;
+          submitBtn.disabled = false;
+          if (statusEl) {
+            statusEl.classList.add("ng");
+            statusEl.textContent = e && e.message ? e.message : "起動できませんでした。";
+          }
+        }
+      });
+    }
+  }
+
+  initLaunch();
   initListTerminate();
   initSessionDetail();
   initTerminalDetails();
