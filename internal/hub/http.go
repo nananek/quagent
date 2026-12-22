@@ -363,11 +363,11 @@ func (s *Server) authSession(w http.ResponseWriter, r *http.Request) (*Session, 
 	}
 }
 
+// unauthorized は未ログインの相手へログイン画面を返す。かつてはワンタイム
+// URL を開くよう案内するだけだったが、運用者は通常のログイン (パスキー /
+// パスワード) で入れる。ワンタイム URL の交換経路は通知リンク用に残る。
 func (s *Server) unauthorized(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusUnauthorized)
-	_, _ = w.Write([]byte("<!doctype html><meta charset=utf-8><title>quagent</title>" +
-		"<p>このページを見るには、通知されたワンタイム URL を開いてください。</p>"))
+	s.renderLogin(w, http.StatusUnauthorized)
 }
 
 // handleExchange はワンタイム URL のシークレットを Cookie に交換する。

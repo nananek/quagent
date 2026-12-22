@@ -436,3 +436,38 @@ func getBody(t *testing.T, c *http.Client, url string) string {
 	b, _ := io.ReadAll(resp.Body)
 	return string(b)
 }
+
+// TestUnauthenticatedGetsLogin は未ログインの画面アクセスが、ワンタイム URL を
+// 開くよう案内するだけの応答ではなく、通常のログイン画面を返すことを確かめる。
+func TestUnauthenticatedGetsLogin(t *testing.T) {
+	s := newTestServer()
+	sess, err := newSession("r1", "name", "/repo", "opencode", "quagent-r1", "/tmp/c.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	for _, path := range []string{"/session/r1", "/sessions/r1"} {
+		resp, err := http.Get(ts.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s は 401 のはず: %d", path, resp.StatusCode)
+		}
+		if !strings.Contains(string(body), "パスキーでログイン") {
+			t.Fatalf("%s はログイン画面のはず: %s", path, body)
+		}
+		if strings.Contains(string(body), "ワンタイム URL を開いてください") {
+			t.Fatalf("%s にワンタイム URL の案内が残っている: %s", path, body)
+		}
+	}
+}
