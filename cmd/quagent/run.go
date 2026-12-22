@@ -1652,6 +1652,7 @@ func hubRequest(session, work, name, repo, agent, themeFile, instance string) hu
 		ThemeFile: themeFile,
 		Version:   hub.ProtocolVersion,
 		Instance:  instance,
+		LaunchID:  os.Getenv(hub.LaunchIDEnv),
 	}
 }
 

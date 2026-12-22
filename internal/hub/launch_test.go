@@ -1,0 +1,266 @@
+package hub
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nananek/quagent/internal/config"
+)
+
+// fakeLaunchProcess はテスト用の子プロセス起動関数。出力と終了をテスト側で制御する。
+type fakeLaunchProcess struct {
+	calls   atomic.Int32
+	out     io.ReadCloser
+	waitErr error
+	waitCh  chan struct{} // nil でなければ wait はこのチャネルが閉じるまで待つ
+}
+
+func (f *fakeLaunchProcess) start(launchID string, urls []string, agent string) (io.ReadCloser, func() error, error) {
+	f.calls.Add(1)
+	out := f.out
+	if out == nil {
+		out = io.NopCloser(strings.NewReader(""))
+	}
+	wait := func() error {
+		if f.waitCh != nil {
+			<-f.waitCh
+		}
+		return f.waitErr
+	}
+	return out, wait, nil
+}
+
+func newLaunchTestServer(t *testing.T, fake *fakeLaunchProcess, allowed []string) *Server {
+	t.Helper()
+	s := newPasskeyTestServer(t)
+	s.cfg.RemoteRepos = &config.RemoteReposPolicy{AllowedHosts: allowed}
+	if fake != nil {
+		s.cfg.LaunchProcess = fake.start
+	}
+	return s
+}
+
+func operatorClient(t *testing.T, ts *httptest.Server) *http.Client {
+	t.Helper()
+	c := newJarClient(t)
+	resp, body := loginWithPassword(t, c, ts.URL, testOperatorUsername, testOperatorPassword)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("password login = %d: %s", resp.StatusCode, body)
+	}
+	return c
+}
+
+func postLaunch(t *testing.T, c *http.Client, base, body string, headers map[string]string) (*http.Response, []byte) {
+	t.Helper()
+	return postJSON(t, c, base+"/api/launch", []byte(body), headers)
+}
+
+// TestLaunchUnauthorized は未認証と Origin 不一致では起動しないことを確かめる。
+func TestLaunchUnauthorized(t *testing.T) {
+	fake := &fakeLaunchProcess{}
+	s := newLaunchTestServer(t, fake, []string{"github.com"})
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+
+	// 未認証は 401。
+	resp, _ := postLaunch(t, newJarClient(t), ts.URL, `{"urls":["https://github.com/org/repo.git"]}`, nil)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("未認証 = %d, want 401", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// 運用者でも Origin が基点と一致しなければ拒否する。
+	oc := operatorClient(t, ts)
+	resp, _ = postLaunch(t, oc, ts.URL, `{"urls":["https://github.com/org/repo.git"]}`,
+		map[string]string{"Origin": "http://evil.example.com"})
+	if resp.StatusCode == http.StatusAccepted {
+		t.Errorf("Origin 不一致が受理された: %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+	if got := fake.calls.Load(); got != 0 {
+		t.Errorf("起動関数が %d 回呼ばれた", got)
+	}
+}
+
+// TestLaunchValidation は許可ホスト外と資格情報入り URL を起動前に弾くことを確かめる。
+func TestLaunchValidation(t *testing.T) {
+	fake := &fakeLaunchProcess{}
+	s := newLaunchTestServer(t, fake, []string{"github.com"})
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	oc := operatorClient(t, ts)
+
+	cases := map[string]string{
+		"許可ホスト外":     `{"urls":["https://gitlab.com/org/repo.git"]}`,
+		"接頭辞の誤認":     `{"urls":["https://github.com.evil.com/org/repo.git"]}`,
+		"資格情報入り":     `{"urls":["https://user:pass@github.com/org/repo.git"]}`,
+		"sshパスワード入り": `{"urls":["ssh://git:secret@github.com/org/repo.git"]}`,
+		"空":          `{"urls":[]}`,
+		"件数超過":       `{"urls":["https://github.com/a/1","https://github.com/a/2","https://github.com/a/3","https://github.com/a/4","https://github.com/a/5","https://github.com/a/6","https://github.com/a/7","https://github.com/a/8","https://github.com/a/9"]}`,
+		"ダッシュ始まり":    `{"urls":["-https://github.com/org/repo.git"]}`,
+		"未知のフィールド":   `{"urls":["https://github.com/org/repo.git"],"bogus":1}`,
+	}
+	for name, body := range cases {
+		resp, b := postLaunch(t, oc, ts.URL, body, nil)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s = %d, want 400: %s", name, resp.StatusCode, b)
+		}
+		resp.Body.Close()
+	}
+	if got := fake.calls.Load(); got != 0 {
+		t.Errorf("起動関数が %d 回呼ばれた", got)
+	}
+
+	// allowed_hosts が空なら許可ホスト内の形でも拒否する。
+	fake2 := &fakeLaunchProcess{}
+	s2 := newLaunchTestServer(t, fake2, nil)
+	ts2 := httptest.NewServer(s2.routes())
+	defer ts2.Close()
+	oc2 := operatorClient(t, ts2)
+	resp, _ := postLaunch(t, oc2, ts2.URL, `{"urls":["https://github.com/org/repo.git"]}`, nil)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("allowed_hosts 空 = %d, want 400", resp.StatusCode)
+	}
+	resp.Body.Close()
+	if got := fake2.calls.Load(); got != 0 {
+		t.Errorf("起動関数が %d 回呼ばれた", got)
+	}
+}
+
+// TestLaunchSuccessAndRegistration は正常系で起動ログが付き、登録と紐付いて
+// running になり、子の終了後も失敗化しないことを確かめる。
+func TestLaunchSuccessAndRegistration(t *testing.T) {
+	pr, pw := io.Pipe()
+	fake := &fakeLaunchProcess{out: pr, waitCh: make(chan struct{})}
+	s := newLaunchTestServer(t, fake, []string{"github.com"})
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	oc := operatorClient(t, ts)
+
+	resp, body := postLaunch(t, oc, ts.URL, `{"urls":["https://github.com/org/repo.git"],"agent":"opencode"}`, nil)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("launch = %d: %s", resp.StatusCode, body)
+	}
+	resp.Body.Close()
+	var lr launchResponse
+	if err := json.Unmarshal(body, &lr); err != nil || lr.ID == "" {
+		t.Fatalf("応答が不正: %v: %s", err, body)
+	}
+	if !strings.HasPrefix(lr.ID, "launch-") || lr.State != StartupStateStarting {
+		t.Errorf("応答: %+v", lr)
+	}
+
+	// 子の出力を起動ログへ流す。
+	if _, err := pw.Write([]byte("起動中です\n")); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		info := s.startupInfo(lr.ID)
+		if strings.Contains(info.Log, "起動中です") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("起動ログに子の出力が載らない: %+v", info)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// セッションを登録し、launch と紐付ける (handleRegister が行う処理)。
+	sess := mustTestSession(t, "r-launch", "repo", "/repo/org", "opencode")
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	s.noteLaunchRegistration(lr.ID, sess.ID)
+	s.FinishStartupLog(sess.ID)
+
+	for _, id := range []string{lr.ID, sess.ID} {
+		info := s.startupInfo(id)
+		if info.State != StartupStateRunning {
+			t.Errorf("startupInfo(%q).State = %q, want running", id, info.State)
+		}
+		if !info.SessionExists || info.SessionURL != "/sessions/"+sess.ID {
+			t.Errorf("startupInfo(%q) のセッション情報: %+v", id, info)
+		}
+		if !strings.Contains(info.Log, "起動中です") {
+			t.Errorf("startupInfo(%q) にログが無い: %+v", id, info)
+		}
+	}
+
+	// 登録後に子が終わっても失敗化しない。
+	_ = pw.Close()
+	close(fake.waitCh)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if s.startupInfo(sess.ID).State != StartupStateRunning {
+			t.Fatalf("登録後の子終了で状態が変わった: %+v", s.startupInfo(sess.ID))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestLaunchChildDiesBeforeRegistration は子が登録前に死んだら失敗として
+// ログが残ることを確かめる。
+func TestLaunchChildDiesBeforeRegistration(t *testing.T) {
+	fake := &fakeLaunchProcess{
+		out:     io.NopCloser(strings.NewReader("だめでした\n")),
+		waitErr: errors.New("exit status 3"),
+	}
+	s := newLaunchTestServer(t, fake, []string{"github.com"})
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	oc := operatorClient(t, ts)
+
+	resp, body := postLaunch(t, oc, ts.URL, `{"urls":["https://github.com/org/repo.git"]}`, nil)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("launch = %d: %s", resp.StatusCode, body)
+	}
+	resp.Body.Close()
+	var lr launchResponse
+	if err := json.Unmarshal(body, &lr); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		info := s.startupInfo(lr.ID)
+		if info.State == StartupStateFailed {
+			if !strings.Contains(info.Log, "だめでした") {
+				t.Errorf("失敗時にログが残っていない: %+v", info)
+			}
+			if info.Error == "" {
+				t.Errorf("失敗理由が空: %+v", info)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("failed にならない: %+v", info)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestLaunchOldRunUnaffected は launch ID の無い古い run の扱いが従来どおりで、
+// 未知の launch ID の紐付けが何も壊さないことを確かめる。
+func TestLaunchOldRunUnaffected(t *testing.T) {
+	s := newLaunchTestServer(t, &fakeLaunchProcess{}, []string{"github.com"})
+	sess := mustTestSession(t, "r-old", "repo", "/repo/old", "opencode")
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	s.noteLaunchRegistration("", sess.ID)
+	s.noteLaunchRegistration("launch-unknown", sess.ID)
+	info := s.startupInfo(sess.ID)
+	if info.State != StartupStateUnavailable {
+		t.Errorf("古い run の State = %q, want unavailable", info.State)
+	}
+	if !info.SessionExists {
+		t.Errorf("古い run のセッションが見えない: %+v", info)
+	}
+}

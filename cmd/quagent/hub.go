@@ -104,7 +104,8 @@ func cmdHub(args []string) error {
 			Username:     pol.OperatorUsername(),
 			PasswordHash: pol.OperatorPasswordHash(),
 		},
-		Logger: func(s string) { logf("%s", s) },
+		RemoteRepos: cfg.RemoteRepos,
+		Logger:      func(s string) { logf("%s", s) },
 	})
 
 	go func() {
