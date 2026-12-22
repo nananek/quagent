@@ -75,7 +75,7 @@ func dispatch(args []string) error {
 		if err != nil {
 			return err
 		}
-		return run(runOpts{Repo: l.Repo, Repos: l.Repos, Recipe: l.Recipe, CPUs: l.CPUs, MemMiB: l.MemMiB,
+		return runMain(runOpts{Repo: l.Repo, Repos: l.Repos, Recipe: l.Recipe, CPUs: l.CPUs, MemMiB: l.MemMiB,
 			MountTmp: l.MountTmp, Copy: l.Copy, WorkSize: l.WorkSize,
 			NestedVirt: l.NestedVirt, LocalHead: l.LocalHead, Agent: l.Agent, PRApproval: l.PRApproval, Interactive: true, Hub: l.Hub,
 			Tools: l.Tools, ToolsSet: l.ToolsSet,
@@ -313,7 +313,7 @@ func cmdRun(args []string) error {
 	if interactive {
 		o.AfterSession = afterSession
 	}
-	return run(o)
+	return runMain(o)
 }
 
 // afterSession はエージェントのセッションが終わったあとに TUI で次の操作を尋ねる。

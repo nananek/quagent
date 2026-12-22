@@ -247,6 +247,9 @@ func TestSaveLogs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(runDir, "host.log"), []byte("host log content"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(runDir, "run.log"), []byte("run log content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	saveLogs(runDir)
 
@@ -254,6 +257,11 @@ func TestSaveLogs(t *testing.T) {
 	b, err := os.ReadFile(savedLog)
 	if err != nil || string(b) != "host log content" {
 		t.Fatalf("saveLogs failed: %v, content = %q", err, string(b))
+	}
+	savedRunLog := filepath.Join(paths.LogsDir(), "run1", "run.log")
+	b, err = os.ReadFile(savedRunLog)
+	if err != nil || string(b) != "run log content" {
+		t.Fatalf("saveLogs (run.log) failed: %v, content = %q", err, string(b))
 	}
 }
 
