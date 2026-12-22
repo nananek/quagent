@@ -112,7 +112,7 @@ func TestResolveRemoteReposWhitelist(t *testing.T) {
 		"file://" + fileRepo,
 	}
 	for _, raw := range ok {
-		if _, err := resolveRemoteRepos([]string{raw}, allowed); err != nil {
+		if _, err := resolveRemoteRepos([]string{raw}, allowed, ""); err != nil {
 			t.Errorf("許可されるはずの %s が拒否された: %v", raw, err)
 		}
 	}
@@ -127,7 +127,7 @@ func TestResolveRemoteReposWhitelist(t *testing.T) {
 		"file://" + filepath.Join(dir, "other", "repo.git"),
 	}
 	for _, raw := range ng {
-		if _, err := resolveRemoteRepos([]string{raw}, allowed); err == nil {
+		if _, err := resolveRemoteRepos([]string{raw}, allowed, ""); err == nil {
 			t.Errorf("許可されないはずの %s が通った", raw)
 		}
 	}
@@ -135,7 +135,7 @@ func TestResolveRemoteReposWhitelist(t *testing.T) {
 
 func TestResolveRemoteReposEmptyAllowListDeniesAll(t *testing.T) {
 	for _, allowed := range [][]string{nil, {}} {
-		if _, err := resolveRemoteRepos([]string{"https://github.com/org/repo.git"}, allowed); err == nil {
+		if _, err := resolveRemoteRepos([]string{"https://github.com/org/repo.git"}, allowed, ""); err == nil {
 			t.Fatal("allowed_hosts が空なのにリモートスポーンが通った")
 		} else if !strings.Contains(err.Error(), "allowed_hosts") {
 			t.Errorf("エラーに allowed_hosts が無い: %v", err)
@@ -146,10 +146,10 @@ func TestResolveRemoteReposEmptyAllowListDeniesAll(t *testing.T) {
 func TestResolveRemoteReposFileNeedsExplicitRule(t *testing.T) {
 	dir := t.TempDir()
 	url := "file://" + filepath.Join(dir, "repo.git")
-	if _, err := resolveRemoteRepos([]string{url}, []string{"github.com"}); err == nil {
+	if _, err := resolveRemoteRepos([]string{url}, []string{"github.com"}, ""); err == nil {
 		t.Fatal("file:// が明示の許可なしで通った")
 	}
-	if _, err := resolveRemoteRepos([]string{url}, []string{"file://" + dir}); err != nil {
+	if _, err := resolveRemoteRepos([]string{url}, []string{"file://" + dir}, ""); err != nil {
 		t.Fatalf("file:// が明示の許可で通らない: %v", err)
 	}
 }
@@ -167,7 +167,7 @@ func TestResolveRemoteReposRuleVariants(t *testing.T) {
 		"ssh://git@gitea.example.com/org/other.git",
 	}
 	for _, raw := range ok {
-		if _, err := resolveRemoteRepos([]string{raw}, allowed); err != nil {
+		if _, err := resolveRemoteRepos([]string{raw}, allowed, ""); err != nil {
 			t.Errorf("許可されるはずの %s が拒否された: %v", raw, err)
 		}
 	}
@@ -176,7 +176,7 @@ func TestResolveRemoteReposRuleVariants(t *testing.T) {
 		"https://example.com/Org/Repo2",
 	}
 	for _, raw := range ng {
-		if _, err := resolveRemoteRepos([]string{raw}, allowed); err == nil {
+		if _, err := resolveRemoteRepos([]string{raw}, allowed, ""); err == nil {
 			t.Errorf("許可されないはずの %s が通った", raw)
 		}
 	}
@@ -191,7 +191,7 @@ func TestResolveRemoteReposNoCredentialLeak(t *testing.T) {
 		"git:secret@github.com:org/repo.git",
 	}
 	for _, raw := range bad {
-		_, err := resolveRemoteRepos([]string{raw}, []string{"github.com"})
+		_, err := resolveRemoteRepos([]string{raw}, []string{"github.com"}, "")
 		if err == nil {
 			t.Errorf("資格情報入り URL が通った: %s", raw)
 			continue
@@ -201,7 +201,7 @@ func TestResolveRemoteReposNoCredentialLeak(t *testing.T) {
 		}
 	}
 	// allowed_hosts に資格情報を書いた場合もエラーに漏らさない。
-	_, err := resolveRemoteRepos([]string{"https://github.com/org/repo.git"}, []string{"https://user:secret@github.com"})
+	_, err := resolveRemoteRepos([]string{"https://github.com/org/repo.git"}, []string{"https://user:secret@github.com"}, "")
 	if err == nil {
 		t.Fatal("allowed_hosts の資格情報が通った")
 	}
@@ -209,7 +209,7 @@ func TestResolveRemoteReposNoCredentialLeak(t *testing.T) {
 		t.Errorf("allowed_hosts のエラーに資格情報が漏れた: %v", err)
 	}
 	// 許可外のホストのエラーにも query のトークンを出さない。
-	_, err = resolveRemoteRepos([]string{"https://evil.example/org/repo.git?token=secret"}, []string{"github.com"})
+	_, err = resolveRemoteRepos([]string{"https://evil.example/org/repo.git?token=secret"}, []string{"github.com"}, "")
 	if err == nil {
 		t.Fatal("許可外のホストが通った")
 	}
@@ -221,7 +221,7 @@ func TestResolveRemoteReposNoCredentialLeak(t *testing.T) {
 func TestResolveRemoteReposNames(t *testing.T) {
 	specs, err := resolveRemoteRepos(
 		[]string{"https://github.com/org/main-repo.git", "git@github.com:org/lib.git"},
-		[]string{"github.com"})
+		[]string{"github.com"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,11 +231,11 @@ func TestResolveRemoteReposNames(t *testing.T) {
 	if specs[1].URL != "git@github.com:org/lib.git" {
 		t.Errorf("ssh の表示 URL = %q", specs[1].URL)
 	}
-	if _, err := resolveRemoteRepos([]string{"https://github.com/a/repo", "https://github.com/b/repo"}, []string{"github.com"}); err == nil {
+	if _, err := resolveRemoteRepos([]string{"https://github.com/a/repo", "https://github.com/b/repo"}, []string{"github.com"}, ""); err == nil {
 		t.Fatal("同名のリモートリポジトリが通った")
 	}
 	// 名前の検証は既存の validateRepoName と同じ (.tmp は /work/.tmp と重なる)。
-	if _, err := resolveRemoteRepos([]string{"https://github.com/org/.tmp"}, []string{"github.com"}); err == nil {
+	if _, err := resolveRemoteRepos([]string{"https://github.com/org/.tmp"}, []string{"github.com"}, ""); err == nil {
 		t.Fatal(".tmp という名前のリモートリポジトリが通った")
 	}
 }
@@ -356,7 +356,7 @@ func TestRemoteCloneBundleImport(t *testing.T) {
 	gitT(t, src, "push", "-q", "origin", "other")
 
 	urls := []string{"file://" + mainOrigin, "file://" + otherOrigin}
-	specs, err := resolveRemoteRepos(urls, []string{"file://" + base})
+	specs, err := resolveRemoteRepos(urls, []string{"file://" + base}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +447,7 @@ func TestPrepareRemoteReposCleanupOnError(t *testing.T) {
 
 	missing := filepath.Join(base, "missing.git")
 	specs, err := resolveRemoteRepos(
-		[]string{"file://" + origin, "file://" + missing}, []string{"file://" + base})
+		[]string{"file://" + origin, "file://" + missing}, []string{"file://" + base}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,5 +480,75 @@ func TestLooksLikeRemoteURL(t *testing.T) {
 	// 資格情報は表示に混ぜない。
 	if got := repoDisplayName("https://user:secret@example.com/org/repo.git"); strings.Contains(got, "secret") || got != "https://example.com/org/repo.git" {
 		t.Errorf("repoDisplayName に資格情報が漏れた: %q", got)
+	}
+}
+
+// TestRemoteCloneBundleImportBranch はブランチを指定したとき、そのブランチが
+// bundle に載って VM 側で checkout されることを確かめる。
+func TestRemoteCloneBundleImportBranch(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git が無い")
+	}
+	base := t.TempDir()
+	bare := filepath.Join(base, "gamma.git")
+	gitT(t, base, "init", "-q", "--bare", "-b", "main", bare)
+	src := filepath.Join(base, "gamma-src")
+	gitT(t, base, "init", "-q", "-b", "main", src)
+	if err := os.WriteFile(filepath.Join(src, "g.txt"), []byte("gamma\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, src, "add", "g.txt")
+	gitT(t, src, "commit", "-q", "-m", "first")
+	gitT(t, src, "remote", "add", "origin", bare)
+	gitT(t, src, "push", "-q", "origin", "main")
+	gitT(t, src, "switch", "-q", "-c", "feat/work")
+	if err := os.WriteFile(filepath.Join(src, "feat.txt"), []byte("feat\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, src, "add", "feat.txt")
+	gitT(t, src, "commit", "-q", "-m", "feat")
+	gitT(t, src, "push", "-q", "origin", "feat/work")
+
+	url := "file://" + bare
+	allowed := []string{"file://" + base}
+
+	// 壊れたブランチ名は解決の段階で落ちる。
+	for _, bad := range []string{"-x", "a..b", "a//b", "a.lock/", "a b"} {
+		if _, err := resolveRemoteRepos([]string{url}, allowed, bad); err == nil {
+			t.Errorf("ブランチ %q が通った", bad)
+		}
+	}
+
+	specs, err := resolveRemoteRepos([]string{url}, allowed, "feat/work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if specs[0].Branch != "feat/work" {
+		t.Fatalf("spec.Branch = %q", specs[0].Branch)
+	}
+	work := t.TempDir()
+	prepared, cleanup, err := prepareRemoteRepos(specs, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	if prepared[0].Branch != "feat/work" || prepared[0].Checkout != "'feat/work'" {
+		t.Fatalf("prepared = %+v", prepared[0])
+	}
+	heads, err := runGitHost("", 0, "bundle", "list-heads", prepared[0].Bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(heads, "refs/remotes/origin/feat/work") || strings.Contains(heads, "origin/main") {
+		t.Errorf("bundle の中身 = %q", heads)
+	}
+
+	// 無いブランチは prepare で落ちる。
+	missing, err := resolveRemoteRepos([]string{url}, allowed, "nope")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := prepareRemoteRepos(missing, t.TempDir()); err == nil {
+		t.Error("無いブランチの prepare が通った")
 	}
 }

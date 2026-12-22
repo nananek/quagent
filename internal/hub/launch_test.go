@@ -379,3 +379,44 @@ func TestLaunchValidationToolSelection(t *testing.T) {
 		t.Errorf("with_tools が起動側へ渡っていない: %v", fake.lastOpts.WithTools)
 	}
 }
+
+// TestLaunchValidationBranch は Web の起動 API でも branch を MCP と同じ
+// 規則で弾くことを確かめる。
+func TestLaunchValidationBranch(t *testing.T) {
+	fake := &fakeLaunchProcess{}
+	s := newLaunchTestServer(t, fake, []string{"github.com"})
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	oc := operatorClient(t, ts)
+
+	cases := map[string]string{
+		"ダッシュ始まり":  `{"urls":["https://github.com/org/repo.git"],"branch":"-x"}`,
+		"ドット2つ":    `{"urls":["https://github.com/org/repo.git"],"branch":"a..b"}`,
+		"空白入り":     `{"urls":["https://github.com/org/repo.git"],"branch":"bad branch"}`,
+		"スラッシュ2つ":  `{"urls":["https://github.com/org/repo.git"],"branch":"a//b"}`,
+		"lock 終わり": `{"urls":["https://github.com/org/repo.git"],"branch":"x.lock"}`,
+		"ドット始まり":   `{"urls":["https://github.com/org/repo.git"],"branch":".x"}`,
+	}
+	for name, body := range cases {
+		resp, b := postLaunch(t, oc, ts.URL, body, nil)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s = %d, want 400: %s", name, resp.StatusCode, b)
+		}
+		resp.Body.Close()
+	}
+	if got := fake.calls.Load(); got != 0 {
+		t.Errorf("起動関数が %d 回呼ばれた", got)
+	}
+
+	resp, b := postLaunch(t, oc, ts.URL, `{"urls":["https://github.com/org/repo.git"],"branch":"feat/x"}`, nil)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Errorf("正常な branch = %d, want 202: %s", resp.StatusCode, b)
+	}
+	resp.Body.Close()
+	if got := fake.calls.Load(); got != 1 {
+		t.Errorf("起動関数が %d 回呼ばれた, want 1", got)
+	}
+	if fake.lastOpts.Branch != "feat/x" {
+		t.Errorf("branch が起動側へ渡っていない: %q", fake.lastOpts.Branch)
+	}
+}

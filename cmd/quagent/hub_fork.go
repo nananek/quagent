@@ -148,6 +148,9 @@ func forkRunArgs(o runOpts) []string {
 	for _, u := range o.RemoteRepos {
 		args = append(args, "--remote-repo", u)
 	}
+	if o.Branch != "" {
+		args = append(args, "--branch", o.Branch)
+	}
 	if o.Recipe != "" {
 		args = append(args, "--image", o.Recipe)
 	}

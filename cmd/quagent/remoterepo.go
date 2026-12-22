@@ -37,6 +37,8 @@ type remoteRepoSpec struct {
 	// URL はログ・登録に出す表示用の URL (userinfo を除く)。
 	URL  string
 	Name string
+	// Branch は checkout するブランチ。空なら既定ブランチ。
+	Branch string
 }
 
 // remoteRepoRef はリモート URL を正規化した照合キー。
@@ -429,7 +431,12 @@ func remoteRepoAllowed(ref remoteRepoRef, rules []remoteRepoRule) bool {
 
 // resolveRemoteRepos は CLI / 設定の remote URL を検証し、許可リストと照合する。
 // 許可リストが空ならリモートスポーン自体を拒否する。
-func resolveRemoteRepos(rawURLs, allowedHosts []string) ([]remoteRepoSpec, error) {
+func resolveRemoteRepos(rawURLs, allowedHosts []string, branch string) ([]remoteRepoSpec, error) {
+	if branch != "" {
+		if err := validateBranchName(branch); err != nil {
+			return nil, err
+		}
+	}
 	rules := make([]remoteRepoRule, 0, len(allowedHosts))
 	for _, h := range allowedHosts {
 		r, err := parseRemoteRepoRule(h)
@@ -472,6 +479,7 @@ func resolveRemoteRepos(rawURLs, allowedHosts []string) ([]remoteRepoSpec, error
 			RawURL: strings.TrimSpace(raw),
 			URL:    redactRemoteURL(raw),
 			Name:   name,
+			Branch: branch,
 		})
 	}
 	return specs, nil
@@ -525,9 +533,15 @@ func prepareRemoteRepo(spec remoteRepoSpec, base string) (remoteRepoPrepared, er
 		"-c", "http.followRedirects=false", "clone", "--mirror", "--", spec.RawURL, mirror); err != nil {
 		return remoteRepoPrepared{}, fmt.Errorf("%s の取得に失敗: %w", spec.URL, err)
 	}
-	branch, err := mirrorDefaultBranch(mirror)
-	if err != nil {
-		return remoteRepoPrepared{}, fmt.Errorf("%s: %w", spec.URL, err)
+	branch := spec.Branch
+	if branch == "" {
+		var err error
+		branch, err = mirrorDefaultBranch(mirror)
+		if err != nil {
+			return remoteRepoPrepared{}, fmt.Errorf("%s: %w", spec.URL, err)
+		}
+	} else if _, err := runGitHost("", time.Minute, "-C", mirror, "show-ref", "--verify", "--quiet", "refs/heads/"+branch); err != nil {
+		return remoteRepoPrepared{}, fmt.Errorf("%s: ブランチ %q がない", spec.URL, branch)
 	}
 	src := "refs/remotes/origin/" + branch
 	// bundle に載せる ref と、PR の既定 base を引くための origin/HEAD を用意する。
@@ -550,6 +564,27 @@ func prepareRemoteRepo(spec remoteRepoSpec, base string) (remoteRepoPrepared, er
 		Dst:            "refs/heads/" + branch,
 		Checkout:       shellQuote(branch),
 	}, nil
+}
+
+// validateBranchName はブランチ名の形を確かめる。git の ref として通る形の
+// うち、危険なもの (パス遡行や、ハイフン始まりで選択肢と見紛う形) を落とす。
+func validateBranchName(name string) error {
+	if name == "" || len(name) > 255 {
+		return fmt.Errorf("ブランチ名が不正: %q", name)
+	}
+	if strings.HasPrefix(name, "-") || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "/") ||
+		strings.HasSuffix(name, "/") || strings.HasSuffix(name, ".lock") ||
+		strings.Contains(name, "..") || strings.Contains(name, "//") || strings.Contains(name, "@{") {
+		return fmt.Errorf("ブランチ名が不正: %q", name)
+	}
+	for _, r := range name {
+		ok := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			r == '-' || r == '_' || r == '.' || r == '/'
+		if !ok {
+			return fmt.Errorf("ブランチ名が不正: %q", name)
+		}
+	}
+	return nil
 }
 
 // mirrorDefaultBranch は mirror clone の HEAD が指す既定ブランチを返す。
