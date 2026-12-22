@@ -52,10 +52,13 @@ type runOpts struct {
 	// RemoteRepos はリモートリポジトリの URL (--remote-repo の繰り返し)。
 	// 配置はローカルの複数リポジトリと同じ (単一なら /work、複数なら /work/<Name>)。
 	RemoteRepos []string
-	Recipe      string
-	CPUs        int
-	MemMiB      int
-	Allow       []string
+	// Branch はリモートリポジトリで checkout するブランチ (--branch)。
+	// 空なら各リポジトリの既定ブランチ。複数のときは全てに同じブランチ。
+	Branch string
+	Recipe string
+	CPUs   int
+	MemMiB int
+	Allow  []string
 	// Interactive は端末から使うとき true。tmux でエージェントと承認コンソールを開く。
 	Interactive bool
 	// MountTmp は host の repo の .tmp と VM の /work/.tmp を受け渡す (tmpdisk.go)。
@@ -324,7 +327,7 @@ func run(o runOpts) error {
 		if cfg.RemoteRepos != nil {
 			allowed = cfg.RemoteRepos.AllowedHosts
 		}
-		remoteSpecs, err = resolveRemoteRepos(remoteURLs, allowed)
+		remoteSpecs, err = resolveRemoteRepos(remoteURLs, allowed, o.Branch)
 		if err != nil {
 			return err
 		}

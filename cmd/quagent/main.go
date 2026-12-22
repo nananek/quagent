@@ -231,6 +231,7 @@ func cmdRun(args []string) error {
 	fs.Var(&repos, "repo", "VM に渡すディレクトリ (既定: cwd。繰り返し指定すると /work/<名前> に横並び。git repo なら履歴ごと、--copy ならそのまま)")
 	var remoteRepos stringListFlag
 	fs.Var(&remoteRepos, "remote-repo", "リモートリポジトリの URL (繰り返し指定可。1 件なら /work、複数なら /work/<名前> に横並び。設定 remote_repos.allowed_hosts で許可したホストのみ)")
+	branch := fs.String("branch", "", "リモートリポジトリで checkout するブランチ (既定: 各リポジトリの既定ブランチ。複数を指定したときは全てに同じブランチ)")
 	cpus := fs.Int("cpus", 4, "VM の CPU 数")
 	mem := fs.Int("mem", 8192, "VM のメモリ (MiB)")
 	recipe := fs.String("image", image.DefaultRecipe, "使うベースイメージのレシピ (quagent image recipes)")
@@ -291,6 +292,7 @@ func cmdRun(args []string) error {
 		Repo:         singleRepo,
 		Repos:        repos,
 		RemoteRepos:  remoteRepos,
+		Branch:       *branch,
 		Recipe:       *recipe,
 		CPUs:         *cpus,
 		MemMiB:       *mem,

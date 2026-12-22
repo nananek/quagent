@@ -135,6 +135,7 @@ func (s *Server) listExternalToolsOut() mcpExternalToolsOut {
 type mcpLaunchIn struct {
 	URLs          []string `json:"urls" jsonschema:"Remote repository URLs to run (https / ssh / file or scp form). Every URL must match the hub's allowed hosts."`
 	Agent         string   `json:"agent,omitempty" jsonschema:"Agent to run in the VM. Omit for the CLI default."`
+	Branch        string   `json:"branch,omitempty" jsonschema:"Branch to check out in every repository (must exist in each). Omit for each repository default branch."`
 	Image         string   `json:"image,omitempty" jsonschema:"VM image recipe name. Omit for the CLI default."`
 	CPUs          int      `json:"cpus,omitempty" jsonschema:"Number of CPUs (0 = CLI default)."`
 	MemMiB        int      `json:"mem_mib,omitempty" jsonschema:"Memory in MiB (0 = CLI default)."`
@@ -150,7 +151,7 @@ type mcpLaunchIn struct {
 // request は入力を launchRequest に写す。
 func (in mcpLaunchIn) request() launchRequest {
 	return launchRequest{
-		URLs: in.URLs, Agent: in.Agent, Image: in.Image, CPUs: in.CPUs, MemMiB: in.MemMiB,
+		URLs: in.URLs, Agent: in.Agent, Branch: in.Branch, Image: in.Image, CPUs: in.CPUs, MemMiB: in.MemMiB,
 		Tools: in.Tools, WithTools: in.WithTools, WithoutTools: in.WithoutTools,
 		Allow: in.Allow, LocalHead: in.LocalHead,
 		NestedVirt: in.NestedVirt, PRApprovalOff: in.PRApprovalOff,
@@ -517,6 +518,7 @@ func launchApprovalDetail(req launchRequest) map[string]any {
 	return map[string]any{
 		"urls":            req.URLs,
 		"agent":           req.Agent,
+		"branch":          req.Branch,
 		"image":           req.Image,
 		"cpus":            req.CPUs,
 		"mem_mib":         req.MemMiB,
@@ -538,6 +540,9 @@ func validateLaunchFields(req launchRequest) error {
 	}
 	if req.Image != "" && !validLaunchAgent(req.Image) {
 		return errors.New("image の値が不正")
+	}
+	if req.Branch != "" && !validLaunchBranch(req.Branch) {
+		return nil, nil, errors.New("branch の値が不正")
 	}
 	if req.CPUs < 0 || req.CPUs > 64 {
 		return errors.New("cpus の値が不正")
@@ -628,7 +633,7 @@ func (s *Server) executeLaunch(req launchRequest) map[string]any {
 	}
 	s.BeginStartupLog(launchID, launchDisplayName(refs[0], launchID))
 	opts := launchOptions{
-		URLs: urls, Agent: req.Agent, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
+		URLs: urls, Agent: req.Agent, Branch: req.Branch, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
 		Tools: req.Tools, WithTools: req.WithTools, WithoutTools: req.WithoutTools,
 		Allow: req.Allow, LocalHead: req.LocalHead,
 		NestedVirt: req.NestedVirt, PRApprovalOff: req.PRApprovalOff,

@@ -142,6 +142,7 @@ func newLaunchID() (string, error) {
 type launchRequest struct {
 	URLs          []string `json:"urls"`
 	Agent         string   `json:"agent"`
+	Branch        string   `json:"branch"`
 	Image         string   `json:"image"`
 	CPUs          int      `json:"cpus"`
 	MemMiB        int      `json:"mem_mib"`
@@ -158,6 +159,7 @@ type launchRequest struct {
 type launchOptions struct {
 	URLs          []string
 	Agent         string
+	Branch        string
 	Image         string
 	CPUs          int
 	MemMiB        int
@@ -177,6 +179,28 @@ func validLaunchTools(v string) bool {
 	}
 	for _, name := range strings.Split(v, ",") {
 		if !validLaunchAgent(strings.TrimSpace(name)) {
+			return false
+		}
+	}
+	return true
+}
+
+// validLaunchBranch は branch の形を確かめる。git の ref として通る形の
+// うち、危険なもの (パス遡行や、ハイフン始まりで選択肢と見紛う形) を落とす。
+// CLI 側の validateBranchName と同じ規則。
+func validLaunchBranch(s string) bool {
+	if s == "" || len(s) > 255 {
+		return false
+	}
+	if strings.HasPrefix(s, "-") || strings.HasPrefix(s, ".") || strings.HasPrefix(s, "/") ||
+		strings.HasSuffix(s, "/") || strings.HasSuffix(s, ".lock") ||
+		strings.Contains(s, "..") || strings.Contains(s, "//") || strings.Contains(s, "@{") {
+		return false
+	}
+	for _, r := range s {
+		ok := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			r == '-' || r == '_' || r == '.' || r == '/'
+		if !ok {
 			return false
 		}
 	}
@@ -270,7 +294,7 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 		launcher = defaultLaunchProcess
 	}
 	opts := launchOptions{
-		URLs: urls, Agent: req.Agent, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
+		URLs: urls, Agent: req.Agent, Branch: req.Branch, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
 		Tools: req.Tools, WithTools: req.WithTools, WithoutTools: req.WithoutTools,
 		Allow: req.Allow, LocalHead: req.LocalHead,
 		NestedVirt: req.NestedVirt, PRApprovalOff: req.PRApprovalOff,
@@ -418,6 +442,9 @@ func defaultLaunchProcess(launchID string, opts launchOptions) (io.ReadCloser, f
 	}
 	if opts.Agent != "" {
 		args = append(args, "--agent", opts.Agent)
+	}
+	if opts.Branch != "" {
+		args = append(args, "--branch", opts.Branch)
 	}
 	if opts.Image != "" {
 		args = append(args, "--image", opts.Image)

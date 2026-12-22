@@ -799,3 +799,44 @@ func TestMCPLaunchRunToolDelta(t *testing.T) {
 		t.Errorf("Tools は空のはず: %q", fake.lastOpts.Tools)
 	}
 }
+
+// TestMCPLaunchRunBranch は branch の検証と、承認後に起動の選択肢へ渡ることを
+// 確かめる。
+func TestMCPLaunchRunBranch(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	shortenMCPApprovalWait(t, 200*time.Millisecond)
+	s, token, fake := mcpLaunchTestServer(t)
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	res := callMCPTool(t, session, "launch_run", map[string]any{
+		"urls": []string{"https://github.com/org/repo.git"}, "branch": "bad branch",
+	})
+	if !res.IsError {
+		t.Errorf("壊れた branch がエラーにならなかった: %#v", res.StructuredContent)
+	}
+	if list := s.approvals.list(); len(list) != 0 {
+		t.Fatalf("不正な入力で承認待ちが作られた: %+v", list)
+	}
+
+	out := mcpStructured(t, callMCPTool(t, session, "launch_run", map[string]any{
+		"urls": []string{"https://github.com/org/repo.git"}, "branch": "feat/work",
+	}))
+	if out["status"] != mcpStatusPending {
+		t.Fatalf("結果 = %v, want pending", out)
+	}
+	approvalID, _ := out["approval_id"].(string)
+	view := waitMCPApproval(t, s)
+	detail, _ := view.Summary["detail"].(map[string]any)
+	if detail["branch"] != "feat/work" {
+		t.Errorf("承認の詳細の branch = %v", detail["branch"])
+	}
+	if !s.approvals.decideMCP(approvalID, approvalDecidedByWeb, true) {
+		t.Fatal("許可の判断が通らない")
+	}
+	waitRegistered(t, "偽の起動", func() bool { return fake.calls.Load() == 1 })
+	if fake.lastOpts.Branch != "feat/work" {
+		t.Errorf("起動に渡した Branch = %q", fake.lastOpts.Branch)
+	}
+}
