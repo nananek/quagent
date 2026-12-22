@@ -272,6 +272,7 @@
         const r = buttons();
         addButton(r, "承認する", "primary", () => decide("approved"));
         addButton(r, "拒否する", "danger", () => decide("denied"));
+        addButton(r, "質問", null, () => openQuestion(card, entry));
         break;
       }
       default: {

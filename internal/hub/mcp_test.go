@@ -292,7 +292,8 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 		}
 	}
 
-	// launch_run の入力は launchRequest と同じ JSON 項目名で、urls だけが必須。
+	// launch_run の入力は launchRequest と同じ JSON 項目名 (と MCP 専用の
+	// note) で、urls だけが必須。
 	if tool := byName["launch_run"]; tool != nil {
 		schema, ok := tool.InputSchema.(map[string]any)
 		if !ok {
@@ -306,7 +307,7 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 			}
 		}
 		for name := range props {
-			if !wantFields[name] {
+			if !wantFields[name] && name != "note" {
 				t.Errorf("launch_run の入力に余計な項目 %q がある", name)
 			}
 		}
@@ -838,5 +839,43 @@ func TestMCPLaunchRunBranch(t *testing.T) {
 	waitRegistered(t, "偽の起動", func() bool { return fake.calls.Load() == 1 })
 	if fake.lastOpts.Branch != "feat/work" {
 		t.Errorf("起動に渡した Branch = %q", fake.lastOpts.Branch)
+	}
+}
+
+// TestMCPLaunchRunQuestion は、質問で差し戻された起動が実行されず、結果に
+// status=question と質問文が返ることと、note が承認の詳細に載ることを
+// 確かめる。
+func TestMCPLaunchRunQuestion(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	shortenMCPApprovalWait(t, 5*time.Second)
+	s, token, fake := mcpLaunchTestServer(t)
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	result := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result <- callMCPTool(t, session, "launch_run", map[string]any{
+			"urls":  []string{"https://github.com/org/repo.git"},
+			"agent": "opencode",
+			"note":  "調査用に使います",
+		})
+	}()
+
+	view := waitMCPApproval(t, s)
+	detail, _ := view.Summary["detail"].(map[string]any)
+	if detail["note"] != "調査用に使います" {
+		t.Errorf("承認の詳細に note が無い: %v", detail)
+	}
+	if !s.approvals.questionMCP(view.ID, approvalDecidedByWeb, "何の作業に使いますか?") {
+		t.Fatal("質問の決着が通らない")
+	}
+	out := mcpStructured(t, <-result)
+	if out["status"] != mcpStatusQuestion || out["approval_id"] != view.ID ||
+		out["question"] != "何の作業に使いますか?" {
+		t.Errorf("質問の結果 = %v", out)
+	}
+	if fake.calls.Load() != 0 {
+		t.Errorf("質問で差し戻されたのに起動が呼ばれた: %d 回", fake.calls.Load())
 	}
 }

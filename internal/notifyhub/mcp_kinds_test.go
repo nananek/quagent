@@ -8,8 +8,8 @@ import (
 	"github.com/nananek/quagent/internal/console"
 )
 
-// MCP の種別は承認と拒否だけを受け付け、セッション承認・以後確認しない・
-// 質問は作れないことを確かめる。
+// MCP の種別は承認・拒否・質問を受け付け、セッション承認・以後確認しない
+// は作れないことを確かめる。
 func TestMCPKindsDecisionForButton(t *testing.T) {
 	for _, kind := range []string{"mcplaunch", "mcpterminate"} {
 		msg, ok := decisionForButton(kind, 7, "a", 0)
@@ -25,8 +25,10 @@ func TestMCPKindsDecisionForButton(t *testing.T) {
 				t.Errorf("%s のボタン %q は判断を作れないはず", kind, action)
 			}
 		}
-		if _, ok := decisionForQuestion(kind, 7, "answer"); ok {
-			t.Errorf("%s は質問を作れないはず", kind)
+		msg, ok = decisionForQuestion(kind, 7, "何に使いますか?")
+		if !ok || msg.Type != "mcpdecide" || msg.ID != 7 || msg.Status != access.Question ||
+			msg.Question != "何に使いますか?" {
+			t.Errorf("%s の質問: ok=%v msg=%+v", kind, ok, msg)
 		}
 		if got := settledKind(kind); got != kind+"settled" {
 			t.Errorf("%s の決着種別: %q", kind, got)
@@ -37,12 +39,13 @@ func TestMCPKindsDecisionForButton(t *testing.T) {
 func TestMCPKindsButtons(t *testing.T) {
 	for _, kind := range []string{"mcplaunch", "mcpterminate"} {
 		rows := buildButtons(kind, "req-1")
-		if len(rows) != 1 || len(rows[0].Components) != 2 {
+		if len(rows) != 1 || len(rows[0].Components) != 3 {
 			t.Fatalf("%s のボタン行: %+v", kind, rows)
 		}
-		a, d := rows[0].Components[0], rows[0].Components[1]
-		if !strings.HasSuffix(a.CustomID, ":a") || !strings.HasSuffix(d.CustomID, ":d") {
-			t.Errorf("%s のボタン: a=%q d=%q", kind, a.CustomID, d.CustomID)
+		a, d, q := rows[0].Components[0], rows[0].Components[1], rows[0].Components[2]
+		if !strings.HasSuffix(a.CustomID, ":a") || !strings.HasSuffix(d.CustomID, ":d") ||
+			!strings.HasSuffix(q.CustomID, ":q") || q.Label != "質問" {
+			t.Errorf("%s のボタン: a=%q d=%q q=%q", kind, a.CustomID, d.CustomID, q.CustomID)
 		}
 	}
 }

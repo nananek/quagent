@@ -277,6 +277,11 @@ func (r *mcpNotifyRelay) ApplyDecision(msg console.Msg) (bool, error) {
 		return r.srv.approvals.decideMCP(id, approvalDecidedByDiscord, true), nil
 	case access.Denied:
 		return r.srv.approvals.decideMCP(id, approvalDecidedByDiscord, false), nil
+	case access.Question:
+		if strings.TrimSpace(msg.Question) == "" {
+			return false, nil
+		}
+		return r.srv.approvals.questionMCP(id, approvalDecidedByDiscord, msg.Question), nil
 	}
 	return false, nil
 }
@@ -305,6 +310,10 @@ func (r *mcpNotifyRelay) Resolved(p *mcpApprovalPending) {
 	case approvalDenied:
 		msg.Status = access.Denied
 		msg.Text = "拒否されました" + mcpNotifyDecidedBySuffix(p.DecidedBy())
+	case approvalQuestion:
+		msg.Status = access.Question
+		msg.Question = p.Question()
+		msg.Text = "質問で差し戻しました: " + p.Question() + mcpNotifyDecidedBySuffix(p.DecidedBy())
 	default:
 		msg.Status = access.TimedOut
 		msg.Text = "期限切れになりました"

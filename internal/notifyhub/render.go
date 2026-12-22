@@ -99,7 +99,11 @@ func parseCustomID(id string) (requestID, action string, ok bool) {
 }
 
 func supportsQuestion(kind string) bool {
-	return kind == "request" || kind == "relaxrequest"
+	switch kind {
+	case "request", "relaxrequest", "mcplaunch", "mcpterminate":
+		return true
+	}
+	return false
 }
 
 func approvalTitle(kind string) string {
