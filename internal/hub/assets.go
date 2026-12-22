@@ -20,5 +20,8 @@ var loginTemplate = template.Must(template.ParseFS(assetsFS, "assets/login.html"
 // accountTemplate はログイン済みの運用者に見せるアカウント・パスキー設定画面。
 var accountTemplate = template.Must(template.ParseFS(assetsFS, "assets/account.html"))
 
-// sessionDetailTemplate はセッション詳細画面 (読み込み中・未存在・エラー表示を含む)。
+// sessionDetailTemplate はセッション詳細 (構造化された操作画面) のテンプレート。
 var sessionDetailTemplate = template.Must(template.ParseFS(assetsFS, "assets/session_detail.html"))
+
+// startupTemplate は起動ログの画面 (成功時はセッション操作画面へ移る)。
+var startupTemplate = template.Must(template.ParseFS(assetsFS, "assets/startup.html"))

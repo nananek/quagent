@@ -63,6 +63,14 @@ type Server struct {
 	mu      sync.Mutex
 	viewers map[string]int
 
+	// 端末は 1 つのブラウザセッション (Cookie) だけが保持する。
+	termMu         sync.Mutex
+	terminalLeases map[string]*terminalLease
+
+	// 起動ログは hub のメモリに保持する (登録が届く前に読めるように)。
+	startupMu sync.Mutex
+	startups  map[string]*startupEntry
+
 	limits      *rateLimiter
 	loginLimits *rateLimiter
 
@@ -92,6 +100,8 @@ func New(cfg Config) *Server {
 		reg:              newRegistry(maxSessions),
 		baseURL:          base,
 		viewers:          map[string]int{},
+		terminalLeases:   map[string]*terminalLease{},
+		startups:         map[string]*startupEntry{},
 		limits:           newRateLimiter(),
 		loginLimits:      newRateLimiterWith(passwordLoginWindow, passwordLoginMaxFails),
 		allowedHosts:     map[string]bool{},
@@ -220,6 +230,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/session", s.handleSessionInfo)
 	mux.HandleFunc("/api/sessions/", s.handleSessionAPI)
 	mux.HandleFunc("/api/session/", s.handleSessionAPI)
+	mux.HandleFunc("/api/startup/", s.handleStartupAPI)
 	mux.HandleFunc("/api/terminal", s.handleTerminal)
 	mux.HandleFunc("/api/console", s.handleConsole)
 	mux.HandleFunc("/api/webauthn/login/begin", s.handleLoginBegin)

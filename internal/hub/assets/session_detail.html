@@ -6,16 +6,18 @@
 <meta name="color-scheme" content="dark light">
 <title>quagent — {{.Name}}</title>
 <script src="/assets/theme.js"></script>
+{{if ne .Agent "remote"}}<link rel="stylesheet" href="/assets/xterm.css">{{end}}
 <link rel="stylesheet" href="/assets/app.css">
 </head>
-<body data-session="{{.ID}}" data-screen="detail">
+<body data-session="{{.ID}}" data-agent="{{.Agent}}" data-screen="detail">
 <header>
-  <h1>セッション詳細: {{.Name}}</h1>
+  <h1>セッション: {{.Name}}</h1>
   <nav class="hub-nav" aria-label="画面の導線">
     <a href="/">セッション一覧</a>
     <a href="/account">アカウント・パスキー</a>
-    <span class="nav-current" aria-current="page">セッション詳細</span>
+    <span class="nav-current" aria-current="page">セッション</span>
   </nav>
+  <span id="conn" class="conn" hidden>接続中…</span>
   <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
 </header>
 <main class="detail-main">
@@ -30,23 +32,67 @@
       <button type="button" id="detail-retry">再読み込み</button>
     </div>
     <div id="detail-content" hidden>
-      <dl id="detail-fields">
-        <dt>名前</dt><dd id="detail-name"></dd>
-        <dt>状態</dt><dd id="detail-state"></dd>
-        <dt>リポジトリ</dt><dd id="detail-repo"></dd>
-        <dt>エージェント</dt><dd id="detail-agent"></dd>
-        <dt>開始時刻</dt><dd id="detail-started"></dd>
-        <dt>run の識別子</dt><dd id="detail-run-id"></dd>
-        <dt>登録プロトコル</dt><dd id="detail-version"></dd>
-      </dl>
-      <div id="detail-actions">
-        <a class="primary-link" href="/session/{{.ID}}">端末を開く</a>
-        <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}">エージェントを終了</button>
-      </div>
-      <p id="terminate-status" class="login-status" role="status" aria-live="polite"></p>
+      <section class="op-section" aria-labelledby="overview-title">
+        <h2 id="overview-title">概要</h2>
+        <dl id="detail-fields">
+          <dt>名前</dt><dd id="detail-name"></dd>
+          <dt>状態</dt><dd id="detail-state"></dd>
+          <dt>リポジトリ</dt><dd id="detail-repo"></dd>
+          <dt>エージェント</dt><dd id="detail-agent"></dd>
+          <dt>開始時刻</dt><dd id="detail-started"></dd>
+          <dt>run の識別子</dt><dd id="detail-run-id"></dd>
+          <dt>登録プロトコル</dt><dd id="detail-version"></dd>
+        </dl>
+      </section>
+      <section class="op-section" aria-labelledby="actions-title">
+        <h2 id="actions-title">操作</h2>
+        <div id="detail-actions">
+          <a class="primary-link" href="/session/{{.ID}}">端末を開く</a>
+          <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}">エージェントを終了</button>
+        </div>
+        <p id="terminate-status" class="login-status" role="status" aria-live="polite"></p>
+      </section>
+      {{if eq .Agent "remote"}}
+      <section class="op-section" id="remote-agent-section" aria-labelledby="remote-title">
+        <h2 id="remote-title">remote agent</h2>
+        <p class="reason">remote agent セッションは Tailscale 経由の SSH で外部エージェントから操作します。このページでは承認パネルと接続情報を扱い、状態表示と SSH 履歴は既存の端末画面で確認できます。</p>
+        <dl id="remote-fields" hidden>
+          <dt>ノード</dt><dd id="remote-hostname"></dd>
+          <dt>DNS</dt><dd id="remote-dns"></dd>
+          <dt>IP</dt><dd id="remote-ips"></dd>
+          <dt>SSH</dt><dd id="remote-ssh"></dd>
+        </dl>
+        <p class="op-link"><a href="/session/{{.ID}}">remote agent の状態画面 (端末) を開く</a></p>
+      </section>
+      {{else}}
+      <section class="op-section" id="terminal-section" aria-labelledby="terminal-title">
+        <h2 id="terminal-title">端末</h2>
+        <p id="terminal-notice" class="notice" role="alert" hidden></p>
+        <button type="button" id="terminal-retry" hidden>端末へ再接続</button>
+        <div id="terminal-wrap"><div id="terminal" aria-label="エージェントの端末"></div></div>
+      </section>
+      {{end}}
+      <section class="op-section" id="approvals-section" aria-labelledby="approvals-title">
+        <h2 id="approvals-title">承認</h2>
+        <aside id="approvals">
+          <div id="tabs" role="tablist">
+            <button type="button" role="tab" class="tab active" data-tab="pending" aria-selected="true">承認待ち<span class="badge" id="badge-pending"></span></button>
+            <button type="button" role="tab" class="tab" data-tab="logs" aria-selected="false">ログ<span class="badge" id="badge-logs"></span></button>
+            <button type="button" role="tab" class="tab" data-tab="history" aria-selected="false">履歴<span class="badge" id="badge-history"></span></button>
+          </div>
+          <div id="approval-list" class="panel"><p class="reason">承認待ちはありません。</p></div>
+          <div id="log-list" class="panel" hidden></div>
+          <div id="history-list" class="panel" hidden></div>
+        </aside>
+      </section>
+      <p class="op-link"><a href="/sessions/{{.ID}}/startup">起動ログを見る</a></p>
     </div>
   </section>
 </main>
+{{if ne .Agent "remote"}}
+<script src="/assets/xterm.js"></script>
+<script src="/assets/addon-fit.js"></script>
+{{end}}
 <script src="/assets/app.js"></script>
 </body>
 </html>

@@ -263,6 +263,9 @@ func (s *Server) handleRegister(c net.Conn) {
 		reject(err.Error())
 		return
 	}
+	// hub 側で起動ログを記録していたセッションが登録されたら、起動成功として
+	// running へ遷移させる (起動ログ画面はこれを監視してセッション画面へ移る)。
+	s.FinishStartupLog(actual.ID)
 	defer func() {
 		if actual.releaseConn() {
 			s.reg.removeIf(actual.ID, actual)

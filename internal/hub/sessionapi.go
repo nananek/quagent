@@ -7,11 +7,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/nananek/quagent/internal/console"
+	"github.com/nananek/quagent/internal/remote"
 )
 
 // sessionDetailInfo はセッション詳細画面と API が返す情報。既存の /api/session と
@@ -29,7 +31,7 @@ func sessionDetailInfo(sess *Session) map[string]string {
 	if !sess.Registered.IsZero() {
 		started = sess.Registered.UTC().Format(time.RFC3339)
 	}
-	return map[string]string{
+	info := map[string]string{
 		"id":             sess.ID,
 		"run_id":         sess.ID,
 		"name":           sess.Name,
@@ -41,6 +43,37 @@ func sessionDetailInfo(sess *Session) map[string]string {
 		"run_version":    runVersion,
 		"version_status": status,
 	}
+	// remote agent の接続情報は run が既に書いている remote.json を読む。
+	// 古い run やファイルが無い場合は空のまま (画面は項目を隠す)。
+	if ri, ok := remoteInfoForSession(sess); ok {
+		if v := cleanMeta(ri.Hostname, 200); v != "" {
+			info["remote_hostname"] = v
+		}
+		if v := cleanMeta(ri.DNSName, 200); v != "" {
+			info["remote_dns"] = v
+		}
+		if v := cleanMeta(strings.Join(ri.IPs, ", "), 300); v != "" {
+			info["remote_ips"] = v
+		}
+		if v := cleanMeta(ri.SSHCommand, 300); v != "" {
+			info["remote_ssh"] = v
+		}
+	}
+	return info
+}
+
+// remoteInfoForSession は remote agent セッションの作業ディレクトリにある
+// remote.json を読む。console.sock のパスは登録時に検証済みなので、その隣の
+// ファイルだけを対象にする。
+func remoteInfoForSession(sess *Session) (remote.Info, bool) {
+	if sess.Agent != "remote" || !validConsolePath(sess.Console) {
+		return remote.Info{}, false
+	}
+	info, err := remote.ReadInfo(remote.InfoPath(filepath.Dir(sess.Console)))
+	if err != nil {
+		return remote.Info{}, false
+	}
+	return info, true
 }
 
 // sessionAPIPath は /api/sessions/<ID>[/terminate] (と /api/session/ の別名) から

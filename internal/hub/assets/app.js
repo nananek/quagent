@@ -7,6 +7,8 @@
   let consoleWS = null;
   let termWS = null;
   let term = null;
+  let terminalStarted = false;
+  let approvalsStarted = false;
 
   // パスキーでログインした運用者は複数のセッションを開けるため、画面が対象
   // セッションの ID を data-session に埋め込む。ワンタイム URL を交換した端末
@@ -19,6 +21,8 @@
   // --- 接続状態の表示 ---
   const connEl = document.getElementById("conn");
   const setConn = (ok, text) => {
+    if (!connEl) return;
+    connEl.hidden = false;
     connEl.className = "conn " + (ok ? "ok" : "ng");
     connEl.textContent = text;
   };
@@ -425,13 +429,22 @@
       setField("detail-name", data.name || data.id);
       setField("detail-state", stateLabel(data.state));
       setField("detail-repo", data.repo);
-      setField("detail-agent", data.agent);
+      setField("detail-agent", data.agent === "remote" ? "remote agent" : data.agent);
       setField("detail-started", formatDetailTime(data.started_at));
       setField("detail-run-id", data.run_id || data.id);
       setField("detail-version",
         "hub " + (data.hub_version || "?") +
         " / run " + (data.run_version ? data.run_version : "申告なし") +
         " (" + versionLabel(data.version_status) + ")");
+      const remoteFields = document.getElementById("remote-fields");
+      if (remoteFields) {
+        const hasRemote = Boolean(data.remote_hostname || data.remote_dns || data.remote_ips || data.remote_ssh);
+        remoteFields.hidden = !hasRemote;
+        setField("remote-hostname", data.remote_hostname);
+        setField("remote-dns", data.remote_dns);
+        setField("remote-ips", data.remote_ips);
+        setField("remote-ssh", data.remote_ssh);
+      }
       if (terminateBtn && data.state === "terminating") {
         terminateBtn.disabled = true;
         terminateBtn.textContent = "終了処理中…";
@@ -474,6 +487,8 @@
         show(missingEl, false);
         show(contentEl, true);
         renderDetail(data);
+        startTerminalComponent();
+        startApprovalsOnce();
         return "ok";
       } catch (e) {
         show(loadingEl, false);
@@ -531,22 +546,156 @@
     }
     fetchDetail(true);
   }
-  initListTerminate();
-  initSessionDetail();
+  // --- 起動ログ ---
+  // hub が記録した起動ログをポーリングで読み、成功したら操作画面へ移る。
+  // 失敗したときは画面に留まり、見出し・状態・全文のログを読めるまま残す。
+  function initStartup() {
+    const panel = document.getElementById("startup-panel");
+    if (!panel) return;
+    const id = panel.dataset.session ||
+      (document.body && document.body.dataset ? document.body.dataset.session : "") || "";
+    const headingEl = document.getElementById("startup-heading");
+    const statusEl = document.getElementById("startup-status");
+    const errorEl = document.getElementById("startup-error");
+    const logEl = document.getElementById("startup-log");
+    const copyBtn = document.getElementById("startup-copy");
+    const openLink = document.getElementById("startup-open-session");
+    const intervalMs = 500;
+    let timer = null;
+    let done = false;
+    let lastLog = null;
+    let copied = "";
 
-  // セッション画面 (index.html) だけが端末と承認パネルを持つ。セッション一覧画面
-  // (sessions.html) には端末が無いので、ここから先 (端末・承認パネル) へは進まない。
-  if (!document.getElementById("terminal")) return;
+    function stop() {
+      done = true;
+      if (timer) {
+        clearInterval(timer);
+        timer = null;
+      }
+    }
+    function setText(el, text) {
+      if (el) el.textContent = text;
+    }
+    function updateLog(text, placeholder) {
+      const s = String(text || "");
+      if (s === lastLog) return;
+      lastLog = s;
+      copied = s;
+      if (logEl) logEl.textContent = s || placeholder;
+    }
+    function render(state) {
+      if (done) return;
+      switch (state.state) {
+        case "starting": {
+          panel.classList.remove("failed", "running");
+          setText(headingEl, "セッションを起動しています…");
+          setText(statusEl, "起動ログを読み込んでいます…");
+          if (errorEl) errorEl.hidden = true;
+          if (openLink) openLink.hidden = true;
+          updateLog(state.log, "（起動ログを待っています…）");
+          break;
+        }
+        case "running": {
+          panel.classList.remove("failed");
+          panel.classList.add("running");
+          setText(headingEl, "起動しました");
+          setText(statusEl, "セッション画面へ移動します…");
+          if (errorEl) errorEl.hidden = true;
+          updateLog(state.log, "（起動ログはありません）");
+          stop();
+          const dest = state.session_url || ("/sessions/" + encodeURIComponent(id));
+          location.replace(dest);
+          break;
+        }
+        case "failed": {
+          stop();
+          panel.classList.remove("running");
+          panel.classList.add("failed");
+          setText(headingEl, "起動に失敗しました");
+          setText(statusEl, "起動ログを確認してください。");
+          if (errorEl) {
+            errorEl.hidden = false;
+            errorEl.textContent = state.error || "起動に失敗しました。";
+          }
+          if (openLink) openLink.hidden = true;
+          updateLog(state.log, "（起動ログはありません）");
+          break;
+        }
+        case "unavailable":
+        default: {
+          stop();
+          setText(headingEl, "起動ログはありません");
+          setText(statusEl, "このセッションの起動ログは保存されていません。");
+          if (errorEl) errorEl.hidden = true;
+          updateLog("", "（起動ログはありません）");
+          if (openLink) {
+            openLink.hidden = !state.session_exists;
+            if (state.session_exists) {
+              openLink.href = state.session_url || ("/sessions/" + encodeURIComponent(id));
+            }
+          }
+          break;
+        }
+      }
+    }
+    async function poll() {
+      if (done) return;
+      try {
+        const res = await fetch("/api/startup/" + encodeURIComponent(id), {
+          credentials: "same-origin",
+        });
+        if (!res.ok) {
+          const detail = await errorBody(res);
+          setText(statusEl, "起動ログを取得できませんでした (" + res.status + ")" +
+            (detail ? ": " + detail : ""));
+          return;
+        }
+        const state = await res.json();
+        render(state);
+      } catch (e) {
+        setText(statusEl, "起動ログを取得できませんでした (通信エラー)。再試行しています…");
+      }
+    }
+    if (copyBtn) {
+      copyBtn.addEventListener("click", async () => {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(copied);
+          } else if (logEl) {
+            const range = document.createRange();
+            range.selectNodeContents(logEl);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+            document.execCommand("copy");
+          }
+          copyBtn.textContent = "コピーしました";
+          setTimeout(() => { copyBtn.textContent = "ログをコピー"; }, 1500);
+        } catch (e) {
+          copyBtn.textContent = "コピーできません";
+        }
+      });
+    }
+    poll();
+    timer = setInterval(poll, intervalMs);
+  }
 
   // --- 端末 ---
-  // xterm.js が同梱されていない場合は端末ビューだけを諦め、承認パネルは動かす。
-  if (typeof Terminal === "undefined" || typeof FitAddon === "undefined") {
-    document.getElementById("terminal").innerHTML =
-      '<p class="notice">端末表示ライブラリ (xterm.js) が同梱されていません。' +
-      "internal/hub/assets に xterm.js / addon-fit.js / xterm.css を配置してください " +
-      "(Makefile の hub-assets を参照)。承認パネルは利用できます。</p>";
-    setConn(false, "端末なし");
-  } else {
+  // 端末はセッション操作画面のコンポーネント。xterm.js が同梱されていない場合は
+  // 端末ビューだけを諦める (承認パネルは動かす)。古い端末画面 (index.html) では
+  // ページ読み込み時に開始し、操作画面では詳細の取得に成功してから開始する。
+  function startTerminalComponent() {
+    const target = document.getElementById("terminal");
+    if (!target || terminalStarted) return;
+    terminalStarted = true;
+    if (typeof Terminal === "undefined" || typeof FitAddon === "undefined") {
+      target.innerHTML =
+        '<p class="notice">端末表示ライブラリ (xterm.js) が同梱されていません。' +
+        "internal/hub/assets に xterm.js / addon-fit.js / xterm.css を配置してください " +
+        "(Makefile の hub-assets を参照)。承認パネルは利用できます。</p>";
+      setConn(false, "端末なし");
+      return;
+    }
     initTerminal();
   }
 
@@ -579,6 +728,18 @@
     term.loadAddon(fit);
     term.open(document.getElementById("terminal"));
 
+    const noticeEl = document.getElementById("terminal-notice");
+    const retryBtn = document.getElementById("terminal-retry");
+    let reconnectTimer = null;
+
+    function showTerminalNotice(text) {
+      if (noticeEl) {
+        noticeEl.textContent = text || "";
+        noticeEl.hidden = !text;
+      }
+      if (retryBtn) retryBtn.hidden = !text;
+    }
+
     function termFit() {
       try { fit.fit(); } catch (e) { /* 表示前は失敗しうる */ }
       if (termWS && termWS.readyState === WebSocket.OPEN) {
@@ -587,21 +748,43 @@
     }
 
     function connectTerminal() {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       const ws = new WebSocket(proto + "//" + location.host + "/api/terminal" + SESSION_QUERY);
       ws.binaryType = "arraybuffer";
       termWS = ws;
-      ws.onopen = () => { setConn(true, "接続済み"); termFit(); sendTermTheme(); };
+      ws.onopen = () => {
+        showTerminalNotice("");
+        setConn(true, "接続済み");
+        termFit();
+        sendTermTheme();
+      };
       ws.onmessage = (ev) => {
         if (typeof ev.data === "string") term.write(ev.data);
         else term.write(new Uint8Array(ev.data));
       };
-      ws.onclose = () => {
-        setConn(false, "切断 (再接続中…)");
+      ws.onclose = (ev) => {
         termWS = null;
-        setTimeout(connectTerminal, 1500);
+        if (ev && ev.code === 4001) {
+          setConn(false, "使用中");
+          showTerminalNotice(ev.reason || "このセッションの端末は別のブラウザで使用中です。");
+          return;
+        }
+        setConn(false, "切断 (再接続中…)");
+        showTerminalNotice("");
+        reconnectTimer = setTimeout(connectTerminal, 1500);
       };
       ws.onerror = () => ws.close();
+    }
+
+    if (retryBtn) {
+      retryBtn.addEventListener("click", () => {
+        showTerminalNotice("");
+        connectTerminal();
+      });
     }
 
     term.onData(sendInput);
@@ -931,5 +1114,21 @@
     };
     ws.onerror = () => ws.close();
   }
-  connectConsole();
+
+  function startApprovalsOnce() {
+    if (approvalsStarted) return;
+    if (!document.getElementById("approval-list")) return;
+    approvalsStarted = true;
+    connectConsole();
+  }
+
+  initListTerminate();
+  initSessionDetail();
+  initStartup();
+  // 古い端末画面 (index.html) はページ読み込み時に端末と承認パネルを開始する。
+  // 操作画面 (session_detail.html) は詳細の取得に成功してから開始する。
+  if (!document.getElementById("session-detail")) {
+    startTerminalComponent();
+    startApprovalsOnce();
+  }
 })();
