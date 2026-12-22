@@ -54,6 +54,10 @@ func HubCredentials() string { return filepath.Join(StateDir(), "hub-credentials
 // トークンの平文は置かず、SHA-256 のハッシュと表示用のメタデータだけを保存する。
 func HubMCPTokens() string { return filepath.Join(StateDir(), "hub-mcp-tokens.json") }
 
+// HubMCPNotifySecret は hub が discord-hub へ固定セッション hub-mcp として
+// 登録するための秘密を保存するファイル。中身は秘密そのものなので 0600 で置く。
+func HubMCPNotifySecret() string { return filepath.Join(StateDir(), "hub-mcp-notify-secret") }
+
 // HubTSNetStateDir は hub の内蔵 Tailscale (tsnet) の永続 state ディレクトリ。
 // 再起動後も同じノードとして復帰するため、終了時に消さない (0700 で作る)。
 func HubTSNetStateDir() string { return filepath.Join(StateDir(), "tsnet") }

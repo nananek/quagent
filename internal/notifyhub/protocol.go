@@ -109,6 +109,8 @@ func applyMsgForKind(kind string, id int, status access.Status, approveKind acce
 		return console.Msg{Type: "dockerdecide", ID: id, Status: status, Kind: approveKind, Question: question}, true
 	case "clip":
 		return console.Msg{Type: "clipdecide", ID: id, Status: status, Kind: approveKind, Question: question}, true
+	case "mcplaunch", "mcpterminate":
+		return console.Msg{Type: "mcpdecide", ID: id, Status: status, Kind: approveKind, Question: question}, true
 	case "batchrequest":
 		return console.Msg{Type: "batchdecide", ID: id, Status: status, Kind: approveKind, Question: question, BatchRevision: revision}, true
 	}
@@ -128,7 +130,7 @@ func decisionForButton(kind string, id int, action string, revision int) (consol
 		switch kind {
 		case "request", "relaxrequest", "batchrequest":
 			return applyMsgForKind(kind, id, access.Approved, access.Once, "", revision)
-		case "prrequest", "dockerrequest", "clip":
+		case "prrequest", "dockerrequest", "clip", "mcplaunch", "mcpterminate":
 			// Kind を持たない種別。承認は 1 回だけの意味で Kind は空のまま。
 			return applyMsgForKind(kind, id, access.Approved, "", "", revision)
 		}
@@ -166,6 +168,10 @@ func settledKind(t string) string {
 		return "dockersettled"
 	case "batchrequest":
 		return "batchsettled"
+	case "mcplaunch":
+		return "mcplaunchsettled"
+	case "mcpterminate":
+		return "mcpterminatesettled"
 	}
 	return ""
 }
