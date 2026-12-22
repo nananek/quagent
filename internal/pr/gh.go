@@ -3,6 +3,8 @@ package pr
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -69,15 +71,48 @@ func (f *GHForge) CreatePR(branch, base, title, body string, draft bool) (PullRe
 }
 
 // EditPR は既存 PR のタイトル・本文を更新する。
+//
+// gh pr edit は内部の GraphQL 照会に廃止された Projects classic の項目
+// (projectCards) が含まれ、現在の GitHub では失敗する。gh の版に依存しない
+// よう、REST の PATCH を gh api で叩く。
 func (f *GHForge) EditPR(pr PullRequest, title, body string) error {
 	if pr.URL == "" {
 		return fmt.Errorf("PR の URL が無い")
 	}
-	out, err := f.run("pr", "edit", pr.URL, "--title", title, "--body", body)
+	owner, repo, number, err := parsePullRequestURL(pr.URL)
 	if err != nil {
-		return fmt.Errorf("gh pr edit: %v: %s", err, strings.TrimSpace(string(out)))
+		return err
+	}
+	endpoint := fmt.Sprintf("repos/%s/%s/pulls/%d", owner, repo, number)
+	out, err := f.run("api", "--method", "PATCH", endpoint,
+		"--raw-field", "title="+title, "--raw-field", "body="+body)
+	if err != nil {
+		return fmt.Errorf("gh api (PATCH %s): %v: %s", endpoint, err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// parsePullRequestURL は PR の URL を owner / repo / 番号へ分解する。
+// https://<ホスト>/<owner>/<repo>/pull/<番号> の形だけを受け付け、
+// それ以外はエラーにする (他の手段へのフォールバックはしない)。
+func parsePullRequestURL(raw string) (owner, repo string, number int, err error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", "", 0, fmt.Errorf("PR の URL を読めない: %w", err)
+	}
+	parts := strings.Split(u.Path, "/")
+	if u.Scheme != "https" || u.Host == "" || u.User != nil ||
+		u.RawQuery != "" || u.Fragment != "" ||
+		len(parts) != 5 || parts[0] != "" || parts[3] != "pull" ||
+		parts[1] == "" || parts[1] == "." || parts[1] == ".." ||
+		parts[2] == "" || parts[2] == "." || parts[2] == ".." {
+		return "", "", 0, fmt.Errorf("PR の URL の形が違う: %s", raw)
+	}
+	number, err = strconv.Atoi(parts[4])
+	if err != nil || number <= 0 {
+		return "", "", 0, fmt.Errorf("PR の URL の番号が読めない: %s", raw)
+	}
+	return parts[1], parts[2], number, nil
 }
 
 // SetDraft は既存 PR のドラフト状態を変える。解除には gh 2.32 以降が必要。
