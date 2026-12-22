@@ -542,7 +542,7 @@ func validateLaunchFields(req launchRequest) error {
 		return errors.New("image の値が不正")
 	}
 	if req.Branch != "" && !validLaunchBranch(req.Branch) {
-		return nil, nil, errors.New("branch の値が不正")
+		return errors.New("branch の値が不正")
 	}
 	if req.CPUs < 0 || req.CPUs > 64 {
 		return errors.New("cpus の値が不正")
