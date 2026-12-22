@@ -420,46 +420,264 @@
     return status || "不明";
   }
 
-  function confirmTerminate(name) {
-    return window.confirm(
-      "セッション「" + name + "」のエージェントを終了しますか？\n" +
-      "終了すると VM も停止し、このセッションは登録から外れます。"
-    );
+  function closeDialog(dialog) {
+    if (!dialog) return;
+    if (typeof dialog.close === "function" && dialog.open) dialog.close();
+    else dialog.removeAttribute("open");
   }
 
-  // セッション一覧の「終了」ボタン。詳細画面と同じ API を呼び、成功したら行を消す。
+  function showElement(el, on) {
+    if (el) el.hidden = !on;
+  }
+
+  // 詳細の項目は構造化された操作画面と端末画面のダイアログで共有する。
+  // 値は textContent で入れる (サーバー由来の文字列を HTML として解釈しない)。
+  function applyDetailFields(data) {
+    const set = (name, value) => {
+      const el = document.getElementById(name);
+      if (el) el.textContent = value === undefined || value === null || value === "" ? "—" : String(value);
+    };
+    set("detail-name", data.name || data.id);
+    set("detail-state", stateLabel(data.state));
+    set("detail-repo", data.repo);
+    set("detail-agent", data.agent === "remote" ? "remote agent" : data.agent);
+    set("detail-started", formatDetailTime(data.started_at));
+    set("detail-run-id", data.run_id || data.id);
+    set("detail-version",
+      "hub " + (data.hub_version || "?") +
+      " / run " + (data.run_version ? data.run_version : "申告なし") +
+      " (" + versionLabel(data.version_status) + ")");
+    const remoteFields = document.getElementById("remote-fields");
+    if (remoteFields) {
+      const hasRemote = Boolean(data.remote_hostname || data.remote_dns || data.remote_ips || data.remote_ssh);
+      remoteFields.hidden = !hasRemote;
+      set("remote-hostname", data.remote_hostname);
+      set("remote-dns", data.remote_dns);
+      set("remote-ips", data.remote_ips);
+      set("remote-ssh", data.remote_ssh);
+    }
+  }
+
+  function syncTerminateButton(btn, data) {
+    if (btn && data && data.state === "terminating") {
+      btn.disabled = true;
+      btn.textContent = "終了処理中…";
+    }
+  }
+
+  // 終了の確認ダイアログ (native <dialog>)。一覧・端末画面・構造化された操作画面で
+  // 共有する。キャンセルと Esc は何もせず閉じ、通信中は確定を無効にして二重送信を防ぐ。
+  let terminateDialogUI = null;
+  function getTerminateDialog() {
+    if (terminateDialogUI) return terminateDialogUI;
+    const dialog = document.getElementById("terminate-dialog");
+    if (!dialog) return null;
+    const messageEl = document.getElementById("terminate-message");
+    const statusEl = document.getElementById("terminate-dialog-status");
+    const cancelBtn = document.getElementById("terminate-cancel");
+    const confirmBtn = document.getElementById("terminate-confirm");
+    let pending = null;
+    let busy = false;
+
+    function setStatus(text, ok) {
+      if (!statusEl) return;
+      statusEl.textContent = text || "";
+      statusEl.classList.toggle("ng", !ok);
+    }
+    function resetButtons() {
+      if (confirmBtn) confirmBtn.disabled = false;
+      if (cancelBtn) cancelBtn.disabled = false;
+    }
+    function close() {
+      pending = null;
+      busy = false;
+      resetButtons();
+      closeDialog(dialog);
+    }
+    function open(job) {
+      if (busy || dialog.open) return;
+      // showModal が無いブラウザでは確認をモーダルにできないため、実行しない。
+      if (typeof dialog.showModal !== "function") return;
+      pending = job;
+      resetButtons();
+      setStatus("", true);
+      if (messageEl) {
+        messageEl.textContent = "セッション「" + (job.name || job.id) + "」のエージェントを終了します。";
+      }
+      dialog.showModal();
+    }
+    async function confirm() {
+      if (busy || !pending) return;
+      const job = pending;
+      busy = true;
+      if (confirmBtn) confirmBtn.disabled = true;
+      if (cancelBtn) cancelBtn.disabled = true;
+      if (job.trigger) job.trigger.disabled = true;
+      if (job.onStart) job.onStart();
+      setStatus("終了を要求しています…", true);
+      try {
+        const res = await fetch("/api/sessions/" + encodeURIComponent(job.id) + "/terminate", {
+          method: "POST",
+          credentials: "same-origin",
+        });
+        if (!res.ok) {
+          const detail = await errorBody(res);
+          const msg = "エージェントを終了できませんでした (" + res.status + ")" + (detail ? ": " + detail : "");
+          busy = false;
+          if (job.trigger) job.trigger.disabled = false;
+          resetButtons();
+          setStatus(msg, false);
+          if (job.onError) job.onError(msg);
+          return;
+        }
+        const data = await res.json();
+        busy = false;
+        close();
+        if (job.onSuccess) job.onSuccess(data, job.id);
+      } catch (e) {
+        const msg = "エージェントを終了できませんでした (通信エラー)。";
+        busy = false;
+        if (job.trigger) job.trigger.disabled = false;
+        resetButtons();
+        setStatus(msg, false);
+        if (job.onError) job.onError(msg);
+      }
+    }
+    if (cancelBtn) {
+      cancelBtn.addEventListener("click", () => {
+        if (!busy) close();
+      });
+    }
+    if (confirmBtn) confirmBtn.addEventListener("click", confirm);
+    dialog.addEventListener("cancel", (ev) => {
+      ev.preventDefault();
+      if (!busy) close();
+    });
+    terminateDialogUI = { open: open };
+    return terminateDialogUI;
+  }
+
+  // セッション一覧の「終了」ボタン。端末画面と同じ API を呼び、成功したら行を消す。
   function initListTerminate() {
+    const dialog = getTerminateDialog();
+    if (!dialog) return;
     const buttons = document.querySelectorAll("#session-list button[data-terminate]");
     buttons.forEach((btn) => {
-      btn.addEventListener("click", async () => {
+      btn.addEventListener("click", () => {
         const id = btn.dataset.terminate || "";
         const name = btn.dataset.name || id;
-        if (!confirmTerminate(name)) return;
-        btn.disabled = true;
-        try {
-          const res = await fetch("/api/sessions/" + encodeURIComponent(id) + "/terminate", {
-            method: "POST",
-            credentials: "same-origin",
-          });
-          if (!res.ok) {
-            const detail = await errorBody(res);
-            btn.disabled = false;
-            window.alert("エージェントを終了できませんでした (" + res.status + ")" + (detail ? ": " + detail : ""));
-            return;
-          }
-          const li = btn.closest("li");
-          if (li) li.remove();
-        } catch (e) {
-          btn.disabled = false;
-          window.alert("エージェントを終了できませんでした (通信エラー)。");
-        }
+        dialog.open({
+          id: id,
+          name: name,
+          trigger: btn,
+          onSuccess: () => {
+            const li = btn.closest("li");
+            if (li) li.remove();
+          },
+        });
       });
     });
   }
 
-  // セッション詳細画面 (session_detail.html)。詳細は API から読み、読み込み中・
-  // 対象なし (404)・取得失敗を出し分ける。終了後は登録が消えるまでポーリングし、
-  // 404 になったら「終了しました」に切り替える。
+  // 端末画面 (index.html) の詳細ダイアログ。詳細は既存の GET /api/sessions/<ID>
+  // から取得し、構造化された操作画面と同じ項目を同じ formatter で埋める。
+  function initTerminalDetails() {
+    const openBtn = document.getElementById("session-details-open");
+    const detailsDialog = document.getElementById("session-details-dialog");
+    if (openBtn && detailsDialog) {
+      const id = (document.body && document.body.dataset ? document.body.dataset.session : "") || "";
+      const loadingEl = document.getElementById("detail-loading");
+      const missingEl = document.getElementById("detail-missing");
+      const errorEl = document.getElementById("detail-error");
+      const errorMsgEl = document.getElementById("detail-error-message");
+      const contentEl = document.getElementById("detail-content");
+      const retryBtn = document.getElementById("detail-retry");
+      const closeBtn = document.getElementById("session-details-close");
+      const terminateBtn = document.getElementById("session-terminate");
+      let requestSeq = 0;
+
+      async function loadDetail() {
+        const seq = ++requestSeq;
+        showElement(loadingEl, true);
+        showElement(missingEl, false);
+        showElement(errorEl, false);
+        showElement(contentEl, false);
+        try {
+          const res = await fetch("/api/sessions/" + encodeURIComponent(id), {
+            credentials: "same-origin",
+          });
+          if (seq !== requestSeq) return;
+          if (res.status === 404) {
+            showElement(loadingEl, false);
+            showElement(missingEl, true);
+            return;
+          }
+          if (!res.ok) {
+            const detail = await errorBody(res);
+            showElement(loadingEl, false);
+            showElement(errorEl, true);
+            if (errorMsgEl) {
+              errorMsgEl.textContent = "セッションの詳細を取得できませんでした (" + res.status + ")" +
+                (detail ? ": " + detail : "");
+            }
+            return;
+          }
+          const data = await res.json();
+          if (seq !== requestSeq) return;
+          applyDetailFields(data);
+          showElement(loadingEl, false);
+          showElement(contentEl, true);
+          syncTerminateButton(terminateBtn, data);
+        } catch (e) {
+          if (seq !== requestSeq) return;
+          showElement(loadingEl, false);
+          showElement(errorEl, true);
+          if (errorMsgEl) errorMsgEl.textContent = "セッションの詳細を取得できませんでした (通信エラー)。";
+        }
+      }
+
+      function openDetails() {
+        if (!detailsDialog.open) {
+          if (typeof detailsDialog.showModal === "function") detailsDialog.showModal();
+          else detailsDialog.setAttribute("open", "");
+        }
+        loadDetail();
+      }
+
+      openBtn.addEventListener("click", openDetails);
+      if (closeBtn) closeBtn.addEventListener("click", () => closeDialog(detailsDialog));
+      if (retryBtn) retryBtn.addEventListener("click", () => loadDetail());
+      detailsDialog.addEventListener("cancel", (ev) => {
+        ev.preventDefault();
+        closeDialog(detailsDialog);
+      });
+    }
+
+    const terminateBtn = document.getElementById("session-terminate");
+    const terminateDialog = getTerminateDialog();
+    if (terminateBtn && terminateDialog) {
+      terminateBtn.addEventListener("click", () => {
+        const id = terminateBtn.dataset.terminate ||
+          (document.body && document.body.dataset ? document.body.dataset.session : "") || "";
+        const name = terminateBtn.dataset.name || id;
+        terminateDialog.open({
+          id: id,
+          name: name,
+          trigger: terminateBtn,
+          onSuccess: (data) => {
+            applyDetailFields(data);
+            syncTerminateButton(terminateBtn, data);
+            terminateBtn.disabled = true;
+            terminateBtn.textContent = "終了処理中…";
+          },
+        });
+      });
+    }
+  }
+
+  // 構造化されたセッション操作画面 (session_detail.html)。詳細は API から読み、
+  // 読み込み中・対象なし (404)・取得失敗を出し分ける。終了後は登録が消えるまで
+  // ポーリングし、404 になったら「終了しました」に切り替える。
   function initSessionDetail() {
     const root = document.getElementById("session-detail");
     if (!root) return;
@@ -473,15 +691,9 @@
     const retryBtn = document.getElementById("detail-retry");
     const terminateBtn = document.getElementById("session-terminate");
     const terminateStatus = document.getElementById("terminate-status");
+    const terminateDialog = getTerminateDialog();
     let pollTimer = null;
 
-    function show(el, on) {
-      if (el) el.hidden = !on;
-    }
-    function setField(name, value) {
-      const el = document.getElementById(name);
-      if (el) el.textContent = value === undefined || value === null || value === "" ? "—" : String(value);
-    }
     function stopPolling() {
       if (pollTimer) {
         clearInterval(pollTimer);
@@ -489,55 +701,34 @@
       }
     }
     function renderDetail(data) {
-      setField("detail-name", data.name || data.id);
-      setField("detail-state", stateLabel(data.state));
-      setField("detail-repo", data.repo);
-      setField("detail-agent", data.agent === "remote" ? "remote agent" : data.agent);
-      setField("detail-started", formatDetailTime(data.started_at));
-      setField("detail-run-id", data.run_id || data.id);
-      setField("detail-version",
-        "hub " + (data.hub_version || "?") +
-        " / run " + (data.run_version ? data.run_version : "申告なし") +
-        " (" + versionLabel(data.version_status) + ")");
-      const remoteFields = document.getElementById("remote-fields");
-      if (remoteFields) {
-        const hasRemote = Boolean(data.remote_hostname || data.remote_dns || data.remote_ips || data.remote_ssh);
-        remoteFields.hidden = !hasRemote;
-        setField("remote-hostname", data.remote_hostname);
-        setField("remote-dns", data.remote_dns);
-        setField("remote-ips", data.remote_ips);
-        setField("remote-ssh", data.remote_ssh);
-      }
-      if (terminateBtn && data.state === "terminating") {
-        terminateBtn.disabled = true;
-        terminateBtn.textContent = "終了処理中…";
-      }
+      applyDetailFields(data);
+      syncTerminateButton(terminateBtn, data);
     }
     // 戻り値は "ok" / "gone" (対象なし) / "error"。
     async function fetchDetail(showLoading) {
       if (showLoading) {
-        show(loadingEl, true);
-        show(missingEl, false);
-        show(errorEl, false);
-        show(contentEl, false);
+        showElement(loadingEl, true);
+        showElement(missingEl, false);
+        showElement(errorEl, false);
+        showElement(contentEl, false);
       }
       try {
         const res = await fetch("/api/sessions/" + encodeURIComponent(id), {
           credentials: "same-origin",
         });
         if (res.status === 404) {
-          show(loadingEl, false);
-          show(errorEl, false);
-          show(contentEl, false);
-          show(missingEl, true);
+          showElement(loadingEl, false);
+          showElement(errorEl, false);
+          showElement(contentEl, false);
+          showElement(missingEl, true);
           return "gone";
         }
         if (!res.ok) {
           const detail = await errorBody(res);
-          show(loadingEl, false);
-          show(missingEl, false);
-          show(contentEl, false);
-          show(errorEl, true);
+          showElement(loadingEl, false);
+          showElement(missingEl, false);
+          showElement(contentEl, false);
+          showElement(errorEl, true);
           if (errorMsgEl) {
             errorMsgEl.textContent = "セッションの詳細を取得できませんでした (" + res.status + ")" +
               (detail ? ": " + detail : "");
@@ -545,66 +736,58 @@
           return "error";
         }
         const data = await res.json();
-        show(loadingEl, false);
-        show(errorEl, false);
-        show(missingEl, false);
-        show(contentEl, true);
+        showElement(loadingEl, false);
+        showElement(errorEl, false);
+        showElement(missingEl, false);
+        showElement(contentEl, true);
         renderDetail(data);
         startTerminalComponent();
         startApprovalsOnce();
         return "ok";
       } catch (e) {
-        show(loadingEl, false);
-        show(missingEl, false);
-        show(contentEl, false);
-        show(errorEl, true);
+        showElement(loadingEl, false);
+        showElement(missingEl, false);
+        showElement(contentEl, false);
+        showElement(errorEl, true);
         if (errorMsgEl) errorMsgEl.textContent = "セッションの詳細を取得できませんでした (通信エラー)。";
         return "error";
       }
     }
 
     if (retryBtn) retryBtn.addEventListener("click", () => fetchDetail(true));
-    if (terminateBtn) {
-      terminateBtn.addEventListener("click", async () => {
-        if (!confirmTerminate(terminateBtn.dataset.name || id)) return;
-        terminateBtn.disabled = true;
-        if (terminateStatus) {
-          terminateStatus.classList.remove("ng");
-          terminateStatus.textContent = "終了を要求しています…";
-        }
-        try {
-          const res = await fetch("/api/sessions/" + encodeURIComponent(id) + "/terminate", {
-            method: "POST",
-            credentials: "same-origin",
-          });
-          if (!res.ok) {
-            const detail = await errorBody(res);
-            terminateBtn.disabled = false;
+    if (terminateBtn && terminateDialog) {
+      terminateBtn.addEventListener("click", () => {
+        terminateDialog.open({
+          id: id,
+          name: terminateBtn.dataset.name || id,
+          trigger: terminateBtn,
+          onStart: () => {
+            if (terminateStatus) {
+              terminateStatus.classList.remove("ng");
+              terminateStatus.textContent = "終了を要求しています…";
+            }
+          },
+          onSuccess: (data) => {
+            terminateBtn.disabled = true;
+            terminateBtn.textContent = "終了処理中…";
+            renderDetail(data);
+            if (terminateStatus) terminateStatus.textContent = "終了を要求しました。セッションの終了を待っています…";
+            stopPolling();
+            pollTimer = setInterval(async () => {
+              const result = await fetchDetail(false);
+              if (result === "gone") {
+                stopPolling();
+                if (missingMsgEl) missingMsgEl.textContent = "セッションを終了しました。";
+              }
+            }, 500);
+          },
+          onError: (msg) => {
             if (terminateStatus) {
               terminateStatus.classList.add("ng");
-              terminateStatus.textContent = "エージェントを終了できませんでした (" + res.status + ")" +
-                (detail ? ": " + detail : "");
+              terminateStatus.textContent = msg;
             }
-            return;
-          }
-          const data = await res.json();
-          renderDetail(data);
-          if (terminateStatus) terminateStatus.textContent = "終了を要求しました。セッションの終了を待っています…";
-          stopPolling();
-          pollTimer = setInterval(async () => {
-            const result = await fetchDetail(false);
-            if (result === "gone") {
-              stopPolling();
-              if (missingMsgEl) missingMsgEl.textContent = "セッションを終了しました。";
-            }
-          }, 500);
-        } catch (e) {
-          terminateBtn.disabled = false;
-          if (terminateStatus) {
-            terminateStatus.classList.add("ng");
-            terminateStatus.textContent = "エージェントを終了できませんでした (通信エラー)。";
-          }
-        }
+          },
+        });
       });
     }
     fetchDetail(true);
@@ -1187,6 +1370,7 @@
 
   initListTerminate();
   initSessionDetail();
+  initTerminalDetails();
   initStartup();
   // 古い端末画面 (index.html) はページ読み込み時に端末と承認パネルを開始する。
   // 操作画面 (session_detail.html) は詳細の取得に成功してから開始する。

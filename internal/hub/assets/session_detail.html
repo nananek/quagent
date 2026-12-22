@@ -48,7 +48,7 @@
         <h2 id="actions-title">操作</h2>
         <div id="detail-actions">
           <a class="primary-link" href="/session/{{.ID}}">端末を開く</a>
-          <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}">エージェントを終了</button>
+          <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}" aria-haspopup="dialog">エージェントを終了</button>
         </div>
         <p id="terminate-status" class="login-status" role="status" aria-live="polite"></p>
       </section>
@@ -89,6 +89,16 @@
     </div>
   </section>
 </main>
+<dialog id="terminate-dialog" class="confirm-dialog" aria-labelledby="terminate-title">
+  <h2 id="terminate-title">エージェントを終了しますか？</h2>
+  <p id="terminate-message" class="reason"></p>
+  <p class="reason">終了すると VM も停止し、このセッションは登録から外れます。</p>
+  <p id="terminate-dialog-status" class="login-status" role="status" aria-live="polite"></p>
+  <div class="dialog-actions">
+    <button type="button" id="terminate-cancel">キャンセル</button>
+    <button type="button" id="terminate-confirm" class="danger">終了する</button>
+  </div>
+</dialog>
 {{if ne .Agent "remote"}}
 <script src="/assets/xterm.js"></script>
 <script src="/assets/addon-fit.js"></script>

@@ -434,9 +434,9 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleSessionPage は /session/<ID> のセッション画面と、
-// /session/<ID>/detail のセッション詳細画面を返す。パスキーでログインした
-// 運用者と、そのセッションに束縛された端末だけが開ける。
+// handleSessionPage は /session/<ID> の端末画面を返す。かつて別画面だった
+// /session/<ID>/detail は、端末画面か remote agent の操作画面へ転送する。
+// パスキーでログインした運用者と、そのセッションに束縛された端末だけが開ける。
 func (s *Server) handleSessionPage(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/session/")
 	if id, ok := strings.CutSuffix(rest, "/detail"); ok {
@@ -448,7 +448,13 @@ func (s *Server) handleSessionPage(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		s.renderSessionDetail(w, sess)
+		// 詳細は端末画面のダイアログに移した。remote agent だけは端末を持たない
+		// 構造化画面 (PR #168) が操作画面なので、そちらへ戻す。
+		target := "/session/" + url.PathEscape(sess.ID)
+		if sess.Agent == "remote" {
+			target = "/sessions/" + url.PathEscape(sess.ID)
+		}
+		http.Redirect(w, r, target, http.StatusFound)
 		return
 	}
 	id := rest
@@ -544,15 +550,15 @@ func (s *Server) renderSettings(w http.ResponseWriter) {
 	})
 }
 
-// sessionListEntry はセッション一覧の 1 行分。
+// sessionListEntry はセッション一覧の 1 行分。詳細は端末画面のダイアログに
+// 移したため、行き先は端末画面 (remote agent は構造化された操作画面) だけにする。
 type sessionListEntry struct {
-	ID         string
-	Name       string
-	Agent      string
-	Repo       string
-	Href       string
-	DetailHref string
-	State      string
+	ID    string
+	Name  string
+	Agent string
+	Repo  string
+	Href  string
+	State string
 }
 
 type sessionListView struct {
@@ -571,14 +577,17 @@ func (s *Server) renderSessionList(w http.ResponseWriter) {
 	view := sessionListView{Sessions: make([]sessionListEntry, 0, len(list))}
 	for _, sess := range list {
 		escaped := url.PathEscape(sess.ID)
+		href := "/session/" + escaped
+		if sess.Agent == "remote" {
+			href = "/sessions/" + escaped
+		}
 		view.Sessions = append(view.Sessions, sessionListEntry{
-			ID:         sess.ID,
-			Name:       sess.Name,
-			Agent:      sess.Agent,
-			Repo:       sess.Repo,
-			Href:       "/session/" + escaped,
-			DetailHref: "/session/" + escaped + "/detail",
-			State:      sess.State(),
+			ID:    sess.ID,
+			Name:  sess.Name,
+			Agent: sess.Agent,
+			Repo:  sess.Repo,
+			Href:  href,
+			State: sess.State(),
 		})
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

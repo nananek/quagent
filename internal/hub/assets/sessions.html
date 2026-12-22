@@ -25,8 +25,7 @@
       <li>
         <a href="{{.Href}}"><span class="sname">{{.Name}}</span><span class="smeta">{{.Agent}} / {{.Repo}}{{if eq .State "terminating"}} / 終了処理中{{end}}</span></a>
         <div class="session-row-actions">
-          <a href="{{.DetailHref}}">詳細</a>
-          <button type="button" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}">終了</button>
+          <button type="button" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}" aria-haspopup="dialog">終了</button>
         </div>
       </li>
       {{end}}
@@ -36,6 +35,16 @@
     {{end}}
   </section>
 </main>
+<dialog id="terminate-dialog" class="confirm-dialog" aria-labelledby="terminate-title">
+  <h2 id="terminate-title">エージェントを終了しますか？</h2>
+  <p id="terminate-message" class="reason"></p>
+  <p class="reason">終了すると VM も停止し、このセッションは登録から外れます。</p>
+  <p id="terminate-dialog-status" class="login-status" role="status" aria-live="polite"></p>
+  <div class="dialog-actions">
+    <button type="button" id="terminate-cancel">キャンセル</button>
+    <button type="button" id="terminate-confirm" class="danger">終了する</button>
+  </div>
+</dialog>
 <script src="/assets/app.js"></script>
 </body>
 </html>

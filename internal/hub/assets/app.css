@@ -132,6 +132,14 @@ header h1 {
   color: var(--tab-active-fg);
 }
 .hub-nav .nav-current { border-color: var(--line); color: var(--fg); }
+/* 端末画面のヘッダに置く詳細・終了の操作。 */
+.session-actions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+}
+.session-actions button { padding: .25rem .5rem; font-size: .78rem; }
 .conn { margin-left: auto; font-size: .75rem; color: var(--muted); }
 .conn.ok::before { content: "● "; color: var(--ok); }
 .conn.ng::before { content: "● "; color: var(--ng); }
@@ -401,6 +409,24 @@ dialog.confirm-dialog .dialog-actions {
   gap: .5rem;
   margin-top: .75rem;
 }
+/* 端末画面の詳細ダイアログ。長い項目はダイアログ内でスクロールする。 */
+dialog.confirm-dialog.details-dialog {
+  max-width: min(42rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+}
+dialog.details-dialog #detail-content {
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+}
+dialog.details-dialog #detail-fields {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+dialog.details-dialog .op-link { margin: 0; }
+dialog.details-dialog .op-link a { color: var(--accent); }
 main.detail-main {
   flex: 1 1 auto;
   min-height: 0;
