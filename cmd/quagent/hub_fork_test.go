@@ -1,11 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -354,5 +357,197 @@ func TestRunTmuxHeadlessDoesNotAttach(t *testing.T) {
 	}
 	if strings.Contains(got, "attach-session") {
 		t.Errorf("headless なのに attach-session を呼んでいる:\n%s", got)
+	}
+}
+
+// TestHelperDetachStdioToLog は detachStdioToLog を別プロセスで実行して結果を
+// 確かめるための補助テスト。
+func TestHelperDetachStdioToLog(t *testing.T) {
+	if os.Getenv("QUAGENT_TEST_DETACH_STDIO_HELPER") != "1" {
+		t.Skip("helper")
+	}
+	work := os.Getenv("QUAGENT_TEST_DETACH_WORK")
+	if err := detachStdioToLog(work, false); err != nil {
+		if os.Getenv("QUAGENT_TEST_DETACH_MODE") == "fail" {
+			// 付け替えに失敗しても標準エラーはそのまま使えるはず。
+			fmt.Fprintln(os.Stderr, "DETACH_FAILED_MARKER")
+			os.Exit(0)
+		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	fmt.Println("STDOUT_AFTER_DETACH")
+	logf("STDERR_AFTER_DETACH")
+	os.Exit(0)
+}
+
+func startDetachStdioHelper(t *testing.T, work, mode string) (*exec.Cmd, io.Reader, io.Reader) {
+	t.Helper()
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperDetachStdioToLog$")
+	cmd.Env = append(os.Environ(),
+		"QUAGENT_TEST_DETACH_STDIO_HELPER=1",
+		"QUAGENT_TEST_DETACH_WORK="+work,
+		"QUAGENT_TEST_DETACH_MODE="+mode,
+	)
+	cmd.Stdout = outW
+	cmd.Stderr = errW
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = outW.Close()
+	_ = errW.Close()
+	t.Cleanup(func() {
+		_ = outR.Close()
+		_ = errR.Close()
+	})
+	return cmd, outR, errR
+}
+
+// TestDetachStdioToLogRedirectsStdio は hub が起動した子と同じ条件 (標準入出力が
+// パイプ) で detachStdioToLog が出力を run.log へ移すことを確かめる。
+func TestDetachStdioToLogRedirectsStdio(t *testing.T) {
+	work := t.TempDir()
+	cmd, outR, errR := startDetachStdioHelper(t, work, "ok")
+	outBytes, _ := io.ReadAll(outR)
+	errBytes, _ := io.ReadAll(errR)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("helper の終了: %v", err)
+	}
+	if !strings.Contains(string(errBytes), "バックグラウンドへ移る") {
+		t.Errorf("付け替え前の案内がパイプへ出ていない: %q", errBytes)
+	}
+	if strings.Contains(string(outBytes), "STDOUT_AFTER_DETACH") ||
+		strings.Contains(string(errBytes), "STDERR_AFTER_DETACH") {
+		t.Errorf("付け替え後の出力がパイプへ漏れている: stdout=%q stderr=%q", outBytes, errBytes)
+	}
+	logData, err := os.ReadFile(filepath.Join(work, "run.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"バックグラウンドで実行中", "STDOUT_AFTER_DETACH", "STDERR_AFTER_DETACH"} {
+		if !strings.Contains(string(logData), want) {
+			t.Errorf("run.log に %q が無い: %q", want, logData)
+		}
+	}
+}
+
+// TestDetachStdioToLogFailureKeepsStdio は付け替えに失敗したときにエラーを
+// 返し、標準入出力は付け替え前のまま残ることを確かめる。
+func TestDetachStdioToLogFailureKeepsStdio(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(blocker, "work") // 親がファイルなので run.log を開けない
+	cmd, _, errR := startDetachStdioHelper(t, work, "fail")
+	errBytes, _ := io.ReadAll(errR)
+	if err := cmd.Wait(); err != nil {
+		t.Fatalf("helper の終了: %v", err)
+	}
+	if !strings.Contains(string(errBytes), "DETACH_FAILED_MARKER") {
+		t.Errorf("付け替え失敗後も標準エラーが生きていない: %q", errBytes)
+	}
+}
+
+// TestHelperSIGPIPEClosedPipe は閉じたパイプへログを書き続ける補助テスト。
+// 親が READY を読んだ直後に標準エラーの読み口を閉じる (hub の終了に相当する)。
+func TestHelperSIGPIPEClosedPipe(t *testing.T) {
+	if os.Getenv("QUAGENT_TEST_SIGPIPE_HELPER") != "1" {
+		t.Skip("helper")
+	}
+	if os.Getenv("QUAGENT_TEST_SIGPIPE_IGNORE") == "1" {
+		ignoreSIGPIPE()
+	} else {
+		signal.Reset(syscall.SIGPIPE)
+	}
+	fmt.Println("READY")
+	for i := 0; i < 200; i++ {
+		logf("tick %d", i)
+		time.Sleep(10 * time.Millisecond)
+	}
+	if result := os.Getenv("QUAGENT_TEST_SIGPIPE_RESULT"); result != "" {
+		_ = os.WriteFile(result, []byte("survived"), 0o600)
+	}
+	os.Exit(0)
+}
+
+func runSIGPIPEHelper(t *testing.T, ignore bool) error {
+	t.Helper()
+	result := filepath.Join(t.TempDir(), "result")
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer outR.Close()
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperSIGPIPEClosedPipe$")
+	env := append(os.Environ(),
+		"QUAGENT_TEST_SIGPIPE_HELPER=1",
+		"QUAGENT_TEST_SIGPIPE_RESULT="+result,
+	)
+	if ignore {
+		env = append(env, "QUAGENT_TEST_SIGPIPE_IGNORE=1")
+	}
+	cmd.Env = env
+	cmd.Stdout = outW
+	cmd.Stderr = errW
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = outW.Close()
+	_ = errW.Close()
+	line, err := bufio.NewReader(outR).ReadString(10)
+	if err != nil || strings.TrimSpace(line) != "READY" {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatalf("helper の準備ができなかった: %q, %v", line, err)
+	}
+	// hub の終了に相当する: 標準エラーの読み口を閉じる。
+	_ = errR.Close()
+	waitErr := cmd.Wait()
+	if !ignore {
+		return waitErr
+	}
+	if waitErr != nil {
+		return fmt.Errorf("SIGPIPE を無視したのに子が終了した: %w", waitErr)
+	}
+	if _, err := os.Stat(result); err != nil {
+		return fmt.Errorf("子が最後まで書き切っていない: %w", err)
+	}
+	return nil
+}
+
+// TestSIGPIPEIgnoredSurvivesClosedPipe は、run の入口で SIGPIPE を無視して
+// おけば、hub の終了で読み口が閉じたパイプへログを書いても死なないことを
+// 確かめる。
+func TestSIGPIPEIgnoredSurvivesClosedPipe(t *testing.T) {
+	if err := runSIGPIPEHelper(t, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestSIGPIPEDefaultDiesOnClosedPipe は対照実験: 無視しなければ同じ条件で
+// SIGPIPE により死ぬことを確かめ、上のテストが無意味でないことを担保する。
+func TestSIGPIPEDefaultDiesOnClosedPipe(t *testing.T) {
+	err := runSIGPIPEHelper(t, false)
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("子はシグナルで死ぬはず: %v", err)
+	}
+	ws, ok := exitErr.Sys().(syscall.WaitStatus)
+	if !ok || !ws.Signaled() || ws.Signal() != syscall.SIGPIPE {
+		t.Fatalf("死因は SIGPIPE のはず: %v", exitErr)
 	}
 }

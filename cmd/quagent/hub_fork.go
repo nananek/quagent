@@ -55,8 +55,25 @@ func shouldForkHub(hub, interactive, forkChild, hubLaunched bool) bool {
 	return hub && interactive && !forkChild && !hubLaunched
 }
 
+// ignoreSIGPIPE は SIGPIPE を無視する。hub が起動した run は標準エラーが
+// hub へのパイプにつながり、hub の終了で読み口が閉じた後にログを書くと
+// SIGPIPE で死ぬ。無視しておけば書き込みは EPIPE のエラーとして返り、
+// logf は戻り値を捨てるので処理を続けられる。登録後に標準入出力を
+// run.log へ付け替える (detachStdioToLog) までの窓と、付け替えに失敗した
+// ときの保険として、run の入口で常時有効にする。
+//
+// SIG_IGN は exec をまたいで子プロセスへ継承される。run が起動する主な子は
+// QEMU と tmux と tailscaled で、いずれもパイプやソケットへの書き込みで
+// SIGPIPE に頼る作りではなく、Go 製の子は起動時に無視されていれば EPIPE を
+// エラーとして扱う。継承されても「シグナルで死なずエラーが返る」方向に倒れる
+// だけなので、子に限定せず run プロセス全体で無視する。
+func ignoreSIGPIPE() {
+	signal.Ignore(syscall.SIGPIPE)
+}
+
 // runMain は run の入口。必要ならバックグラウンドへ re-exec してから run を呼ぶ。
 func runMain(o runOpts) error {
+	ignoreSIGPIPE()
 	forkChild := os.Getenv(forkChildEnv) == "1"
 	if forkChild {
 		// 子やその先のプロセスへ内部マーカーを引き継がない。
@@ -354,6 +371,27 @@ func drainTerminalInput() {
 
 func detachForkedChild(work string, ready *os.File, sessionURL string) error {
 	drainTerminalInput()
+	if err := detachStdioToLog(work, true); err != nil {
+		return err
+	}
+	if ready != nil {
+		line := forkStatusReady
+		if sessionURL != "" {
+			line += " " + sessionURL
+		}
+		_, _ = ready.Write([]byte(line + "\n"))
+		_ = ready.Close()
+	}
+	return nil
+}
+
+// detachStdioToLog は標準入出力をログファイル (work/run.log) と /dev/null へ
+// 付け替える。入力は /dev/null、出力とエラーは run.log へ向け、付け替え前の
+// 標準エラーへ移行の案内を 1 行出し、付け替え後の run.log へも 1 行残す。
+// setsid が真なら付け替えの前に新しいセッションへ移る (端末から起動した
+// フォーク子用)。hub が起動した子は hub 側で Setsid 済みなので偽にする
+// (セッションリーダーが再度 Setsid を呼ぶと失敗する)。
+func detachStdioToLog(work string, setsid bool) error {
 	logPath := filepath.Join(work, "run.log")
 	logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
@@ -365,10 +403,12 @@ func detachForkedChild(work string, ready *os.File, sessionURL string) error {
 		return fmt.Errorf("%s を開けない: %w", os.DevNull, err)
 	}
 	logf("バックグラウンドへ移る (ログ: %s)", logPath)
-	if _, err := syscall.Setsid(); err != nil {
-		_ = devnull.Close()
-		_ = logFile.Close()
-		return fmt.Errorf("端末から切り離せない: %w", err)
+	if setsid {
+		if _, err := syscall.Setsid(); err != nil {
+			_ = devnull.Close()
+			_ = logFile.Close()
+			return fmt.Errorf("端末から切り離せない: %w", err)
+		}
 	}
 	for _, f := range []struct {
 		dst int
@@ -388,13 +428,5 @@ func detachForkedChild(work string, ready *os.File, sessionURL string) error {
 	os.Stdout = logFile
 	os.Stderr = logFile
 	logf("バックグラウンドで実行中 (ログ: %s)", logPath)
-	if ready != nil {
-		line := forkStatusReady
-		if sessionURL != "" {
-			line += " " + sessionURL
-		}
-		_, _ = ready.Write([]byte(line + "\n"))
-		_ = ready.Close()
-	}
 	return nil
 }

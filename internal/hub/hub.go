@@ -137,6 +137,7 @@ type Server struct {
 	conns            map[net.Conn]struct{}
 	discoverMu       sync.Mutex
 	discovered       map[string]bool
+	discoverDialFail map[string]bool
 	discoverInterval time.Duration
 }
 
@@ -166,6 +167,7 @@ func New(cfg Config) *Server {
 		done:             make(chan struct{}),
 		conns:            map[net.Conn]struct{}{},
 		discovered:       map[string]bool{},
+		discoverDialFail: map[string]bool{},
 		discoverInterval: discoverInterval,
 		mcpTokensPath:    paths.HubMCPTokens(),
 	}

@@ -49,6 +49,7 @@ func (s *Server) scanRuns() {
 		sock := paths.RunSocket(work)
 		info, err := os.Lstat(sock)
 		if err != nil || info.Mode()&os.ModeSocket == 0 {
+			s.clearDiscoverDialFail(sock)
 			continue
 		}
 		if !validRunSocketPath(sock) {
@@ -85,8 +86,16 @@ func (s *Server) discoverConn(sock string) {
 	defer s.clearDiscovering(sock)
 	c, err := net.DialTimeout("unix", sock, discoverTimeout)
 	if err != nil {
+		// run.sock が残っているのに待ち受けが無い。run がシグナルで死ぬと
+		// 片付け (RunServer.Close) が走らず socket ファイルだけが残り、
+		// この状態になる。走査 (2 秒ごと) のたびに流すとログが埋まるので、
+		// 同じ socket については最初の 1 回だけ残す。
+		if s.markDiscoverDialFail(sock) {
+			s.logf("run の socket へ接続できない (待ち受けが残っていない): %s: %v", sock, err)
+		}
 		return
 	}
+	s.clearDiscoverDialFail(sock)
 	select {
 	case <-s.done:
 		_ = c.Close()
@@ -95,4 +104,26 @@ func (s *Server) discoverConn(sock string) {
 	}
 	s.logf("run の socket を再発見: %s", sock)
 	s.handleRegister(c)
+}
+
+// markDiscoverDialFail は socket ごとのダイヤル失敗の記録を立て、初めての
+// 失敗なら真を返す。clearDiscoverDialFail は記録を消す (接続できたときと、
+// socket ファイル自体が消えたときに呼ぶ)。
+func (s *Server) markDiscoverDialFail(sock string) bool {
+	s.discoverMu.Lock()
+	defer s.discoverMu.Unlock()
+	if s.discoverDialFail == nil {
+		s.discoverDialFail = map[string]bool{}
+	}
+	if s.discoverDialFail[sock] {
+		return false
+	}
+	s.discoverDialFail[sock] = true
+	return true
+}
+
+func (s *Server) clearDiscoverDialFail(sock string) {
+	s.discoverMu.Lock()
+	delete(s.discoverDialFail, sock)
+	s.discoverMu.Unlock()
 }

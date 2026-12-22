@@ -1187,6 +1187,19 @@ runcmd:
 		logf("端末の配色を判定できない。必要なら --term-theme light|dark で固定できる")
 	}
 
+	// hub が起動した子は、登録が済んだ時点で標準入出力を run.log へ付け替える。
+	// hub へのパイプにつないだままだと、hub の終了後にログを書いた瞬間に
+	// 読み口の無いパイプへの書き込みで SIGPIPE を受ける (runMain で無視して
+	// いるので死なないが、ログの行き先も hub の起動ログに残らない)。付け替えで
+	// パイプが EOF になっても、hub 側は登録済みの起動を失敗扱いにしない
+	// (internal/hub の finishLaunch)。付け替えに失敗しても落ちず、パイプの
+	// まま続ける。
+	if o.hubLaunched && o.forkReady == nil {
+		if err := detachStdioToLog(work, false); err != nil {
+			logf("標準入出力をログへ付け替えられない (パイプのまま続ける): %v", err)
+		}
+	}
+
 	// --hub で起動した run は、VM の起動と hub 登録が済んでからバックグラウンドへ移る。
 	// 登録できなかったときはフォークせず、そのまま端末の TUI で続ける。
 	if o.forkReady != nil {
