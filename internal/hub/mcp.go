@@ -1,0 +1,632 @@
+package hub
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// hub の MCP エンドポイント (/mcp)。
+//
+// 認証は運用者が発行した MCP トークン (Authorization: Bearer) だけで、Web の
+// ログイン Cookie は受け付けない。ツールは 6 つだけで、端末やコンソールは
+// 公開しない。起動と終了は必ず人間の承認を挟み、承認は Web の承認画面
+// (承認待ちの一覧) に載る。
+
+// MCP サーバーが名乗る版と、1 リクエストで受ける本体の上限。
+const (
+	mcpServerVersion = "1.0.0"
+	maxMCPBodyBytes  = 1 << 20
+	// mcpOutcomeTTL は決着した承認の結果を覚えておく時間。過ぎたものは
+	// 次のアクセスで忘れ、wait_approval は unknown を返すようになる。
+	mcpOutcomeTTL = 30 * time.Minute
+)
+
+// mcpApprovalWait はツール呼び出しが承認の決着 (と実行結果) を待つ上限。
+// 決まらなければ pending を返し、待ち手は wait_approval で続きを待つ。
+// テストで短くできるよう変数にする。
+var mcpApprovalWait = 50 * time.Second
+
+// 結果の status の値。
+const (
+	mcpStatusPending    = "pending"
+	mcpStatusDenied     = "denied"
+	mcpStatusExpired    = "expired"
+	mcpStatusUnknown    = "unknown"
+	mcpStatusStarted    = "started"
+	mcpStatusTerminated = "terminated"
+	mcpStatusFinished   = "already_finished"
+	mcpStatusError      = "error"
+)
+
+// 承認依頼の action (承認一覧の kind は "mcp_" + action になる)。
+const (
+	mcpActionLaunch    = "launch"
+	mcpActionTerminate = "terminate"
+)
+
+// mcpTokenCtxKey は認証済みトークンの情報をリクエストの context に載せる鍵。
+type mcpTokenCtxKey struct{}
+
+// mcpOutcome は MCP の承認 1 件の実行結果。Done は決着 (承認後の実行完了を
+// 含む) で閉じる。Result は Done が閉じたあとにだけ読む。
+type mcpOutcome struct {
+	Done   chan struct{}
+	Result map[string]any
+	// resolvedAt は決着した時刻。ゼロなら未決着。
+	resolvedAt time.Time
+}
+
+// mcpOutcomeOut は起動・終了・承認待ちのツールが返す結果。
+type mcpOutcomeOut struct {
+	Status     string `json:"status"`
+	ApprovalID string `json:"approval_id,omitempty"`
+	LaunchID   string `json:"launch_id,omitempty"`
+	StartupURL string `json:"startup_url,omitempty"`
+	SessionID  string `json:"session_id,omitempty"`
+	Error      string `json:"error,omitempty"`
+}
+
+// mcpSessionsOut は list_sessions の出力。
+type mcpSessionsOut struct {
+	Sessions []map[string]string `json:"sessions"`
+}
+
+// mcpStartupOut は get_startup_log の出力。ログが無い ID では status だけを返す。
+type mcpStartupOut struct {
+	Status     string `json:"status"`
+	Log        string `json:"log,omitempty"`
+	LaunchID   string `json:"launch_id,omitempty"`
+	SessionID  string `json:"session_id,omitempty"`
+	Name       string `json:"name,omitempty"`
+	Error      string `json:"error,omitempty"`
+	UpdatedAt  string `json:"updated_at,omitempty"`
+	SessionURL string `json:"session_url,omitempty"`
+}
+
+// mcpLaunchIn は launch_run の入力。launchRequest と同じ JSON 項目名を持ち、
+// 省略した項目は CLI の既定に任せる (そのため全項目を省略可能にしてある)。
+type mcpLaunchIn struct {
+	URLs          []string `json:"urls" jsonschema:"Remote repository URLs to run (https / ssh / file or scp form). Every URL must match the hub's allowed hosts."`
+	Agent         string   `json:"agent,omitempty" jsonschema:"Agent to run in the VM. Omit for the CLI default."`
+	Image         string   `json:"image,omitempty" jsonschema:"VM image recipe name. Omit for the CLI default."`
+	CPUs          int      `json:"cpus,omitempty" jsonschema:"Number of CPUs (0 = CLI default)."`
+	MemMiB        int      `json:"mem_mib,omitempty" jsonschema:"Memory in MiB (0 = CLI default)."`
+	Tools         string   `json:"tools,omitempty" jsonschema:"External tools to enable: empty / all / none / comma separated names."`
+	Allow         []string `json:"allow,omitempty" jsonschema:"Extra domains the VM may reach (allowed_hosts style names)."`
+	LocalHead     bool     `json:"local_head,omitempty" jsonschema:"Use the local working tree as HEAD instead of a fresh clone."`
+	NestedVirt    bool     `json:"nested_virt,omitempty" jsonschema:"Enable nested virtualization in the VM."`
+	PRApprovalOff bool     `json:"pr_approval_off,omitempty" jsonschema:"Skip human approval for pull requests created from this run."`
+}
+
+// request は入力を launchRequest に写す。
+func (in mcpLaunchIn) request() launchRequest {
+	return launchRequest{
+		URLs: in.URLs, Agent: in.Agent, Image: in.Image, CPUs: in.CPUs, MemMiB: in.MemMiB,
+		Tools: in.Tools, Allow: in.Allow, LocalHead: in.LocalHead,
+		NestedVirt: in.NestedVirt, PRApprovalOff: in.PRApprovalOff,
+	}
+}
+
+// mcpSessionIDIn はセッション ID を取るツールの入力。
+type mcpSessionIDIn struct {
+	ID string `json:"id" jsonschema:"Session ID (sessions[].id returned by list_sessions)"`
+}
+
+// mcpApprovalIDIn は wait_approval の入力。
+type mcpApprovalIDIn struct {
+	ApprovalID string `json:"approval_id" jsonschema:"approval_id returned by launch_run or terminate_session with status pending"`
+}
+
+// handleMCP は MCP のエンドポイント (/mcp) を返す。認証は Bearer トークンだけを
+// 受け付け、通ったら MCP のハンドラへ渡す。トークンの情報は context に載せ、
+// リクエストごとに作る MCP サーバーのツールが読む。
+func (s *Server) handleMCP() http.Handler {
+	inner := mcp.NewStreamableHTTPHandler(s.mcpServerForRequest, &mcp.StreamableHTTPOptions{Stateless: true})
+	h := http.MaxBytesHandler(inner, maxMCPBodyBytes)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		info, ok := s.authMCPToken(w, r)
+		if !ok {
+			return
+		}
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), mcpTokenCtxKey{}, info)))
+	})
+}
+
+// authMCPToken は Authorization: Bearer <token> を照合する。トークンが無い・
+// 形式が不正・一致しない場合は 401 を返す。ストアを開けないときは 500。
+func (s *Server) authMCPToken(w http.ResponseWriter, r *http.Request) (mcpTokenInfo, bool) {
+	token, ok := bearerToken(r.Header.Get("Authorization"))
+	if !ok {
+		s.mcpUnauthorized(w)
+		return mcpTokenInfo{}, false
+	}
+	store, err := s.loadMCPTokenStore()
+	if err != nil {
+		s.logf("MCP トークンストアを開けない: %v", err)
+		http.Error(w, "MCP トークンストアを開けない", http.StatusInternalServerError)
+		return mcpTokenInfo{}, false
+	}
+	info, ok := store.authenticate(token)
+	if !ok {
+		s.mcpUnauthorized(w)
+		return mcpTokenInfo{}, false
+	}
+	return info, true
+}
+
+// mcpUnauthorized は Bearer を求める 401 を返す。
+func (s *Server) mcpUnauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	http.Error(w, "MCP のトークンが必要です", http.StatusUnauthorized)
+}
+
+// bearerToken は Authorization ヘッダーから Bearer トークンを取り出す。
+func bearerToken(header string) (string, bool) {
+	scheme, rest, found := strings.Cut(strings.TrimSpace(header), " ")
+	if !found || !strings.EqualFold(scheme, "bearer") {
+		return "", false
+	}
+	token := strings.TrimSpace(rest)
+	if token == "" || strings.ContainsAny(token, " \t") {
+		return "", false
+	}
+	return token, true
+}
+
+// mcpServerForRequest はリクエストごとに MCP サーバーを作る。ツールは認証済み
+// トークンの名前を closure に持つ。
+func (s *Server) mcpServerForRequest(r *http.Request) *mcp.Server {
+	info, _ := r.Context().Value(mcpTokenCtxKey{}).(mcpTokenInfo)
+	return s.newMCPServer(info.Name)
+}
+
+// newMCPServer は 1 リクエストぶんの MCP サーバーを作ってツールを並べる。
+func (s *Server) newMCPServer(tokenName string) *mcp.Server {
+	srv := mcp.NewServer(&mcp.Implementation{Name: "quagent-hub", Version: mcpServerVersion}, nil)
+	readOnly := &mcp.ToolAnnotations{ReadOnlyHint: true}
+	destructive := &mcp.ToolAnnotations{DestructiveHint: boolPtr(true)}
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "launch_run",
+		Description: "Ask the human reviewer to start a run from remote repositories in a new VM. " +
+			"Blocks for up to ~50s; if the reviewer has not decided yet it returns status=pending with an approval_id, " +
+			"then call wait_approval with that id. The approval stays valid for 10 minutes; " +
+			"a late approval still starts the run and wait_approval returns status=started. " +
+			"Statuses: started (with launch_id and startup_url), pending, denied, expired, error. " +
+			"Invalid input is rejected before any approval is created.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpLaunchIn) (*mcp.CallToolResult, mcpOutcomeOut, error) {
+		req := in.request()
+		_, refs, err := s.checkLaunchRequest(req)
+		if err != nil {
+			return nil, mcpOutcomeOut{}, err
+		}
+		id, o := s.startMCPAction(mcpActionLaunch, tokenName,
+			launchApprovalSummary(refs, req.Agent), launchApprovalDetail(req),
+			func() map[string]any { return s.executeLaunch(req) })
+		return nil, s.awaitMCPOutcome(id, o), nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "terminate_session",
+		Description: "Ask the human reviewer to terminate a session (the agent and its VM). " +
+			"Blocks for up to ~50s; if the reviewer has not decided yet it returns status=pending with an approval_id, " +
+			"then call wait_approval with that id. An unknown session id is rejected before any approval is created. " +
+			"Statuses: terminated, pending, denied, expired, already_finished (the session was gone when the approval arrived).",
+		Annotations: destructive,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpSessionIDIn) (*mcp.CallToolResult, mcpOutcomeOut, error) {
+		sess, ok := s.reg.get(in.ID)
+		if !ok {
+			return nil, mcpOutcomeOut{}, fmt.Errorf("セッションが見つからない: %s", in.ID)
+		}
+		summary := fmt.Sprintf("セッションの終了: %s (%s)", sess.Name, sess.Repo)
+		detail := map[string]any{
+			"session_id": sess.ID, "session_name": sess.Name, "repo": sess.Repo,
+		}
+		id, o := s.startMCPAction(mcpActionTerminate, tokenName, summary, detail,
+			func() map[string]any { return s.executeTerminate(in.ID) })
+		return nil, s.awaitMCPOutcome(id, o), nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "wait_approval",
+		Description: "Keep waiting for a pending launch_run / terminate_session approval (blocks for up to ~50s per call). Returns the outcome once the reviewer decides and the action ran, status=pending while still undecided, or status=unknown when the approval is unknown or already forgotten.",
+		Annotations: readOnly,
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpApprovalIDIn) (*mcp.CallToolResult, mcpOutcomeOut, error) {
+		return nil, s.waitApprovalOutcome(in.ApprovalID), nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "list_sessions",
+		Description: "List the sessions currently registered with this hub, sorted by name. Same information as the hub's session pages.",
+		Annotations: readOnly,
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, mcpSessionsOut, error) {
+		return nil, s.listSessionsOut(), nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_session",
+		Description: "Get the detail of one session (state, repo, agent, remote connection info ...). Unknown ids are an error.",
+		Annotations: readOnly,
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpSessionIDIn) (*mcp.CallToolResult, map[string]string, error) {
+		sess, ok := s.reg.get(in.ID)
+		if !ok {
+			return nil, nil, fmt.Errorf("セッションが見つからない: %s", in.ID)
+		}
+		return nil, sessionDetailInfo(sess), nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_startup_log",
+		Description: "Get the startup log of a launch (launch_id) or a session (session id). status is starting / running / failed, or unavailable when the hub has no log for that id.",
+		Annotations: readOnly,
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpSessionIDIn) (*mcp.CallToolResult, mcpStartupOut, error) {
+		return nil, s.startupLogOut(in.ID), nil
+	})
+
+	return srv
+}
+
+// boolPtr は *bool を作る (アノテーションの既定値がポインタのため)。
+func boolPtr(b bool) *bool { return &b }
+
+// ---- 承認と実行の待ち合わせ ----
+
+// beginMCPApproval は MCP からの承認依頼を作る。依頼を作ったら、差し込み口
+// (mcpApprovalCreated) があれば作った 1 件の写しを渡す。
+func (s *Server) beginMCPApproval(action, tokenName, summary string, detail map[string]any) *mcpApprovalPending {
+	p := s.approvals.beginMCPApproval(action, tokenName, summary, detail)
+	if s.mcpApprovalCreated != nil {
+		if view, ok := s.approvalView(p.ID()); ok {
+			s.mcpApprovalCreated(view)
+		}
+	}
+	return p
+}
+
+// approvalView は承認待ちの一覧から ID に一致する 1 件を取り出す。
+func (s *Server) approvalView(id string) (approvalView, bool) {
+	for _, v := range s.approvals.list() {
+		if v.ID == id {
+			return v, true
+		}
+	}
+	return approvalView{}, false
+}
+
+// startMCPAction は承認依頼を作り、決着したら exec を実行する goroutine を
+// 1 本だけ起こして、結果待ちの入れ物と承認 ID を返す。拒否と期限切れでは
+// exec を呼ばない。ツール呼び出しが先に返っても、あとから承認されれば実行する。
+func (s *Server) startMCPAction(action, tokenName, summary string, detail map[string]any, exec func() map[string]any) (string, *mcpOutcome) {
+	pending := s.beginMCPApproval(action, tokenName, summary, detail)
+	id := pending.ID()
+	o := s.newMCPOutcome(id)
+	go func() {
+		<-pending.Done()
+		var result map[string]any
+		switch pending.Decision() {
+		case approvalApproved:
+			result = exec()
+		case approvalDenied:
+			result = map[string]any{"status": mcpStatusDenied, "approval_id": id}
+		default:
+			result = map[string]any{"status": mcpStatusExpired, "approval_id": id}
+		}
+		s.resolveMCPOutcome(o, result)
+	}()
+	return id, o
+}
+
+// newMCPOutcome は承認 ID の結果待ちの入れ物を作って登録する。
+func (s *Server) newMCPOutcome(id string) *mcpOutcome {
+	o := &mcpOutcome{Done: make(chan struct{})}
+	s.mcpOutcomesMu.Lock()
+	defer s.mcpOutcomesMu.Unlock()
+	s.pruneMCPOutcomesLocked(time.Now())
+	if s.mcpOutcomes == nil {
+		s.mcpOutcomes = map[string]*mcpOutcome{}
+	}
+	s.mcpOutcomes[id] = o
+	return o
+}
+
+// resolveMCPOutcome は結果を記録して待ち手を起こす。決着は 1 件につき一度きり。
+func (s *Server) resolveMCPOutcome(o *mcpOutcome, result map[string]any) {
+	s.mcpOutcomesMu.Lock()
+	defer s.mcpOutcomesMu.Unlock()
+	if !o.resolvedAt.IsZero() {
+		return
+	}
+	o.Result = result
+	o.resolvedAt = time.Now()
+	close(o.Done)
+}
+
+// pruneMCPOutcomesLocked は決着から mcpOutcomeTTL を過ぎた結果を忘れる。
+func (s *Server) pruneMCPOutcomesLocked(now time.Time) {
+	for id, o := range s.mcpOutcomes {
+		if !o.resolvedAt.IsZero() && now.Sub(o.resolvedAt) >= mcpOutcomeTTL {
+			delete(s.mcpOutcomes, id)
+		}
+	}
+}
+
+// lookupMCPOutcome は承認 ID の結果待ちを返す。決着済みなら結果も返す。
+func (s *Server) lookupMCPOutcome(id string) (o *mcpOutcome, result map[string]any, ok bool) {
+	s.mcpOutcomesMu.Lock()
+	defer s.mcpOutcomesMu.Unlock()
+	s.pruneMCPOutcomesLocked(time.Now())
+	o, ok = s.mcpOutcomes[id]
+	if !ok {
+		return nil, nil, false
+	}
+	if o.resolvedAt.IsZero() {
+		return o, nil, true
+	}
+	return o, o.Result, true
+}
+
+// waitMCPOutcome は結果が出るまで最大 wait だけ待つ。決着済みならすぐ返す。
+func waitMCPOutcome(o *mcpOutcome, wait time.Duration) (map[string]any, bool) {
+	select {
+	case <-o.Done:
+		return o.Result, true
+	case <-time.After(wait):
+		return nil, false
+	}
+}
+
+// awaitMCPOutcome はツール呼び出しの待ち。決まらなければ pending を返す。
+func (s *Server) awaitMCPOutcome(id string, o *mcpOutcome) mcpOutcomeOut {
+	if res, ok := waitMCPOutcome(o, mcpApprovalWait); ok {
+		return outcomeOut(res)
+	}
+	return mcpOutcomeOut{Status: mcpStatusPending, ApprovalID: id}
+}
+
+// waitApprovalOutcome は wait_approval の中身。結果の入れ物があれば決着を
+// 待ち、無ければ承認待ちの一覧に残っているかどうかだけを見る。
+func (s *Server) waitApprovalOutcome(id string) mcpOutcomeOut {
+	if o, result, ok := s.lookupMCPOutcome(id); ok {
+		if result != nil {
+			return outcomeOut(result)
+		}
+		return s.awaitMCPOutcome(id, o)
+	}
+	for _, v := range s.approvals.list() {
+		if v.ID == id && v.Source == approvalSourceMCP {
+			return mcpOutcomeOut{Status: mcpStatusPending, ApprovalID: id}
+		}
+	}
+	return mcpOutcomeOut{Status: mcpStatusUnknown, ApprovalID: id}
+}
+
+// outcomeOut は実行結果の map をツールの出力に写す。
+func outcomeOut(res map[string]any) mcpOutcomeOut {
+	return mcpOutcomeOut{
+		Status:     strOf(res, "status"),
+		ApprovalID: strOf(res, "approval_id"),
+		LaunchID:   strOf(res, "launch_id"),
+		StartupURL: strOf(res, "startup_url"),
+		SessionID:  strOf(res, "session_id"),
+		Error:      strOf(res, "error"),
+	}
+}
+
+// strOf は map の値を文字列として取り出す。
+func strOf(m map[string]any, key string) string {
+	v, _ := m[key].(string)
+	return v
+}
+
+// ---- 実行 ----
+
+// launchProcess は run の子プロセスを起動する関数を返す (テストで差し替え可能)。
+func (s *Server) launchProcess() func(string, launchOptions) (io.ReadCloser, func() error, error) {
+	if s.cfg.LaunchProcess != nil {
+		return s.cfg.LaunchProcess
+	}
+	return defaultLaunchProcess
+}
+
+// launchApprovalSummary は承認画面に出す起動の概要を作る。URL は資格情報を
+// 含まない正規化済みのホストとパスだけを使う。
+func launchApprovalSummary(refs []remoteRepoRef, agent string) string {
+	parts := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		if ref.scheme == "file" {
+			parts = append(parts, "file://"+ref.filePath)
+			continue
+		}
+		parts = append(parts, ref.hostKey+"/"+ref.path)
+	}
+	name := agent
+	if name == "" {
+		name = "既定"
+	}
+	return fmt.Sprintf("run の起動: %s (agent=%s)", strings.Join(parts, ", "), name)
+}
+
+// launchApprovalDetail は承認画面に出す起動の全項目を返す。
+func launchApprovalDetail(req launchRequest) map[string]any {
+	return map[string]any{
+		"urls":            req.URLs,
+		"agent":           req.Agent,
+		"image":           req.Image,
+		"cpus":            req.CPUs,
+		"mem_mib":         req.MemMiB,
+		"tools":           req.Tools,
+		"allow":           req.Allow,
+		"local_head":      req.LocalHead,
+		"nested_virt":     req.NestedVirt,
+		"pr_approval_off": req.PRApprovalOff,
+	}
+}
+
+// checkLaunchRequest は launch_run の入力を handleLaunch と同じ規則で確かめ、
+// 正規化した URL と照合用の参照を返す。承認を作る前に呼ぶ。
+func (s *Server) checkLaunchRequest(req launchRequest) ([]string, []remoteRepoRef, error) {
+	if req.Agent != "" && !validLaunchAgent(req.Agent) {
+		return nil, nil, errors.New("agent の値が不正")
+	}
+	if req.Image != "" && !validLaunchAgent(req.Image) {
+		return nil, nil, errors.New("image の値が不正")
+	}
+	if req.CPUs < 0 || req.CPUs > 64 {
+		return nil, nil, errors.New("cpus の値が不正")
+	}
+	if req.MemMiB < 0 || (req.MemMiB > 0 && req.MemMiB < 256) || req.MemMiB > 262144 {
+		return nil, nil, errors.New("mem_mib の値が不正")
+	}
+	if !validLaunchTools(req.Tools) {
+		return nil, nil, errors.New("tools の値が不正")
+	}
+	if len(req.Allow) > 32 {
+		return nil, nil, errors.New("allow は 32 件までです")
+	}
+	for _, d := range req.Allow {
+		if !validLaunchDomain(d) {
+			return nil, nil, errors.New("allow のドメインが不正: " + d)
+		}
+	}
+	if len(req.URLs) == 0 {
+		return nil, nil, errors.New("リモート URL を 1 つ以上指定してください")
+	}
+	if len(req.URLs) > maxLaunchURLs {
+		return nil, nil, fmt.Errorf("リモート URL は %d 件までです", maxLaunchURLs)
+	}
+	rules, err := s.launchRepoRules()
+	if err != nil {
+		s.logf("remote_repos.allowed_hosts を解釈できない: %v", err)
+		return nil, nil, errors.New("リモートリポジトリの許可ホスト設定が不正")
+	}
+	if len(rules) == 0 {
+		return nil, nil, errors.New("remote_repos.allowed_hosts が空なのでリモートリポジトリを起動できない")
+	}
+	urls := make([]string, 0, len(req.URLs))
+	refs := make([]remoteRepoRef, 0, len(req.URLs))
+	for _, raw := range req.URLs {
+		trimmed, ref, err := validateLaunchURL(raw)
+		if err != nil {
+			return nil, nil, fmt.Errorf("リモート URL が不正: %s: %v", redactRemoteURL(raw), err)
+		}
+		if !remoteRepoAllowed(ref, rules) {
+			return nil, nil, fmt.Errorf("リモート URL は許可されていない: %s", redactRemoteURL(trimmed))
+		}
+		urls = append(urls, trimmed)
+		refs = append(refs, ref)
+	}
+	return urls, refs, nil
+}
+
+// executeLaunch は承認された起動を実行する。handleLaunch の検証より後の手順
+// (launch ID の発行・確保・子プロセスの起動・ログの開始) をなぞる。
+// 承認までの間に設定が変わりうるので、入力は実行時にもう一度確かめる。
+func (s *Server) executeLaunch(req launchRequest) map[string]any {
+	urls, refs, err := s.checkLaunchRequest(req)
+	if err != nil {
+		return map[string]any{"status": mcpStatusError, "error": err.Error()}
+	}
+	launchID, err := newLaunchID()
+	if err != nil {
+		return map[string]any{"status": mcpStatusError, "error": "launch ID を発行できない"}
+	}
+	if !s.reserveLaunch(launchID) {
+		return map[string]any{"status": mcpStatusError, "error": "同時に起動できる件数の上限に達している"}
+	}
+	s.BeginStartupLog(launchID, launchDisplayName(refs[0], launchID))
+	opts := launchOptions{
+		URLs: urls, Agent: req.Agent, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
+		Tools: req.Tools, Allow: req.Allow, LocalHead: req.LocalHead,
+		NestedVirt: req.NestedVirt, PRApprovalOff: req.PRApprovalOff,
+	}
+	output, wait, err := s.launchProcess()(launchID, opts)
+	if err != nil || output == nil || wait == nil {
+		if output != nil {
+			_ = output.Close()
+		}
+		s.failLaunch(launchID, "子プロセスを起動できなかった")
+		s.logf("起動に失敗した (%s)", launchID)
+		return map[string]any{"status": mcpStatusError, "error": "子プロセスを起動できない"}
+	}
+	go s.streamLaunch(launchID, output, wait)
+	return map[string]any{
+		"status":      mcpStatusStarted,
+		"launch_id":   launchID,
+		"startup_url": "/startup/" + url.PathEscape(launchID),
+	}
+}
+
+// executeTerminate は承認されたセッション終了を実行する。実行時にセッションを
+// 引き直し、既に終わっていれば already_finished を返す。終了の送り方は
+// handleSessionTerminate と同じ terminateSession (run の承認コンソールへ quit)。
+func (s *Server) executeTerminate(sessionID string) map[string]any {
+	sess, ok := s.reg.get(sessionID)
+	if !ok {
+		return map[string]any{"status": mcpStatusFinished, "session_id": sessionID}
+	}
+	// 既に終了要求済みなら quit を送り直さず、結果だけ返す。
+	if sess.MarkTerminating() {
+		if err := terminateSession(sess); err != nil {
+			sess.ClearTerminating()
+			s.logf("セッションを終了できない (%s): %v", sess.Name, err)
+			return map[string]any{
+				"status": mcpStatusError, "error": "エージェントを終了できない", "session_id": sessionID,
+			}
+		}
+		s.logf("セッションの終了を要求 (MCP): %s", sess.Name)
+	}
+	return map[string]any{"status": mcpStatusTerminated, "session_id": sessionID}
+}
+
+// ---- 読み取りツール ----
+
+// listSessionsOut は登録中のセッションを名前順に並べて返す。中身はセッション
+// 画面と同じ sessionDetailInfo。
+func (s *Server) listSessionsOut() mcpSessionsOut {
+	sessions := s.reg.list()
+	out := mcpSessionsOut{Sessions: make([]map[string]string, 0, len(sessions))}
+	for _, sess := range sessions {
+		out.Sessions = append(out.Sessions, sessionDetailInfo(sess))
+	}
+	sort.Slice(out.Sessions, func(i, j int) bool {
+		if out.Sessions[i]["name"] != out.Sessions[j]["name"] {
+			return out.Sessions[i]["name"] < out.Sessions[j]["name"]
+		}
+		return out.Sessions[i]["id"] < out.Sessions[j]["id"]
+	})
+	return out
+}
+
+// startupLogOut は起動ログを返す。ログが無い ID は status=unavailable だけを返す。
+func (s *Server) startupLogOut(id string) mcpStartupOut {
+	info := s.startupInfo(id)
+	if info.State == StartupStateUnavailable {
+		return mcpStartupOut{Status: StartupStateUnavailable}
+	}
+	out := mcpStartupOut{
+		Status:     info.State,
+		Log:        info.Log,
+		LaunchID:   info.ID,
+		Name:       info.Name,
+		Error:      info.Error,
+		UpdatedAt:  info.UpdatedAt,
+		SessionURL: info.SessionURL,
+	}
+	if info.SessionExists {
+		if rest, ok := strings.CutPrefix(info.SessionURL, "/sessions/"); ok {
+			if unescaped, err := url.PathUnescape(rest); err == nil {
+				out.SessionID = unescaped
+			}
+		}
+	}
+	return out
+}

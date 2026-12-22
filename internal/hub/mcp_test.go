@@ -1,0 +1,697 @@
+package hub
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/nananek/quagent/internal/config"
+)
+
+// mcpTestServer は MCP のテスト用 hub と、発行済みトークンの平文を返す。
+func mcpTestServer(t *testing.T) (*Server, string) {
+	t.Helper()
+	s := newPasskeyTestServer(t)
+	s.mcpTokensPath = filepath.Join(t.TempDir(), "hub-mcp-tokens.json")
+	store, err := s.loadMCPTokenStore()
+	if err != nil {
+		t.Fatalf("MCP トークンストアを開けない: %v", err)
+	}
+	token, _, err := store.issue("mcp-test")
+	if err != nil {
+		t.Fatalf("MCP トークンを発行できない: %v", err)
+	}
+	return s, token
+}
+
+// bearerTransport はすべてのリクエストに Authorization: Bearer を付ける。
+type bearerTransport struct {
+	token string
+	base  http.RoundTripper
+}
+
+func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	c := r.Clone(r.Context())
+	c.Header.Set("Authorization", "Bearer "+b.token)
+	base := b.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(c)
+}
+
+// connectMCP はテスト用の MCP クライアントで hub の /mcp に繋ぐ。
+func connectMCP(t *testing.T, baseURL, token string) *mcp.ClientSession {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	t.Cleanup(cancel)
+	client := mcp.NewClient(&mcp.Implementation{Name: "hub-test", Version: "0"}, nil)
+	transport := &mcp.StreamableClientTransport{
+		Endpoint:             baseURL + "/mcp",
+		HTTPClient:           &http.Client{Transport: bearerTransport{token: token}},
+		DisableStandaloneSSE: true,
+	}
+	session, err := client.Connect(ctx, transport, nil)
+	if err != nil {
+		t.Fatalf("MCP クライアントを繋げない: %v", err)
+	}
+	t.Cleanup(func() { _ = session.Close() })
+	return session
+}
+
+// callMCPTool はツールを呼ぶ。プロトコル上の失敗はテストを止める。
+func callMCPTool(t *testing.T, session *mcp.ClientSession, name string, args map[string]any) *mcp.CallToolResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("%s の呼び出しが失敗した: %v", name, err)
+	}
+	return res
+}
+
+// mcpStructured は構造化出力を取り出す。ツールがエラーを返していたら止める。
+func mcpStructured(t *testing.T, res *mcp.CallToolResult) map[string]any {
+	t.Helper()
+	if res.IsError {
+		t.Fatalf("ツールがエラーを返した: %v", res.Content)
+	}
+	m, ok := res.StructuredContent.(map[string]any)
+	if !ok {
+		t.Fatalf("構造化出力を読めない: %#v", res.StructuredContent)
+	}
+	return m
+}
+
+// shortenMCPApprovalWait はツール呼び出しの待ち時間を短くする。
+func shortenMCPApprovalWait(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := mcpApprovalWait
+	mcpApprovalWait = d
+	t.Cleanup(func() { mcpApprovalWait = old })
+}
+
+// waitMCPApproval は承認待ちの一覧に現れた MCP の依頼を 1 件返す。
+func waitMCPApproval(t *testing.T, s *Server) approvalView {
+	t.Helper()
+	var view approvalView
+	waitRegistered(t, "MCP の承認依頼", func() bool {
+		for _, v := range s.approvals.list() {
+			if v.Source == approvalSourceMCP {
+				view = v
+				return true
+			}
+		}
+		return false
+	})
+	return view
+}
+
+// postMCP は MCP の initialize を生の HTTP で送る。
+func postMCP(t *testing.T, c *http.Client, base string, headers map[string]string) (*http.Response, string) {
+	t.Helper()
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":` +
+		`{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"raw","version":"0"}}}`
+	req, err := http.NewRequest(http.MethodPost, base+"/mcp", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp, string(b)
+}
+
+// TestMCPRequiresBearerToken は /mcp が Bearer トークンだけを受け付け、運用者の
+// Cookie では入れないこと、逆に MCP のトークンでは Web の API に入れないことを
+// 確かめる。
+func TestMCPRequiresBearerToken(t *testing.T) {
+	s, token := mcpTestServer(t)
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+
+	for _, tc := range []struct {
+		name   string
+		header string
+	}{
+		{"トークンなし", ""},
+		{"壊れたトークン", "Bearer quagent-mcp-garbage"},
+		{"別のスキーム", "Basic " + token},
+		{"空の Bearer", "Bearer "},
+		{"余分な語", "Bearer " + token + " extra"},
+	} {
+		headers := map[string]string{}
+		if tc.header != "" {
+			headers["Authorization"] = tc.header
+		}
+		resp, body := postMCP(t, http.DefaultClient, ts.URL, headers)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s = %d, want 401: %s", tc.name, resp.StatusCode, body)
+		}
+		if got := resp.Header.Get("WWW-Authenticate"); got != "Bearer" {
+			t.Errorf("%s の WWW-Authenticate = %q, want Bearer", tc.name, got)
+		}
+	}
+
+	// 正しいトークンなら initialize が通る。
+	resp, body := postMCP(t, http.DefaultClient, ts.URL, map[string]string{"Authorization": "Bearer " + token})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("正しいトークン = %d, want 200: %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(body, "protocolVersion") {
+		t.Errorf("initialize の応答に protocolVersion が無い: %s", body)
+	}
+
+	// 運用者のログイン Cookie では /mcp に入れない。
+	oc := newJarClient(t)
+	if resp, loginBody := loginWithPassword(t, oc, ts.URL, testOperatorUsername, testOperatorPassword); resp.StatusCode != http.StatusOK {
+		t.Fatalf("password login = %d: %s", resp.StatusCode, loginBody)
+	}
+	if resp, _ := postMCP(t, oc, ts.URL, nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("運用者 Cookie での /mcp = %d, want 401", resp.StatusCode)
+	}
+
+	// 逆向き: MCP のトークンは Web の API では認証にならない。
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/approvals", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	wresp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wresp.Body.Close()
+	if wresp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("MCP トークンでの /api/approvals = %d, want 401", wresp.StatusCode)
+	}
+}
+
+// TestMCPTokenStoreOpenError はストアを開けないとき /mcp が 500 を返すことを
+// 確かめる。
+func TestMCPTokenStoreOpenError(t *testing.T) {
+	s := newPasskeyTestServer(t)
+	path := filepath.Join(t.TempDir(), "hub-mcp-tokens.json")
+	if err := os.WriteFile(path, []byte("{壊れた JSON"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.mcpTokensPath = path
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+
+	resp, body := postMCP(t, http.DefaultClient, ts.URL, map[string]string{"Authorization": "Bearer quagent-mcp-anything"})
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Errorf("壊れたストア = %d, want 500: %s", resp.StatusCode, body)
+	}
+}
+
+// TestMCPToolsAndReadTools はツールの一覧 (6 つ) と、読み取り系のツールの
+// 振る舞い・注釈を確かめる。
+func TestMCPToolsAndReadTools(t *testing.T) {
+	s, token := mcpTestServer(t)
+	beta := mustTestSession(t, "r2", "beta", "/repo/b", "codex")
+	alpha := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	// 名前順に並ぶことを見るため、わざと逆順に登録する。
+	if err := s.reg.add(beta); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reg.add(alpha); err != nil {
+		t.Fatal(err)
+	}
+	s.BeginStartupLog("r2", "beta")
+	s.AppendStartupLog("r2", []byte("cloning repo b\n"))
+
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	toolsRes, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("tools/list が失敗した: %v", err)
+	}
+	want := []string{
+		"get_session", "get_startup_log", "launch_run", "list_sessions", "terminate_session", "wait_approval",
+	}
+	got := make([]string, 0, len(toolsRes.Tools))
+	byName := map[string]*mcp.Tool{}
+	for _, tool := range toolsRes.Tools {
+		got = append(got, tool.Name)
+		byName[tool.Name] = tool
+	}
+	if len(got) != len(want) {
+		t.Fatalf("ツールの数 = %d (%v), want %d", len(got), got, len(want))
+	}
+	for _, name := range want {
+		if byName[name] == nil {
+			t.Errorf("ツール %q が無い (一覧: %v)", name, got)
+		}
+	}
+
+	// 注釈: 読み取り系は read-only、terminate_session は破壊的、launch_run は
+	// どちらも付けない。
+	for _, name := range []string{"list_sessions", "get_session", "get_startup_log", "wait_approval"} {
+		tool := byName[name]
+		if tool == nil {
+			continue
+		}
+		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+			t.Errorf("%s に readOnlyHint が無い: %+v", name, tool.Annotations)
+		}
+	}
+	if tool := byName["terminate_session"]; tool != nil {
+		if tool.Annotations == nil || tool.Annotations.DestructiveHint == nil || !*tool.Annotations.DestructiveHint {
+			t.Errorf("terminate_session に destructiveHint が無い: %+v", tool.Annotations)
+		}
+		if tool.Annotations.ReadOnlyHint {
+			t.Error("terminate_session が readOnlyHint になっている")
+		}
+	}
+	if tool := byName["launch_run"]; tool != nil {
+		if tool.Annotations != nil && (tool.Annotations.ReadOnlyHint || tool.Annotations.DestructiveHint != nil) {
+			t.Errorf("launch_run に注釈が付いている: %+v", tool.Annotations)
+		}
+	}
+
+	// launch_run の入力は launchRequest と同じ JSON 項目名で、urls だけが必須。
+	if tool := byName["launch_run"]; tool != nil {
+		schema, ok := tool.InputSchema.(map[string]any)
+		if !ok {
+			t.Fatalf("launch_run の入力スキーマが読めない: %#v", tool.InputSchema)
+		}
+		props, _ := schema["properties"].(map[string]any)
+		wantFields := launchRequestJSONFields(t)
+		for name := range wantFields {
+			if props[name] == nil {
+				t.Errorf("launch_run の入力に %q が無い (schema: %v)", name, props)
+			}
+		}
+		for name := range props {
+			if !wantFields[name] {
+				t.Errorf("launch_run の入力に余計な項目 %q がある", name)
+			}
+		}
+		required := map[string]bool{}
+		switch rs := schema["required"].(type) {
+		case []any:
+			for _, r := range rs {
+				if s, ok := r.(string); ok {
+					required[s] = true
+				}
+			}
+		case []string:
+			for _, s := range rs {
+				required[s] = true
+			}
+		}
+		if !required["urls"] {
+			t.Errorf("urls が必須になっていない: %v", schema["required"])
+		}
+		if len(required) != 1 {
+			t.Errorf("urls 以外も必須になっている: %v", schema["required"])
+		}
+	}
+
+	// list_sessions は名前順で、セッション画面と同じ形を返す。
+	list := mcpStructured(t, callMCPTool(t, session, "list_sessions", nil))
+	sessions, ok := list["sessions"].([]any)
+	if !ok || len(sessions) != 2 {
+		t.Fatalf("list_sessions = %v, want 2 件", list)
+	}
+	first, _ := sessions[0].(map[string]any)
+	second, _ := sessions[1].(map[string]any)
+	if first["name"] != "alpha" || second["name"] != "beta" {
+		t.Errorf("並び順 = %v, %v, want alpha, beta", first["name"], second["name"])
+	}
+	if first["id"] != "r1" || first["repo"] != "/repo/a" || first["agent"] != "opencode" {
+		t.Errorf("alpha の情報が不正: %v", first)
+	}
+	if first["state"] == "" || first["started_at"] == "" || first["hub_version"] == "" {
+		t.Errorf("alpha の項目が足りない: %v", first)
+	}
+
+	// get_session は 1 件の詳細を返し、未知の ID はエラー。
+	detail := mcpStructured(t, callMCPTool(t, session, "get_session", map[string]any{"id": "r2"}))
+	if detail["id"] != "r2" || detail["name"] != "beta" || detail["repo"] != "/repo/b" {
+		t.Errorf("get_session = %v", detail)
+	}
+	if res := callMCPTool(t, session, "get_session", map[string]any{"id": "nope"}); !res.IsError {
+		t.Errorf("未知の ID の get_session がエラーにならない: %#v", res.StructuredContent)
+	}
+
+	// get_startup_log は起動ログを返し、未知の ID は unavailable。
+	log := mcpStructured(t, callMCPTool(t, session, "get_startup_log", map[string]any{"id": "r2"}))
+	if log["status"] != StartupStateStarting {
+		t.Errorf("get_startup_log の status = %v, want starting", log["status"])
+	}
+	if text, _ := log["log"].(string); !strings.Contains(text, "cloning repo b") {
+		t.Errorf("get_startup_log の log = %q", log["log"])
+	}
+	if log["session_id"] != "r2" || log["name"] != "beta" {
+		t.Errorf("get_startup_log の付帯情報 = %v", log)
+	}
+	unknown := mcpStructured(t, callMCPTool(t, session, "get_startup_log", map[string]any{"id": "unknown-id"}))
+	if unknown["status"] != StartupStateUnavailable {
+		t.Errorf("未知の ID の get_startup_log = %v, want unavailable", unknown)
+	}
+	if v, ok := unknown["log"]; ok && v != "" {
+		t.Errorf("未知の ID にログが付いている: %v", unknown)
+	}
+}
+
+// launchRequestJSONFields は launchRequest の JSON 項目名の集合を返す。
+func launchRequestJSONFields(t *testing.T) map[string]bool {
+	t.Helper()
+	typ := reflect.TypeOf(launchRequest{})
+	out := map[string]bool{}
+	for i := 0; i < typ.NumField(); i++ {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		if name == "" || name == "-" {
+			continue
+		}
+		out[name] = true
+	}
+	return out
+}
+
+// mcpLaunchTestServer は起動ツール用に、許可ホストと偽の子プロセス起動を
+// 仕込んだ hub を作る。
+func mcpLaunchTestServer(t *testing.T) (*Server, string, *fakeLaunchProcess) {
+	t.Helper()
+	s, token := mcpTestServer(t)
+	s.cfg.RemoteRepos = &config.RemoteReposPolicy{AllowedHosts: []string{"github.com"}}
+	fake := &fakeLaunchProcess{}
+	s.cfg.LaunchProcess = fake.start
+	return s, token, fake
+}
+
+// TestMCPLaunchRunRejectsInvalidInput は入力の検証が承認より先に行われ、
+// 承認待ちが作られないことを確かめる。
+func TestMCPLaunchRunRejectsInvalidInput(t *testing.T) {
+	s, token, fake := mcpLaunchTestServer(t)
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"URL なし", map[string]any{"urls": []string{}}},
+		{"許可されていないホスト", map[string]any{"urls": []string{"https://evil.example.com/org/repo.git"}}},
+		{"壊れた URL", map[string]any{"urls": []string{"https://github.com/org/repo.git?token=1"}}},
+		{"agent が不正", map[string]any{"urls": []string{"https://github.com/org/repo.git"}, "agent": "bad agent"}},
+		{"cpus が範囲外", map[string]any{"urls": []string{"https://github.com/org/repo.git"}, "cpus": 999}},
+	} {
+		res := callMCPTool(t, session, "launch_run", tc.args)
+		if !res.IsError {
+			t.Errorf("%s: エラーにならなかった: %#v", tc.name, res.StructuredContent)
+		}
+		if list := s.approvals.list(); len(list) != 0 {
+			t.Errorf("%s: 承認待ちが作られた: %+v", tc.name, list)
+		}
+	}
+	if fake.calls.Load() != 0 {
+		t.Errorf("起動が呼ばれた: %d 回", fake.calls.Load())
+	}
+}
+
+// TestMCPLaunchRunDenied は拒否された起動が実行されないことを確かめる。
+func TestMCPLaunchRunDenied(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	shortenMCPApprovalWait(t, 5*time.Second)
+	s, token, fake := mcpLaunchTestServer(t)
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	result := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result <- callMCPTool(t, session, "launch_run", map[string]any{
+			"urls":  []string{"https://github.com/org/repo.git"},
+			"agent": "opencode",
+		})
+	}()
+
+	view := waitMCPApproval(t, s)
+	if view.Kind != "mcp_launch" {
+		t.Errorf("kind = %q, want mcp_launch", view.Kind)
+	}
+	summary, _ := view.Summary["summary"].(string)
+	if !strings.Contains(summary, "github.com/org/repo") || !strings.Contains(summary, "agent=opencode") {
+		t.Errorf("承認の概要が不正: %q", summary)
+	}
+	detail, _ := view.Summary["detail"].(map[string]any)
+	if detail["agent"] != "opencode" || detail["local_head"] != false {
+		t.Errorf("承認の詳細が不正: %v", detail)
+	}
+	if detail["urls"] == nil {
+		t.Errorf("承認の詳細に urls が無い: %v", detail)
+	}
+	if view.Summary["token_name"] != "mcp-test" {
+		t.Errorf("token_name = %v, want mcp-test", view.Summary["token_name"])
+	}
+
+	if !s.approvals.decideMCP(view.ID, approvalDecidedByWeb, false) {
+		t.Fatal("拒否の判断が通らない")
+	}
+	out := mcpStructured(t, <-result)
+	if out["status"] != mcpStatusDenied || out["approval_id"] != view.ID {
+		t.Errorf("拒否の結果 = %v", out)
+	}
+	if fake.calls.Load() != 0 {
+		t.Errorf("拒否されたのに起動が呼ばれた: %d 回", fake.calls.Load())
+	}
+	s.startupMu.Lock()
+	entries := len(s.startups)
+	s.startupMu.Unlock()
+	if entries != 0 {
+		t.Errorf("拒否されたのに起動ログができた: %d 件", entries)
+	}
+}
+
+// TestMCPLaunchRunPendingThenApproved は、ツール呼び出しが先に pending を返し、
+// あとから承認されると実行されて wait_approval が結果を返すことを確かめる。
+func TestMCPLaunchRunPendingThenApproved(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	shortenMCPApprovalWait(t, 200*time.Millisecond)
+	s, token, fake := mcpLaunchTestServer(t)
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	// 判断を待たずに呼ぶと、待ち時間の後に pending が返る。
+	out := mcpStructured(t, callMCPTool(t, session, "launch_run", map[string]any{
+		"urls":       []string{"https://github.com/org/repo.git"},
+		"mem_mib":    512,
+		"local_head": true,
+	}))
+	if out["status"] != mcpStatusPending {
+		t.Fatalf("1 回目の結果 = %v, want pending", out)
+	}
+	approvalID, _ := out["approval_id"].(string)
+	if approvalID == "" {
+		t.Fatalf("approval_id が無い: %v", out)
+	}
+	view := waitMCPApproval(t, s)
+	if view.ID != approvalID {
+		t.Fatalf("承認の ID = %q, want %q", view.ID, approvalID)
+	}
+	if fake.calls.Load() != 0 {
+		t.Fatalf("承認前に起動が呼ばれた: %d 回", fake.calls.Load())
+	}
+
+	// あとから許可すると、待ち続けていた goroutine が実行する。
+	if !s.approvals.decideMCP(approvalID, approvalDecidedByWeb, true) {
+		t.Fatal("許可の判断が通らない")
+	}
+	waitRegistered(t, "偽の起動", func() bool { return fake.calls.Load() == 1 })
+
+	res := mcpStructured(t, callMCPTool(t, session, "wait_approval", map[string]any{"approval_id": approvalID}))
+	if res["status"] != mcpStatusStarted {
+		t.Fatalf("wait_approval の結果 = %v, want started", res)
+	}
+	launchID, _ := res["launch_id"].(string)
+	if launchID == "" || !strings.HasPrefix(launchID, launchIDPrefix) {
+		t.Errorf("launch_id が不正: %v", res["launch_id"])
+	}
+	if res["startup_url"] != "/startup/"+launchID {
+		t.Errorf("startup_url = %v, want /startup/%s", res["startup_url"], launchID)
+	}
+	if fake.calls.Load() != 1 {
+		t.Errorf("起動の回数 = %d, want 1", fake.calls.Load())
+	}
+	if len(fake.lastOpts.URLs) != 1 || fake.lastOpts.URLs[0] != "https://github.com/org/repo.git" {
+		t.Errorf("起動に渡した URL = %v", fake.lastOpts.URLs)
+	}
+	if fake.lastOpts.MemMiB != 512 || !fake.lastOpts.LocalHead {
+		t.Errorf("起動に渡した選択肢 = %+v", fake.lastOpts)
+	}
+
+	// 起動ログの entry ができている (偽の子プロセスはすぐ終わるので失敗になる)。
+	waitRegistered(t, "起動ログ", func() bool {
+		return s.startupInfo(launchID).State != StartupStateUnavailable
+	})
+	if got := s.startupInfo(launchID).State; got != StartupStateFailed {
+		t.Errorf("起動ログの状態 = %q, want failed (偽の子プロセスは登録前に終わる)", got)
+	}
+}
+
+// TestMCPTerminateSessionApproved は承認されたセッション終了が quit を送り、
+// 結果が terminated になることを確かめる。
+func TestMCPTerminateSessionApproved(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	shortenMCPApprovalWait(t, 5*time.Second)
+	s, token := mcpTestServer(t)
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	ch := fakeConsole(t, sess)
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	// 未知のセッションは承認を作らずにエラー。
+	if res := callMCPTool(t, session, "terminate_session", map[string]any{"id": "nope"}); !res.IsError {
+		t.Errorf("未知のセッションの terminate_session がエラーにならない")
+	}
+	if list := s.approvals.list(); len(list) != 0 {
+		t.Errorf("未知のセッションで承認待ちが作られた: %+v", list)
+	}
+
+	result := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result <- callMCPTool(t, session, "terminate_session", map[string]any{"id": "r1"})
+	}()
+	view := waitMCPApproval(t, s)
+	if view.Kind != "mcp_terminate" {
+		t.Errorf("kind = %q, want mcp_terminate", view.Kind)
+	}
+	summary, _ := view.Summary["summary"].(string)
+	if !strings.Contains(summary, "alpha") || !strings.Contains(summary, "/repo/a") {
+		t.Errorf("承認の概要が不正: %q", summary)
+	}
+	if !s.approvals.decideMCP(view.ID, approvalDecidedByWeb, true) {
+		t.Fatal("許可の判断が通らない")
+	}
+	out := mcpStructured(t, <-result)
+	if out["status"] != mcpStatusTerminated || out["session_id"] != "r1" {
+		t.Errorf("終了の結果 = %v", out)
+	}
+	select {
+	case m := <-ch:
+		if m.Type != "quit" {
+			t.Errorf("送られたメッセージ = %+v, want quit", m)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("quit が送られない")
+	}
+}
+
+// TestMCPTerminateSessionAlreadyFinished は、承認が届く前にセッションが
+// 消えていたら already_finished を返すことを確かめる。
+func TestMCPTerminateSessionAlreadyFinished(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	s, token := mcpTestServer(t)
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	ch := fakeConsole(t, sess)
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	// 承認依頼だけを作り、セッションを先に外してから許可する。
+	pending := s.beginMCPApproval(mcpActionTerminate, "mcp-test", "セッションの終了: alpha (/repo/a)", nil)
+	id := pending.ID()
+	o := s.newMCPOutcome(id)
+	go func() {
+		<-pending.Done()
+		s.resolveMCPOutcome(o, s.executeTerminate("r1"))
+	}()
+	s.reg.remove("r1")
+	if !s.approvals.decideMCP(id, approvalDecidedByWeb, true) {
+		t.Fatal("許可の判断が通らない")
+	}
+	out := mcpStructured(t, callMCPTool(t, session, "wait_approval", map[string]any{"approval_id": id}))
+	if out["status"] != mcpStatusFinished || out["session_id"] != "r1" {
+		t.Errorf("結果 = %v, want already_finished", out)
+	}
+	select {
+	case m := <-ch:
+		t.Errorf("終了済みのセッションに %+v が送られた", m)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TestMCPWaitApprovalUnknown は、知らない承認 ID が unknown になり、一覧に
+// 残っている依頼は pending になることを確かめる。
+func TestMCPWaitApprovalUnknown(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	s, token := mcpTestServer(t)
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	out := mcpStructured(t, callMCPTool(t, session, "wait_approval", map[string]any{"approval_id": "mcp:unknown"}))
+	if out["status"] != mcpStatusUnknown {
+		t.Errorf("知らない ID の wait_approval = %v, want unknown", out)
+	}
+
+	// 一覧に残っている依頼 (結果の入れ物が無い) は pending。
+	pending := s.beginMCPApproval(mcpActionLaunch, "mcp-test", "run の起動: github.com/org/repo (agent=opencode)", nil)
+	out = mcpStructured(t, callMCPTool(t, session, "wait_approval", map[string]any{"approval_id": pending.ID()}))
+	if out["status"] != mcpStatusPending || out["approval_id"] != pending.ID() {
+		t.Errorf("保留中の ID の wait_approval = %v, want pending", out)
+	}
+	s.approvals.decideMCP(pending.ID(), approvalDecidedByWeb, false)
+}
+
+// TestMCPApprovalCreatedHook は承認依頼を作るたびにフックが 1 回ずつ呼ばれ、
+// 作った依頼の写しが渡ることを確かめる。
+func TestMCPApprovalCreatedHook(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	s, _ := mcpTestServer(t)
+	var views []approvalView
+	s.mcpApprovalCreated = func(v approvalView) { views = append(views, v) }
+
+	first := s.beginMCPApproval(mcpActionLaunch, "token-a", "run の起動: github.com/org/repo (agent=opencode)",
+		map[string]any{"urls": []string{"https://github.com/org/repo.git"}})
+	second := s.beginMCPApproval(mcpActionTerminate, "token-b", "セッションの終了: alpha (/repo/a)", nil)
+
+	if len(views) != 2 {
+		t.Fatalf("フックの回数 = %d, want 2", len(views))
+	}
+	if views[0].ID != first.ID() || views[0].Kind != "mcp_launch" || views[0].Source != approvalSourceMCP {
+		t.Errorf("1 回目の写しが不正: %+v", views[0])
+	}
+	if views[0].Summary["token_name"] != "token-a" || views[0].Deadline == "" {
+		t.Errorf("1 回目の summary が不正: %v", views[0].Summary)
+	}
+	if views[1].ID != second.ID() || views[1].Kind != "mcp_terminate" {
+		t.Errorf("2 回目の写しが不正: %+v", views[1])
+	}
+	s.approvals.decideMCP(first.ID(), approvalDecidedByWeb, false)
+	s.approvals.decideMCP(second.ID(), approvalDecidedByWeb, false)
+}

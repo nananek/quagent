@@ -280,6 +280,18 @@ func (s *Server) handleStartupAPI(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, s.startupInfo(id))
 }
 
+// handleStartupShortPage は /startup/<ID> を起動ログ画面へ渡す。通常の画面は
+// /sessions/<ID>/startup で、MCP の launch_run が返す URL をそのまま開けるよう
+// 短い別名を用意する。
+func (s *Server) handleStartupShortPage(w http.ResponseWriter, r *http.Request) {
+	id, err := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/startup/"))
+	if err != nil || !validStartupID(id) || strings.ContainsRune(id, '/') {
+		http.NotFound(w, r)
+		return
+	}
+	s.renderStartupPage(w, r, id)
+}
+
 // renderStartupPage は起動ログの画面を返す。ログの有無や状態は JS が
 // /api/startup/<ID> から読む (古い run でログが無くても「ログなし」を出す)。
 func (s *Server) renderStartupPage(w http.ResponseWriter, r *http.Request, id string) {
