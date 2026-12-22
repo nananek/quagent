@@ -31,6 +31,12 @@ ExecStart=%h/.local/bin/quagent hub
 Restart=on-failure
 RestartSec=5
 
+# hub の再起動や停止で、起動済みの run を巻き込まない。run は hub の子
+# プロセスとして起動されるが、hub とは独立に動き続けるものなので、
+# 止めるのは hub 本体だけにする (既定の control-group では cgroup ごと
+# 終了され、run の VM まで落ちる)。
+KillMode=process
+
 # hub が触るのは ~/.config (設定) と ~/.local/state (hub.sock) だけ。
 # tmux の socket (/tmp/tmux-<uid>) を run と共有するため PrivateTmp は使わず、
 # ~/.local/state を書くため ProtectHome も無効のままにする。
