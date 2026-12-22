@@ -2,6 +2,7 @@ package pr
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -684,5 +685,69 @@ func TestGitIOSafetyConfigWinsOverGitConfig(t *testing.T) {
 		if got != want {
 			t.Errorf("%s = %q, want %q", key, got, want)
 		}
+	}
+}
+
+// TestPublishBranchUsage は結果にブランチの使用状況 (使った数・上限・残り)
+// が入り、上限到達時は専用のエラーと残り 0 が返ることを確かめる。
+func TestPublishBranchUsage(t *testing.T) {
+	f := newFixture(t)
+	run(t, f.guest, "git", "switch", "-q", "-c", "feature")
+	commit(t, f.guest, "a.txt", "a\n")
+
+	// 失敗した依頼でも使用状況が返る (まだ 0 本)。
+	res, err := f.p.Publish(Request{Branch: "feature", Title: "t", Body: ""})
+	if err == nil {
+		t.Fatal("空の本文が通った")
+	}
+	if res.BranchesUsed != 0 || res.BranchesLimit != maxBranches || res.BranchesRemaining != maxBranches {
+		t.Errorf("失敗時の使用状況 = used %d, limit %d, remaining %d", res.BranchesUsed, res.BranchesLimit, res.BranchesRemaining)
+	}
+
+	// 1 本目。
+	res, err = f.p.Publish(Request{Branch: "feature", Title: "t", Body: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.BranchesUsed != 1 || res.BranchesRemaining != maxBranches-1 {
+		t.Errorf("1 本目の使用状況 = used %d, remaining %d", res.BranchesUsed, res.BranchesRemaining)
+	}
+
+	// 同じブランチの更新では増えない。
+	res, err = f.p.Publish(Request{Branch: "feature", Title: "t", Body: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.BranchesUsed != 1 {
+		t.Errorf("更新で使用数が増えた: %d", res.BranchesUsed)
+	}
+
+	// 上限まで埋める。
+	for i := 1; i < maxBranches; i++ {
+		b := fmt.Sprintf("b%d", i)
+		run(t, f.guest, "git", "switch", "-q", "-c", b, "feature")
+		res, err = f.p.Publish(Request{Branch: b, Title: "t", Body: "b"})
+		if err != nil {
+			t.Fatalf("%s: %v", b, err)
+		}
+	}
+	if res.BranchesUsed != maxBranches || res.BranchesRemaining != 0 {
+		t.Errorf("上限到達時の使用状況 = used %d, remaining %d", res.BranchesUsed, res.BranchesRemaining)
+	}
+
+	// 上限を超える新しいブランチは専用のエラーで、残り 0 が一緒に返る。
+	run(t, f.guest, "git", "switch", "-q", "-c", "overflow", "feature")
+	res, err = f.p.Publish(Request{Branch: "overflow", Title: "t", Body: "b"})
+	var limitErr *BranchLimitError
+	if !errors.As(err, &limitErr) {
+		t.Fatalf("上限エラーが BranchLimitError でない: %v", err)
+	}
+	if res.BranchesUsed != maxBranches || res.BranchesRemaining != 0 {
+		t.Errorf("上限エラー時の使用状況 = used %d, remaining %d", res.BranchesUsed, res.BranchesRemaining)
+	}
+
+	// 上限に達していても既存ブランチの更新はできる。
+	if _, err := f.p.Publish(Request{Branch: "feature", Title: "t", Body: "b"}); err != nil {
+		t.Errorf("上限後の既存ブランチ更新が失敗: %v", err)
 	}
 }
