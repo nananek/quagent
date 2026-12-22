@@ -55,13 +55,15 @@ func queryTerminalTheme() string {
 		return ""
 	}
 	defer func() { _ = term.Restore(fd, old) }()
-	if _, err := os.Stdout.WriteString("\x1b]11;?\x1b\\"); err != nil {
-		return ""
-	}
+	// 応答を読む期限を先に設定する。期限を設定できない端末では問い合わせ自体を
+	// 送らない。送ってから読めないと、遅れて届いた応答が端末に残ってしまう。
 	if err := os.Stdin.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
 		return ""
 	}
 	defer func() { _ = os.Stdin.SetReadDeadline(time.Time{}) }()
+	if _, err := os.Stdout.WriteString("\x1b]11;?\x1b\\"); err != nil {
+		return ""
+	}
 	var buf []byte
 	tmp := make([]byte, 64)
 	for len(buf) < 256 {
