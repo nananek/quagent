@@ -8,12 +8,14 @@ package hub
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nananek/quagent/internal/config"
 	"github.com/nananek/quagent/internal/paths"
 )
 
@@ -40,7 +42,13 @@ type Config struct {
 	// Operator はパスワードログインに使う運用者の認証情報。PasswordHash が空なら
 	// パスワードログインの経路は開かない。
 	Operator OperatorAuth
-	Logger   func(string)
+	// RemoteRepos はリモートリポジトリから run を起動するときの許可ホスト。
+	// nil または AllowedHosts が空なら起動を拒否する。
+	RemoteRepos *config.RemoteReposPolicy
+	// LaunchProcess は run の子プロセスを起動する。nil なら同じ実行ファイルを
+	// quagent run --remote-repo ... で起動する既定実装を使う (テスト用の差し替え)。
+	LaunchProcess func(launchID string, urls []string, agent string) (output io.ReadCloser, wait func() error, err error)
+	Logger        func(string)
 	// DiscoverInterval は run の state (RunsDir) を走査して socket を再発見する
 	// 間隔。0 なら既定値 (console.sock の再接続と同じ 2 秒) を使う。
 	DiscoverInterval time.Duration
@@ -70,6 +78,9 @@ type Server struct {
 	// 起動ログは hub のメモリに保持する (登録が届く前に読めるように)。
 	startupMu sync.Mutex
 	startups  map[string]*startupEntry
+
+	// 起動中の launch と launch ID -> セッション ID の別名。
+	launches *launchTracker
 
 	limits      *rateLimiter
 	loginLimits *rateLimiter
@@ -102,6 +113,7 @@ func New(cfg Config) *Server {
 		viewers:          map[string]int{},
 		terminalLeases:   map[string]*terminalLease{},
 		startups:         map[string]*startupEntry{},
+		launches:         newLaunchTracker(),
 		limits:           newRateLimiter(),
 		loginLimits:      newRateLimiterWith(passwordLoginWindow, passwordLoginMaxFails),
 		allowedHosts:     map[string]bool{},
@@ -231,6 +243,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/sessions/", s.handleSessionAPI)
 	mux.HandleFunc("/api/session/", s.handleSessionAPI)
 	mux.HandleFunc("/api/startup/", s.handleStartupAPI)
+	mux.HandleFunc("/api/launch", s.handleLaunch)
 	mux.HandleFunc("/api/terminal", s.handleTerminal)
 	mux.HandleFunc("/api/console", s.handleConsole)
 	mux.HandleFunc("/api/webauthn/login/begin", s.handleLoginBegin)

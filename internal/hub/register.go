@@ -62,6 +62,8 @@ type registerMsg struct {
 	// Instance は run プロセスの識別子。run が hub へ dial する経路と hub が
 	// run の socket へ接続する経路の両方で同じ値を送り、二重登録を防ぐ。
 	Instance string `json:"instance,omitempty"`
+	// LaunchID は hub がこの run を起動したときの launch ID。古い run は送らない。
+	LaunchID string `json:"launch_id,omitempty"`
 }
 
 type registerReply struct {
@@ -83,6 +85,7 @@ type Request struct {
 	ThemeFile string
 	Version   int    // 登録プロトコルの版数 (古い run は 0 のまま送る)
 	Instance  string // run プロセスの識別子 (同じ run の二重接続を識別する)
+	LaunchID  string // hub が起動した launch の ID (古い run は空)
 }
 
 // Registration は run から hub への登録。Close するまで (接続を保持する間) 有効。
@@ -149,6 +152,7 @@ func Register(sock string, req Request, timeout time.Duration) (*Registration, e
 		Type: "register", ID: req.ID, Name: req.Name, Repo: req.Repo,
 		Agent: req.Agent, Session: req.Session, Console: req.Console,
 		ThemeFile: req.ThemeFile, Version: req.Version, Instance: req.Instance,
+		LaunchID: req.LaunchID,
 	}
 	if err := enc.Encode(msg); err != nil {
 		c.Close()
@@ -265,6 +269,10 @@ func (s *Server) handleRegister(c net.Conn) {
 	}
 	// hub 側で起動ログを記録していたセッションが登録されたら、起動成功として
 	// running へ遷移させる (起動ログ画面はこれを監視してセッション画面へ移る)。
+	// hub が起動した run なら launch ID のログをセッション ID のキーへ移す。
+	if m.LaunchID != "" && validStartupID(m.LaunchID) {
+		s.noteLaunchRegistration(m.LaunchID, actual.ID)
+	}
 	s.FinishStartupLog(actual.ID)
 	defer func() {
 		if actual.releaseConn() {

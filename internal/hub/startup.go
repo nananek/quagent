@@ -161,6 +161,13 @@ func (s *Server) FailStartupLog(id, reason string) {
 // startupInfo は API 用のスナップショットを返す。ログが無い ID でもエラーに
 // せず unavailable を返し、古い run のセッションはそのまま操作できる。
 func (s *Server) startupInfo(id string) startupInfo {
+	// hub が起動した run は launch ID からセッション ID へ移したログを別名で引く。
+	aliasID := id
+	hasAlias := false
+	if target, ok := s.launchAlias(id); ok {
+		aliasID = target
+		hasAlias = true
+	}
 	s.startupMu.Lock()
 	var e startupEntry
 	found := false
@@ -168,6 +175,12 @@ func (s *Server) startupInfo(id string) startupInfo {
 		e = *cur
 		e.log = append([]byte(nil), cur.log...)
 		found = true
+	} else if hasAlias {
+		if cur := s.startups[aliasID]; cur != nil {
+			e = *cur
+			e.log = append([]byte(nil), cur.log...)
+			found = true
+		}
 	}
 	s.startupMu.Unlock()
 
@@ -187,9 +200,15 @@ func (s *Server) startupInfo(id string) startupInfo {
 			info.UpdatedAt = e.updated.UTC().Format(time.RFC3339Nano)
 		}
 	}
-	if sess, ok := s.reg.get(id); ok {
+	sessionID := id
+	sess, ok := s.reg.get(id)
+	if !ok && hasAlias {
+		sessionID = aliasID
+		sess, ok = s.reg.get(aliasID)
+	}
+	if ok {
 		info.SessionExists = true
-		info.SessionURL = "/sessions/" + url.PathEscape(id)
+		info.SessionURL = "/sessions/" + url.PathEscape(sessionID)
 		if info.Name == "" {
 			info.Name = sess.Name
 		}
@@ -199,8 +218,17 @@ func (s *Server) startupInfo(id string) startupInfo {
 
 // startupDisplayName は起動ログ画面の見出しに使う名前を返す。
 func (s *Server) startupDisplayName(id string) string {
+	target := id
+	if t, ok := s.launchAlias(id); ok {
+		target = t
+	}
 	if sess, ok := s.reg.get(id); ok {
 		return sess.Name
+	}
+	if target != id {
+		if sess, ok := s.reg.get(target); ok {
+			return sess.Name
+		}
 	}
 	s.startupMu.Lock()
 	defer s.startupMu.Unlock()
@@ -209,6 +237,14 @@ func (s *Server) startupDisplayName(id string) string {
 			return e.name
 		}
 		return id
+	}
+	if target != id {
+		if e := s.startups[target]; e != nil {
+			if e.name != "" {
+				return e.name
+			}
+			return id
+		}
 	}
 	return id
 }
