@@ -44,6 +44,17 @@ func (t repoTarget) DisplayName() string {
 	return repoDisplayName(t.Host)
 }
 
+// hubRepoDisplay は hub への登録に載せる表示用リポジトリ文字列を組み立てる。
+// hub の画面 (一覧・操作画面) にそのまま出る値なので、ホスト側パスではなく
+// DisplayName (origin の URL、取れなければディレクトリ名) を使う。
+func hubRepoDisplay(targets []repoTarget) string {
+	names := make([]string, len(targets))
+	for i, t := range targets {
+		names[i] = t.DisplayName()
+	}
+	return strings.Join(names, ", ")
+}
+
 // repoInputs は --repo の指定をまとめる。どちらも空ならカレントディレクトリ。
 func (o runOpts) repoInputs() []string {
 	if len(o.Repos) > 0 {

@@ -136,3 +136,30 @@ func TestNormalizeRepoRef(t *testing.T) {
 		}
 	}
 }
+
+func TestHubRepoDisplay(t *testing.T) {
+	base := t.TempDir()
+
+	// origin がある場合は、資格情報を除いた origin の URL を表示する。
+	repo := filepath.Join(base, "myrepo")
+	initRepoAt(t, repo)
+	gitT(t, repo, "remote", "add", "origin", "https://user:secret@example.com/org/myrepo.git")
+	if got := hubRepoDisplay([]repoTarget{{Host: repo, Name: "myrepo"}}); got != "https://example.com/org/myrepo.git" {
+		t.Errorf("origin あり: got %q", got)
+	}
+
+	// origin が無い場合はディレクトリ名へ落とす (ホスト側パスは出さない)。
+	plain := filepath.Join(base, "plainrepo")
+	if err := os.MkdirAll(plain, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := hubRepoDisplay([]repoTarget{{Host: plain, Name: "plainrepo"}}); got != "plainrepo" {
+		t.Errorf("origin なし: got %q", got)
+	}
+
+	// リモートスポーンは RemoteURL をそのまま使う。
+	remote := repoTarget{Host: filepath.Join(base, "tmp"), Name: "r", RemoteURL: "https://example.com/org/r.git"}
+	if got := hubRepoDisplay([]repoTarget{remote}); got != "https://example.com/org/r.git" {
+		t.Errorf("remote: got %q", got)
+	}
+}

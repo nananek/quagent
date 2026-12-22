@@ -1120,7 +1120,7 @@ runcmd:
 	// 自身の state に socket を置くので、後から起動した hub が状態を走査して
 	// 能動的に接続してくる (hub の再起動で orphan にならない)。
 	if o.Hub {
-		req := hubRequest(session, work, repoName, repoLabel, o.Agent, themeFile, hub.NewInstanceID())
+		req := hubRequest(session, work, repoName, hubRepoDisplay(targets), o.Agent, themeFile, hub.NewInstanceID())
 		runSrv, err := hub.ListenRun(paths.RunSocket(work), req, func(s string) { logf("%s", s) })
 		if err != nil {
 			logf("hub 用の待ち受け socket を作れない: %v", err)
