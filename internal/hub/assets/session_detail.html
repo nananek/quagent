@@ -47,7 +47,7 @@
       <section class="op-section" aria-labelledby="actions-title">
         <h2 id="actions-title">操作</h2>
         <div id="detail-actions">
-          <a class="primary-link" href="/session/{{.ID}}">端末を開く</a>
+          {{if ne .Agent "remote"}}<a class="primary-link" href="/session/{{.ID}}">端末を開く</a>{{end}}
           <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}" aria-haspopup="dialog">エージェントを終了</button>
         </div>
         <p id="terminate-status" class="login-status" role="status" aria-live="polite"></p>
@@ -55,14 +55,16 @@
       {{if eq .Agent "remote"}}
       <section class="op-section" id="remote-agent-section" aria-labelledby="remote-title">
         <h2 id="remote-title">remote agent</h2>
-        <p class="reason">remote agent セッションは Tailscale 経由の SSH で外部エージェントから操作します。このページでは承認パネルと接続情報を扱い、状態表示と SSH 履歴は既存の端末画面で確認できます。</p>
+        <p class="reason">remote agent セッションは Tailscale 経由の SSH で外部エージェントから操作します。このページでは承認パネルと接続情報、SSH コマンド履歴を扱います。</p>
         <dl id="remote-fields" hidden>
           <dt>ノード</dt><dd id="remote-hostname"></dd>
           <dt>DNS</dt><dd id="remote-dns"></dd>
           <dt>IP</dt><dd id="remote-ips"></dd>
           <dt>SSH</dt><dd id="remote-ssh"></dd>
         </dl>
-        <p class="op-link"><a href="/session/{{.ID}}">remote agent の状態画面 (端末) を開く</a></p>
+        <h3 id="remote-history-title">SSH コマンド履歴</h3>
+        <p id="remote-history-status" class="reason" role="status">履歴を読み込んでいます…</p>
+        <ol id="remote-history" class="remote-history"></ol>
       </section>
       {{else}}
       <section class="op-section" id="terminal-section" aria-labelledby="terminal-title">
