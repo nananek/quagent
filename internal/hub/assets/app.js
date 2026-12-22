@@ -1634,10 +1634,9 @@
     const cancelBtn = document.getElementById("launch-cancel");
     const presetsEl = document.getElementById("launch-presets");
     const allowedEl = document.getElementById("launch-allowed");
-    const toolsEl = document.getElementById("launch-tools");
-    const toolsCustomWrap = document.getElementById("launch-tools-custom-wrap");
     let busy = false;
     let optionsLoaded = false;
+    let toolsAvailable = false;
     async function loadLaunchOptions() {
       if (optionsLoaded) return;
       optionsLoaded = true;
@@ -1666,14 +1665,41 @@
             ? "許可ホスト: " + hosts.join(", ")
             : "許可ホストが未設定です。設定 remote_repos.allowed_hosts が必要です。";
         }
+        const toolList = Array.isArray(data.tools) ? data.tools : [];
+        const toolsField = document.getElementById("launch-tools-field");
+        const toolsBox = document.getElementById("launch-tools");
+        if (toolsField && toolsBox && toolList.length > 0) {
+          toolsAvailable = true;
+          toolsField.hidden = false;
+          toolList.forEach((t) => {
+            const label = document.createElement("label");
+            const box = document.createElement("input");
+            box.type = "checkbox";
+            box.className = "launch-tool";
+            box.value = t.name;
+            box.checked = !!t.enabled;
+            const span = document.createElement("span");
+            span.textContent = t.name;
+            label.append(box, span);
+            toolsBox.appendChild(label);
+          });
+        }
+        const recipeList = Array.isArray(data.recipes) ? data.recipes : [];
+        const imageEl = document.getElementById("launch-image");
+        if (imageEl && recipeList.length > 0) {
+          imageEl.textContent = "";
+          recipeList.forEach((r) => {
+            const opt = document.createElement("option");
+            opt.value = r.name;
+            opt.textContent = r.label || r.name;
+            if (!r.built && r.name !== data.default_recipe) opt.disabled = true;
+            imageEl.appendChild(opt);
+          });
+          if (data.default_recipe) imageEl.value = data.default_recipe;
+        }
       } catch (e) {
         // 材料が取れなくても自由入力で起動は続けられる。
       }
-    }
-    if (toolsEl && toolsCustomWrap) {
-      toolsEl.addEventListener("change", () => {
-        toolsCustomWrap.hidden = toolsEl.value !== "custom";
-      });
     }
     openBtn.addEventListener("click", () => {
       if (!dialog.open) dialog.showModal();
@@ -1714,12 +1740,13 @@
             const el = document.getElementById(id);
             return !!(el && el.checked);
           };
-          let tools = toolsEl ? toolsEl.value : "";
-          if (tools === "custom") {
-            const custom = document.getElementById("launch-tools-custom");
-            tools = custom ? custom.value.trim() : "";
+          let tools = "";
+          if (toolsAvailable) {
+            const checkedTools = Array.from(document.querySelectorAll(".launch-tool:checked"))
+              .map((b) => b.value);
+            tools = checkedTools.length > 0 ? checkedTools.join(",") : "none";
           }
-          const allowText = (document.getElementById("launch-allow") || {}).value || "";
+          const imageEl = document.getElementById("launch-image");
           const res = await fetch("/api/launch", {
             method: "POST",
             credentials: "same-origin",
@@ -1727,13 +1754,12 @@
             body: JSON.stringify({
               urls: urls,
               agent: agentEl ? agentEl.value : "",
+              image: imageEl ? imageEl.value : "",
               cpus: num("launch-cpus"),
               mem_mib: num("launch-mem"),
               tools: tools,
-              allow: allowText.split(/\s+/).filter((d) => d !== ""),
-              local_head: checked("launch-local-head"),
               nested_virt: checked("launch-nested"),
-              pr_approval_off: checked("launch-pr-off"),
+              pr_approval_off: !checked("launch-pr-approval"),
             }),
           });
           if (!res.ok) {

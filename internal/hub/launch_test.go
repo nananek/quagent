@@ -274,16 +274,17 @@ func TestLaunchPassesOptions(t *testing.T) {
 	fake := &fakeLaunchProcess{}
 	s := newLaunchTestServer(t, fake, []string{"github.com"})
 	s.cfg.RemoteRepos.URLs = []string{"https://github.com/nananek/quagent"}
+	s.cfg.ExternalTools = []config.ExternalTool{{Name: "github", Enabled: true}, {Name: "docs", Enabled: false}}
 	ts := httptest.NewServer(s.routes())
 	defer ts.Close()
 	c := operatorClient(t, ts)
 
-	resp, body := postLaunch(t, c, ts.URL, `{"urls":["https://github.com/nananek/quagent"],"agent":"claude","cpus":8,"mem_mib":16384,"tools":"all","allow":["example.com"],"local_head":true,"pr_approval_off":true}`, nil)
+	resp, body := postLaunch(t, c, ts.URL, `{"urls":["https://github.com/nananek/quagent"],"agent":"claude","image":"arch","cpus":8,"mem_mib":16384,"tools":"all","allow":["example.com"],"local_head":true,"pr_approval_off":true}`, nil)
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("起動 = %d: %s", resp.StatusCode, body)
 	}
 	got := fake.lastOpts
-	if got.CPUs != 8 || got.MemMiB != 16384 || got.Tools != "all" || !got.LocalHead || !got.PRApprovalOff || len(got.Allow) != 1 || got.Allow[0] != "example.com" || got.Agent != "claude" {
+	if got.CPUs != 8 || got.MemMiB != 16384 || got.Tools != "all" || !got.LocalHead || !got.PRApprovalOff || len(got.Allow) != 1 || got.Allow[0] != "example.com" || got.Agent != "claude" || got.Image != "arch" {
 		t.Fatalf("選択肢が渡っていない: %+v", got)
 	}
 
@@ -292,6 +293,7 @@ func TestLaunchPassesOptions(t *testing.T) {
 		`{"urls":["https://github.com/a/b"],"mem_mib":100}`,
 		`{"urls":["https://github.com/a/b"],"tools":"bad name!"}`,
 		`{"urls":["https://github.com/a/b"],"allow":["https://example.com"]}`,
+		`{"urls":["https://github.com/a/b"],"image":"bad name!"}`,
 	} {
 		resp, body := postLaunch(t, c, ts.URL, bad, nil)
 		if resp.StatusCode != http.StatusBadRequest {
@@ -311,6 +313,10 @@ func TestLaunchPassesOptions(t *testing.T) {
 	var opts struct {
 		AllowedHosts []string `json:"allowed_hosts"`
 		DefaultURLs  []string `json:"default_urls"`
+		Tools        []struct {
+			Name    string `json:"name"`
+			Enabled bool   `json:"enabled"`
+		} `json:"tools"`
 	}
 	if err := json.NewDecoder(resp2.Body).Decode(&opts); err != nil {
 		t.Fatal(err)
@@ -318,5 +324,9 @@ func TestLaunchPassesOptions(t *testing.T) {
 	if len(opts.AllowedHosts) != 1 || opts.AllowedHosts[0] != "github.com" ||
 		len(opts.DefaultURLs) != 1 || opts.DefaultURLs[0] != "https://github.com/nananek/quagent" {
 		t.Fatalf("options の中身が違う: %+v", opts)
+	}
+	if len(opts.Tools) != 2 || opts.Tools[0].Name != "github" || !opts.Tools[0].Enabled ||
+		opts.Tools[1].Name != "docs" || opts.Tools[1].Enabled {
+		t.Fatalf("options のツールが違う: %+v", opts.Tools)
 	}
 }

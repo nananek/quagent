@@ -91,6 +91,12 @@ func cmdHub(args []string) error {
 		}
 	}
 
+	externalTools, etErr := cfg.ExternalTools()
+	if etErr != nil {
+		logf("外部ツールの一覧を取得できない: %v", etErr)
+		externalTools = nil
+	}
+
 	srv := hub.New(hub.Config{
 		Addr:    addr,
 		BaseURL: base,
@@ -104,8 +110,9 @@ func cmdHub(args []string) error {
 			Username:     pol.OperatorUsername(),
 			PasswordHash: pol.OperatorPasswordHash(),
 		},
-		RemoteRepos: cfg.RemoteRepos,
-		Logger:      func(s string) { logf("%s", s) },
+		RemoteRepos:   cfg.RemoteRepos,
+		ExternalTools: externalTools,
+		Logger:        func(s string) { logf("%s", s) },
 	})
 
 	go func() {
