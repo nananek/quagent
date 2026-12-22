@@ -1,0 +1,204 @@
+package hub
+
+import (
+	"encoding/json"
+	"net"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nananek/quagent/internal/access"
+	"github.com/nananek/quagent/internal/console"
+	"github.com/nananek/quagent/internal/notifyhub"
+)
+
+// fakeNotifyMsg は notifyhub の回線メッセージの写し (テスト用)。
+type fakeNotifyMsg struct {
+	Type      string       `json:"type"`
+	SessionID string       `json:"session_id,omitempty"`
+	Key       string       `json:"key,omitempty"`
+	Msg       *console.Msg `json:"msg,omitempty"`
+	Settled   bool         `json:"settled,omitempty"`
+	SettleMsg *console.Msg `json:"settle_msg,omitempty"`
+	UpdateSeq uint64       `json:"update_seq,omitempty"`
+	AckSeq    uint64       `json:"ack_seq,omitempty"`
+	RequestID string       `json:"request_id,omitempty"`
+	Seq       uint64       `json:"seq,omitempty"`
+	Decision  any          `json:"decision,omitempty"`
+}
+
+// fakeNotifyHub は discord-hub の代わりに Unix socket で受ける偽物。
+type fakeNotifyHub struct {
+	t       *testing.T
+	ln      net.Listener
+	conn    net.Conn
+	enc     *json.Encoder
+	mu      sync.Mutex
+	updates chan fakeNotifyMsg
+}
+
+func startFakeNotifyHub(t *testing.T) *fakeNotifyHub {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), "discord-hub.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeNotifyHub{t: t, ln: ln, updates: make(chan fakeNotifyMsg, 64)}
+	go f.serve()
+	t.Cleanup(func() { ln.Close() })
+	return f
+}
+
+func (f *fakeNotifyHub) serve() {
+	conn, err := f.ln.Accept()
+	if err != nil {
+		return
+	}
+	f.mu.Lock()
+	f.conn = conn
+	f.enc = json.NewEncoder(conn)
+	f.mu.Unlock()
+	dec := json.NewDecoder(conn)
+	for {
+		var m fakeNotifyMsg
+		if err := dec.Decode(&m); err != nil {
+			return
+		}
+		if m.Type == "register" {
+			f.send(map[string]any{"type": "registered", "session_id": m.SessionID})
+			continue
+		}
+		f.updates <- m
+	}
+}
+
+func (f *fakeNotifyHub) send(v any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.enc != nil {
+		_ = f.enc.Encode(v)
+	}
+}
+
+func (f *fakeNotifyHub) waitUpdate(t *testing.T, what string, pred func(fakeNotifyMsg) bool) fakeNotifyMsg {
+	t.Helper()
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case m := <-f.updates:
+			if pred(m) {
+				return m
+			}
+		case <-deadline:
+			t.Fatalf("%s の update が届かない", what)
+		}
+	}
+}
+
+func (f *fakeNotifyHub) ack(u fakeNotifyMsg, requestID string) {
+	f.send(map[string]any{
+		"type": "request_ack", "key": u.Key,
+		"update_seq": u.UpdateSeq, "request_id": requestID,
+	})
+}
+
+func (f *fakeNotifyHub) decide(u fakeNotifyMsg, requestID string, seq uint64, status access.Status) {
+	f.send(map[string]any{
+		"type": "decision", "key": u.Key, "request_id": requestID, "seq": seq,
+		"decision": map[string]any{"type": "mcpdecide", "id": u.Msg.ID, "status": string(status)},
+	})
+}
+
+func setupMCPNotifyRelay(t *testing.T) (*Server, *mcpNotifyRelay, *fakeNotifyHub) {
+	t.Helper()
+	fake := startFakeNotifyHub(t)
+	sock := fake.ln.Addr().String()
+	srv := &Server{approvals: newApprovalRegistry()}
+	relay := &mcpNotifyRelay{
+		srv:  srv,
+		seq:  map[int]string{},
+		byID: map[string]int{},
+		next: 10000,
+	}
+	bridge := notifyhub.StartBridge(notifyhub.BridgeConfig{
+		Socket: sock, SessionID: mcpNotifySessionID, Secret: "test-secret",
+		Repo: "quagent hub (MCP)",
+	}, relay, func(string) {})
+	relay.bridge = bridge
+	srv.mcpNotify = relay
+	srv.mcpApprovalCreated = relay.Created
+	srv.approvals.onMCPResolved = func(p *mcpApprovalPending) { relay.Resolved(p) }
+	t.Cleanup(bridge.Close)
+	return srv, relay, fake
+}
+
+// Discord のボタン判断が承認レジストリへ届き、Web の判断は決着として
+// Discord 側へ返り、Discord 側の時間切れは判断として扱わないことを確かめる。
+func TestMCPNotifyRelayFlow(t *testing.T) {
+	srv, _, fake := setupMCPNotifyRelay(t)
+
+	// 起動の承認依頼が Discord へ届き、ボタンで承認される。
+	p := srv.beginMCPApproval(mcpActionLaunch, "tok", "run の起動: repo", map[string]any{
+		"repo": "https://example.com/r.git", "agent": "remote",
+	})
+	up := fake.waitUpdate(t, "mcplaunch", func(m fakeNotifyMsg) bool {
+		return m.Type == "update" && m.Msg != nil && m.Msg.Type == "mcplaunch"
+	})
+	if up.Msg.Reason != "run の起動: repo" || !strings.Contains(up.Msg.Text, "agent: remote") {
+		t.Errorf("カード内容: %+v", up.Msg)
+	}
+	if up.Msg.DeadlineUnix <= 0 {
+		t.Errorf("期限がカードへ渡っていない: %+v", up.Msg)
+	}
+	fake.ack(up, "req-1")
+	fake.decide(up, "req-1", 1, access.Approved)
+	select {
+	case <-p.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("Discord の承認が届かない")
+	}
+	if p.Decision() != approvalApproved || p.DecidedBy() != approvalDecidedByDiscord {
+		t.Errorf("決着: decision=%q by=%q", p.Decision(), p.DecidedBy())
+	}
+	settled := fake.waitUpdate(t, "mcplaunchsettled", func(m fakeNotifyMsg) bool {
+		return m.Type == "update" && m.Settled && m.SettleMsg != nil && m.SettleMsg.Type == "mcplaunchsettled"
+	})
+	if settled.SettleMsg.Status != access.Approved {
+		t.Errorf("決着メッセージ: %+v", settled.SettleMsg)
+	}
+
+	// 終了の承認依頼を Web で拒否すると、決着が Discord へ返る。
+	p2 := srv.beginMCPApproval(mcpActionTerminate, "tok", "セッションの終了: x", nil)
+	up2 := fake.waitUpdate(t, "mcpterminate", func(m fakeNotifyMsg) bool {
+		return m.Type == "update" && m.Msg != nil && m.Msg.Type == "mcpterminate"
+	})
+	fake.ack(up2, "req-2")
+	if !srv.approvals.decideMCP(p2.ID(), approvalDecidedByWeb, false) {
+		t.Fatal("Web の判断が通らない")
+	}
+	settled2 := fake.waitUpdate(t, "mcpterminatesettled", func(m fakeNotifyMsg) bool {
+		return m.Type == "update" && m.Settled && m.SettleMsg != nil && m.SettleMsg.Type == "mcpterminatesettled"
+	})
+	if settled2.SettleMsg.Status != access.Denied || !strings.Contains(settled2.SettleMsg.Text, "Web") {
+		t.Errorf("Web 判断の決着: %+v", settled2.SettleMsg)
+	}
+
+	// Discord 側の時間切れは判断として扱わない。
+	p3 := srv.beginMCPApproval(mcpActionLaunch, "tok", "run の起動: y", nil)
+	up3 := fake.waitUpdate(t, "mcplaunch 2件目", func(m fakeNotifyMsg) bool {
+		return m.Type == "update" && m.Msg != nil && m.Msg.Type == "mcplaunch"
+	})
+	fake.ack(up3, "req-3")
+	fake.decide(up3, "req-3", 2, access.TimedOut)
+	select {
+	case <-p3.Done():
+		t.Fatal("時間切れが判断として扱われた")
+	case <-time.After(500 * time.Millisecond):
+	}
+	if p3.Decision() != "" {
+		t.Errorf("時間切れ後の決着: %q", p3.Decision())
+	}
+}

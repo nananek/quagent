@@ -36,14 +36,20 @@ type BridgeConfig struct {
 	ReconnectMax time.Duration
 }
 
-// Bridge は承認コンソールの申請を discord-hub へ送り、hub からの判断を
-// console.Server.ApplyDecision へ渡す。Bot トークンも Gateway も持たない。
+// DecisionApplier は Discord からの判断を受け取る側。console.Server が
+// 実装し、hub の MCP 中継のようにコンソールを持たない送り手も使える。
+type DecisionApplier interface {
+	ApplyDecision(console.Msg) (bool, error)
+}
+
+// Bridge は承認の申請を discord-hub へ送り、hub からの判断を
+// DecisionApplier へ渡す。Bot トークンも Gateway も持たない。
 type Bridge struct {
 	socket    string
 	sessionID string
 	secret    string
 	repo      string
-	srv       *console.Server
+	srv       DecisionApplier
 	logf      func(string)
 	recMin    time.Duration
 	recMax    time.Duration
@@ -79,7 +85,7 @@ type approvalState struct {
 // StartBridge は discord-hub への接続ループを開始し、返した Bridge を
 // console.Server.SetApprovalObserver に設定する。hub が居なくても Gateway への
 // フォールバックはせず、再接続を試み続ける。
-func StartBridge(cfg BridgeConfig, srv *console.Server, logf func(string)) *Bridge {
+func StartBridge(cfg BridgeConfig, srv DecisionApplier, logf func(string)) *Bridge {
 	if logf == nil {
 		logf = func(string) {}
 	}
@@ -166,6 +172,10 @@ func pendingKindFromSettled(t string) string {
 		return "dockerrequest"
 	case "batchsettled":
 		return "batchrequest"
+	case "mcplaunchsettled":
+		return "mcplaunch"
+	case "mcpterminatesettled":
+		return "mcpterminate"
 	}
 	return ""
 }
@@ -183,7 +193,7 @@ func (b *Bridge) Observe(msg console.Msg) {
 		return
 	}
 	switch msg.Type {
-	case "request", "relaxrequest", "clip", "prrequest", "dockerrequest", "batchrequest":
+	case "request", "relaxrequest", "clip", "prrequest", "dockerrequest", "batchrequest", "mcplaunch", "mcpterminate":
 		b.observePending(msg)
 	}
 }

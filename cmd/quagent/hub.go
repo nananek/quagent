@@ -121,6 +121,13 @@ func cmdHub(args []string) error {
 		srv.Close()
 	}()
 
+	if cfg.Discord != nil && cfg.Discord.Configured() {
+		// MCP の承認依頼も Discord から判断できるよう、中継を開始する。
+		// 開始できなくても Web の承認待ち画面で完結するため、起動は止めない。
+		if err := srv.EnableMCPDiscordNotify(); err != nil {
+			logf("MCP の Discord 中継を開始できない: %v", err)
+		}
+	}
 	logf("hub を起動: %s (run 側は --hub で登録)", srv.BaseURL())
 	return srv.Serve(paths.HubSocket())
 }

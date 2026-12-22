@@ -116,6 +116,10 @@ func approvalTitle(kind string) string {
 		return "quagent: パッケージ取得の承認"
 	case "clip":
 		return "quagent: クリップボードへの書き込み"
+	case "mcplaunch":
+		return "quagent: run の起動 (MCP)"
+	case "mcpterminate":
+		return "quagent: セッションの終了 (MCP)"
 	default:
 		return "quagent: 承認"
 	}
@@ -202,6 +206,11 @@ func renderApprovalBodyWithMeta(m console.Msg, meta approvalCardMeta) string {
 			}
 			writeCodeSection(&b, fmt.Sprintf("パッケージ (%d 件)", len(m.BatchItems)), strings.Join(lines, "\n"))
 		}
+	case "mcplaunch", "mcpterminate":
+		writeTextSection(&b, "概要", m.Reason)
+		if strings.TrimSpace(m.Text) != "" {
+			writeTextSection(&b, "詳細", m.Text)
+		}
 	case "clip":
 		writeTextSection(&b, "サイズ", fmt.Sprintf("%d バイト", m.Size))
 		// プレビューは任意のクリップボード内容なので、``` を含んでいても
@@ -239,7 +248,7 @@ func approvalCardRepo(m console.Msg, meta approvalCardMeta) string {
 
 func isDeadlineKind(kind string) bool {
 	switch kind {
-	case "request", "relaxrequest", "prrequest", "dockerrequest", "batchrequest", "clip":
+	case "request", "relaxrequest", "prrequest", "dockerrequest", "batchrequest", "clip", "mcplaunch", "mcpterminate":
 		return true
 	}
 	return false

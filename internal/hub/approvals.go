@@ -30,6 +30,9 @@ const (
 // approvalDecidedByWeb は Web の承認 API から判断したことを表す。
 const approvalDecidedByWeb = "web"
 
+// approvalDecidedByDiscord は Discord のボタンから判断したことを表す。
+const approvalDecidedByDiscord = "discord"
+
 // runRequestKinds は run の承認コンソールが送る申請の種別。
 var runRequestKinds = map[string]bool{
 	"request":       true,
@@ -96,6 +99,10 @@ type approvalRegistry struct {
 	mu   sync.Mutex
 	runs map[runApprovalKey]*runApproval
 	mcp  map[string]*mcpApprovalPending
+
+	// onMCPResolved は MCP の承認依頼が決着 (判断・期限切れ) したときに呼ぶ。
+	// Discord 中継への決着通知に使う。未設定なら何もしない。
+	onMCPResolved func(*mcpApprovalPending)
 }
 
 func newApprovalRegistry() *approvalRegistry {
@@ -253,7 +260,9 @@ func (r *approvalRegistry) expireMCP(id string, p *mcpApprovalPending) {
 		delete(r.mcp, id)
 	}
 	r.mu.Unlock()
-	p.finish(approvalExpired, "")
+	if p.finish(approvalExpired, "") && r.onMCPResolved != nil {
+		r.onMCPResolved(p)
+	}
 }
 
 // decideMCP は MCP の承認依頼を決着させる。最初の判断だけを採用し、既に
@@ -272,7 +281,13 @@ func (r *approvalRegistry) decideMCP(id, decidedBy string, approved bool) bool {
 	if approved {
 		decision = approvalApproved
 	}
-	return p.finish(decision, decidedBy)
+	if !p.finish(decision, decidedBy) {
+		return false
+	}
+	if r.onMCPResolved != nil {
+		r.onMCPResolved(p)
+	}
+	return true
 }
 
 // list は承認待ちを依頼時刻の古い順に返す。

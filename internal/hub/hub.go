@@ -103,6 +103,9 @@ type Server struct {
 	// (通知の差し替え用)。nil なら何もしない。
 	mcpApprovalCreated func(approvalView)
 
+	// mcpNotify は MCP 承認の Discord 中継。Discord が設定された hub だけが持つ。
+	mcpNotify *mcpNotifyRelay
+
 	// 承認待ちは全セッションぶんを hub のメモリに集める。セッションごとの
 	// 常設の中継 (trackers) が console.sock から申請と決着を運んでくる。
 	approvals  *approvalRegistry
@@ -158,6 +161,11 @@ func New(cfg Config) *Server {
 	s.allowedHosts["localhost"] = true
 	s.allowedHosts["127.0.0.1"] = true
 	s.allowedHosts["[::1]"] = true
+	s.approvals.onMCPResolved = func(p *mcpApprovalPending) {
+		if s.mcpNotify != nil {
+			s.mcpNotify.Resolved(p)
+		}
+	}
 	s.passkey = newPasskeyAuth(base, cfg.WebAuthn, paths.HubCredentials())
 	if s.passkey.err != nil {
 		// ワンタイム URL の経路は動かし、パスキーの経路だけを断る。
