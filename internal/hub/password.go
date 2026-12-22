@@ -86,7 +86,10 @@ func passwordLoginKey(r *http.Request, username string) string {
 func (s *Server) renderLogin(w http.ResponseWriter, status int) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	if err := loginTemplate.Execute(w, struct{ PasswordEnabled bool }{s.passwordLoginEnabled()}); err != nil {
+	if err := loginTemplate.Execute(w, struct {
+		PasswordEnabled bool
+		Host            string
+	}{s.passwordLoginEnabled(), s.displayHost()}); err != nil {
 		s.logf("ログイン画面を描画できない: %v", err)
 	}
 }

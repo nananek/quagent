@@ -84,7 +84,7 @@ func TestSessionOperationPageStructuredAndAuth(t *testing.T) {
 		`data-screen="detail"`, `data-session="r1"`,
 		`id="detail-fields"`, `id="session-details-open"`, `id="session-terminate"`,
 		`id="terminate-dialog"`, `id="terminate-cancel"`, `id="terminate-confirm"`,
-		`id="terminal"`, `/assets/xterm.js`, `id="approvals"`, `id="startup-dialog"`,
+		`id="terminal"`, `/assets/xterm.js`, `id="approvals"`, `class="hub-brand"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("操作画面に %q が無い: %s", want, body)
@@ -378,7 +378,7 @@ func TestStructuredUIAssets(t *testing.T) {
 	for _, want := range []string{
 		`id="detail-fields"`, `id="session-details-open"`, `id="session-terminate"`,
 		`id="terminal"`, `id="history-card"`, `id="approvals"`,
-		`id="startup-dialog"`, `{{if eq .Agent "remote"}}`,
+		`id="history-dialog"`, `id="history-dialog-lines"`, `{{if eq .Agent "remote"}}`,
 		"/assets/xterm.js", "/assets/app.js",
 	} {
 		if !strings.Contains(detail, want) {
@@ -470,7 +470,7 @@ func TestTerminalPageHasDetailsPanelAndTerminateButton(t *testing.T) {
 			t.Fatalf("%sの端末画面 = %d: %s", tc.name, code, body)
 		}
 		for _, want := range []string{
-			`data-screen="terminal"`, `data-session="r1"`,
+			`data-screen="terminal"`, `data-session="r1"`, `class="hub-brand"`, `class="sub-nav"`,
 			`id="session-details-open"`, `id="session-details-dialog"`,
 			`id="detail-loading"`, `id="detail-error"`, `id="detail-retry"`,
 			`id="detail-fields"`, `id="detail-name"`, `id="detail-state"`,

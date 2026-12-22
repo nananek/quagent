@@ -292,7 +292,7 @@ func (s *Server) renderStartupPage(w http.ResponseWriter, r *http.Request, id st
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := startupTemplate.Execute(w, map[string]string{
-		"ID": id, "Name": s.startupDisplayName(id),
+		"ID": id, "Name": s.startupDisplayName(id), "Host": s.displayHost(),
 	}); err != nil {
 		s.logf("起動ログ画面を描画できない: %v", err)
 	}
