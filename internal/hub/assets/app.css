@@ -438,7 +438,7 @@ main.detail-main {
 }
 #session-detail {
   width: 100%;
-  max-width: 42rem;
+  max-width: 72rem;
   display: flex;
   flex-direction: column;
   gap: .75rem;
@@ -487,6 +487,38 @@ main.detail-main {
   background: var(--card);
 }
 #session-detail .op-section h2 { margin: 0; font-size: .9rem; }
+/* セッション画面は縦に積まず、平面のグリッドで構成する。広い画面では
+   概要・操作・remote 情報を横に並べ、承認と端末は行いっぱいに広げる。 */
+#detail-content {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .75rem;
+  align-items: start;
+}
+#detail-content #approvals-section,
+#detail-content #terminal-section,
+#detail-content .op-link { grid-column: 1 / -1; }
+@media (max-width: 720px) {
+  #detail-content { grid-template-columns: minmax(0, 1fr); }
+}
+.remote-history {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 16rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: .3rem;
+}
+.remote-history li {
+  display: flex;
+  gap: .6rem;
+  align-items: baseline;
+  font-size: .85rem;
+}
+.remote-history time { color: var(--muted); flex: 0 0 auto; font-size: .78rem; }
+.remote-history code { overflow-wrap: anywhere; }
 #session-detail .op-section #detail-fields {
   border: 0;
   padding: 0;

@@ -131,7 +131,11 @@ func newRemoteStatusModel(work string) remoteStatusModel {
 		mouseY:        -1,
 	}
 	m.loader = func() remoteStatusSnapshot {
-		return loadRemoteStatusSnapshot(infoPath, remoteHistoryFetch)
+		snap := loadRemoteStatusSnapshot(infoPath, remoteHistoryFetch)
+		// hub のセッション画面が読めるよう、取得した履歴を作業ディレクトリへ
+		// 書き出しておく (hub はゲストへ直接届かないため)。
+		writeRemoteHistorySnapshot(work, snap.historyRaw)
+		return snap
 	}
 	m.copier = func(text string) error { return writeOSC52(os.Stdout, text) }
 	return m

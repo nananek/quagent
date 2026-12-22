@@ -457,6 +457,28 @@ func remoteHistoryCommand(limit int) string {
 }
 
 // fetchRemoteHistory はゲストの SSH コマンド履歴ログを limit 行読む。
+// remoteHistorySnapshotName は hub のセッション画面が読む SSH コマンド履歴の
+// スナップショットのファイル名 (作業ディレクトリ直下)。
+const remoteHistorySnapshotName = "remote-history.log"
+
+// writeRemoteHistorySnapshot はゲストから取得した履歴を作業ディレクトリへ
+// 原子的に書き出す。内容が同じなら書き直さない。失敗は表示側の都合なので
+// 呼び出し側へは返さない。
+func writeRemoteHistorySnapshot(work, raw string) {
+	if raw == "" {
+		return
+	}
+	path := filepath.Join(work, remoteHistorySnapshotName)
+	if cur, err := os.ReadFile(path); err == nil && string(cur) == raw {
+		return
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(raw), 0o600); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, path)
+}
+
 func fetchRemoteHistory(cid uint32, limit int) (string, error) {
 	g := vmGuest{cid: cid}
 	out, err := g.sh(remoteHistoryCommand(limit), nil)

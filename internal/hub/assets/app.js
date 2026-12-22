@@ -743,6 +743,7 @@
         renderDetail(data);
         startTerminalComponent();
         startApprovalsOnce();
+        startRemoteHistoryOnce(id);
         return "ok";
       } catch (e) {
         showElement(loadingEl, false);
@@ -1359,6 +1360,52 @@
       setTimeout(connectConsole, 1500);
     };
     ws.onerror = () => ws.close();
+  }
+
+  // remote agent の SSH コマンド履歴。run が書き出すスナップショットを hub が
+  // API で返し、ここでは時刻とコマンドを HTML として流す (値は textContent で
+  // 入れる)。新しい順ではなく実行順に積み、末尾へ追随する。
+  let remoteHistoryStarted = false;
+  function startRemoteHistoryOnce(id) {
+    const list = document.getElementById("remote-history");
+    if (!list || remoteHistoryStarted) return;
+    remoteHistoryStarted = true;
+    const status = document.getElementById("remote-history-status");
+    let lastJSON = "";
+    async function load() {
+      try {
+        const res = await fetch("/api/sessions/" + encodeURIComponent(id) + "/history", {
+          credentials: "same-origin",
+        });
+        if (!res.ok) {
+          if (status) status.textContent = "履歴を取得できませんでした (" + res.status + ")。再試行しています…";
+          return;
+        }
+        const data = await res.json();
+        const entries = Array.isArray(data.entries) ? data.entries : [];
+        const key = JSON.stringify(entries);
+        if (key === lastJSON) return;
+        lastJSON = key;
+        list.replaceChildren();
+        for (const e of entries) {
+          const li = document.createElement("li");
+          const time = document.createElement("time");
+          time.textContent = e.at ? new Date(e.at).toLocaleTimeString() : "";
+          const code = document.createElement("code");
+          code.textContent = e.command || "";
+          li.append(time, code);
+          list.appendChild(li);
+        }
+        if (status) {
+          status.textContent = entries.length ? "" : "まだコマンドは実行されていません。";
+        }
+        list.scrollTop = list.scrollHeight;
+      } catch (err) {
+        if (status) status.textContent = "履歴を取得できませんでした (通信エラー)。再試行しています…";
+      }
+    }
+    load();
+    setInterval(load, 3000);
   }
 
   function startApprovalsOnce() {

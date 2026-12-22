@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -76,6 +77,54 @@ func remoteInfoForSession(sess *Session) (remote.Info, bool) {
 	return info, true
 }
 
+// remoteHistoryFileName は run が作業ディレクトリへ書き出す SSH コマンド履歴の
+// スナップショット。remote.json と同じ場所に置く。
+const remoteHistoryFileName = "remote-history.log"
+
+// remoteHistoryLimit は履歴 API が返す最大件数 (末尾から)。
+const remoteHistoryLimit = 200
+
+type remoteHistoryEntry struct {
+	At      string `json:"at"`
+	Command string `json:"command"`
+}
+
+// remoteHistoryEntries は remote agent セッションの SSH コマンド履歴を読む。
+// run の上ペイン TUI が定期的に書き出すスナップショット (epoch<TAB>command 行)
+// を解釈する。ファイルが無い古い run では空の一覧を返す。
+func remoteHistoryEntries(sess *Session) []remoteHistoryEntry {
+	entries := []remoteHistoryEntry{}
+	if sess.Agent != "remote" || !validConsolePath(sess.Console) {
+		return entries
+	}
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(sess.Console), remoteHistoryFileName))
+	if err != nil {
+		return entries
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if line == "" {
+			continue
+		}
+		cmd := line
+		at := ""
+		if tsStr, rest, ok := strings.Cut(line, "\t"); ok {
+			if sec, err := strconv.ParseInt(tsStr, 10, 64); err == nil {
+				at = time.Unix(sec, 0).UTC().Format(time.RFC3339)
+				cmd = rest
+			}
+		}
+		if cmd == "" {
+			continue
+		}
+		entries = append(entries, remoteHistoryEntry{At: at, Command: cmd})
+	}
+	if len(entries) > remoteHistoryLimit {
+		entries = entries[len(entries)-remoteHistoryLimit:]
+	}
+	return entries
+}
+
 // sessionAPIPath は /api/sessions/<ID>[/terminate] (と /api/session/ の別名) から
 // ID と操作名を取り出す。不正なパスなら ok=false。
 func sessionAPIPath(path string) (id, action string, ok bool) {
@@ -90,14 +139,14 @@ func sessionAPIPath(path string) (id, action string, ok bool) {
 		return "", "", false
 	}
 	if raw, suffix, found := strings.Cut(rest, "/"); found {
-		if suffix != "terminate" {
+		if suffix != "terminate" && suffix != "history" {
 			return "", "", false
 		}
 		id, err := url.PathUnescape(raw)
 		if err != nil || id == "" || strings.ContainsRune(id, '/') {
 			return "", "", false
 		}
-		return id, "terminate", true
+		return id, suffix, true
 	}
 	id, err := url.PathUnescape(rest)
 	if err != nil || id == "" || strings.ContainsRune(id, '/') {
@@ -152,6 +201,17 @@ func (s *Server) handleSessionAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, sessionDetailInfo(sess))
+	case "history":
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			http.Error(w, "GET で呼んでください", http.StatusMethodNotAllowed)
+			return
+		}
+		sess, ok := s.authSessionByID(w, r, id)
+		if !ok {
+			return
+		}
+		writeJSON(w, map[string]any{"entries": remoteHistoryEntries(sess)})
 	case "terminate":
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
