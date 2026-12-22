@@ -146,6 +146,8 @@ type launchRequest struct {
 	CPUs          int      `json:"cpus"`
 	MemMiB        int      `json:"mem_mib"`
 	Tools         string   `json:"tools"`
+	WithTools     []string `json:"with_tools"`
+	WithoutTools  []string `json:"without_tools"`
 	Allow         []string `json:"allow"`
 	LocalHead     bool     `json:"local_head"`
 	NestedVirt    bool     `json:"nested_virt"`
@@ -160,6 +162,8 @@ type launchOptions struct {
 	CPUs          int
 	MemMiB        int
 	Tools         string
+	WithTools     []string
+	WithoutTools  []string
 	Allow         []string
 	LocalHead     bool
 	NestedVirt    bool
@@ -301,7 +305,8 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	}
 	opts := launchOptions{
 		URLs: urls, Agent: req.Agent, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
-		Tools: req.Tools, Allow: req.Allow, LocalHead: req.LocalHead,
+		Tools: req.Tools, WithTools: req.WithTools, WithoutTools: req.WithoutTools,
+		Allow: req.Allow, LocalHead: req.LocalHead,
 		NestedVirt: req.NestedVirt, PRApprovalOff: req.PRApprovalOff,
 	}
 	output, wait, err := launcher(launchID, opts)
@@ -459,6 +464,12 @@ func defaultLaunchProcess(launchID string, opts launchOptions) (io.ReadCloser, f
 	}
 	if opts.Tools != "" {
 		args = append(args, "--tools", opts.Tools)
+	}
+	for _, t := range opts.WithTools {
+		args = append(args, "--with-tool", t)
+	}
+	for _, t := range opts.WithoutTools {
+		args = append(args, "--without-tool", t)
 	}
 	if len(opts.Allow) > 0 {
 		args = append(args, "--allow", strings.Join(opts.Allow, " "))

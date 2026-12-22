@@ -28,6 +28,14 @@ const (
 )
 
 // Config は hub の設定。
+// AgentInfo は起動時に選べるエージェント 1 件 (MCP の list_agents 用)。
+// 定義は cmd/quagent 側にあり、hub の起動時に Config.Agents へ渡される。
+type AgentInfo struct {
+	Name        string
+	Description string
+	Default     bool
+}
+
 type Config struct {
 	Addr    string // 待ち受けアドレス (host:port)
 	BaseURL string // 外部から見た基点 (URL 生成と Host 検査に使う)
@@ -48,6 +56,9 @@ type Config struct {
 	// ExternalTools は起動フォームの外部ツール選択肢 (設定の tool_servers /
 	// mcp_servers)。空ならフォームに外部ツールの項目を出さない。
 	ExternalTools []config.ExternalTool
+	// Agents は起動時に選べるエージェントの一覧 (MCP の list_agents 用)。
+	// 空なら list_agents は空を返す。
+	Agents []AgentInfo
 	// LaunchProcess は run の子プロセスを起動する。nil なら同じ実行ファイルを
 	// quagent run --remote-repo ... で起動する既定実装を使う (テスト用の差し替え)。
 	LaunchProcess func(launchID string, opts launchOptions) (output io.ReadCloser, wait func() error, err error)

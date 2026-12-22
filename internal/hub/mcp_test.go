@@ -250,7 +250,7 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 		t.Fatalf("tools/list が失敗した: %v", err)
 	}
 	want := []string{
-		"get_session", "get_startup_log", "launch_run", "list_sessions", "terminate_session", "wait_approval",
+		"get_session", "get_startup_log", "launch_run", "list_agents", "list_external_tools", "list_sessions", "terminate_session", "wait_approval",
 	}
 	got := make([]string, 0, len(toolsRes.Tools))
 	byName := map[string]*mcp.Tool{}
@@ -269,7 +269,7 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 
 	// 注釈: 読み取り系は read-only、terminate_session は破壊的、launch_run は
 	// どちらも付けない。
-	for _, name := range []string{"list_sessions", "get_session", "get_startup_log", "wait_approval"} {
+	for _, name := range []string{"list_sessions", "get_session", "get_startup_log", "wait_approval", "list_agents", "list_external_tools"} {
 		tool := byName[name]
 		if tool == nil {
 			continue
@@ -694,4 +694,108 @@ func TestMCPApprovalCreatedHook(t *testing.T) {
 	}
 	s.approvals.decideMCP(first.ID(), approvalDecidedByWeb, false)
 	s.approvals.decideMCP(second.ID(), approvalDecidedByWeb, false)
+}
+
+// TestMCPListAgentsAndExternalTools は list_agents と list_external_tools が
+// hub に渡された一覧をそのまま返すことを確かめる。
+func TestMCPListAgentsAndExternalTools(t *testing.T) {
+	s, token := mcpTestServer(t)
+	s.cfg.Agents = []AgentInfo{
+		{Name: "opencode", Description: "VM 内で opencode を自動起動する", Default: true},
+		{Name: "remote", Description: "外部のエージェントが SSH で接続する"},
+	}
+	s.cfg.ExternalTools = []config.ExternalTool{
+		{Name: "github", Kind: config.ExternalToolMCP, Enabled: true},
+		{Name: "docs", Kind: config.ExternalToolOpenAPI, Enabled: false},
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	agents := mcpStructured(t, callMCPTool(t, session, "list_agents", map[string]any{}))
+	list, ok := agents["agents"].([]any)
+	if !ok || len(list) != 2 {
+		t.Fatalf("list_agents = %v, want 2 件", agents)
+	}
+	first, _ := list[0].(map[string]any)
+	second, _ := list[1].(map[string]any)
+	if first["name"] != "opencode" || first["default"] != true || first["description"] == "" {
+		t.Errorf("1 件目 = %v", first)
+	}
+	if second["name"] != "remote" || second["default"] != false {
+		t.Errorf("2 件目 = %v", second)
+	}
+
+	tools := mcpStructured(t, callMCPTool(t, session, "list_external_tools", map[string]any{}))
+	tlist, ok := tools["tools"].([]any)
+	if !ok || len(tlist) != 2 {
+		t.Fatalf("list_external_tools = %v, want 2 件", tools)
+	}
+	tfirst, _ := tlist[0].(map[string]any)
+	tsecond, _ := tlist[1].(map[string]any)
+	if tfirst["name"] != "github" || tfirst["kind"] != config.ExternalToolMCP || tfirst["enabled"] != true {
+		t.Errorf("ツール 1 件目 = %v", tfirst)
+	}
+	if tsecond["name"] != "docs" || tsecond["kind"] != config.ExternalToolOpenAPI || tsecond["enabled"] != false {
+		t.Errorf("ツール 2 件目 = %v", tsecond)
+	}
+}
+
+// TestMCPLaunchRunToolDelta は with_tools / without_tools の検証と、承認後に
+// 起動の選択肢へ渡ることを確かめる。
+func TestMCPLaunchRunToolDelta(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	shortenMCPApprovalWait(t, 200*time.Millisecond)
+	s, token, fake := mcpLaunchTestServer(t)
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	// tools との同時指定と、壊れた名前は承認を作らずにエラーになる。
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"tools と同時", map[string]any{"urls": []string{"https://github.com/org/repo.git"}, "tools": "all", "with_tools": []string{"github"}}},
+		{"名前が不正", map[string]any{"urls": []string{"https://github.com/org/repo.git"}, "without_tools": []string{"bad name"}}},
+	} {
+		res := callMCPTool(t, session, "launch_run", tc.args)
+		if !res.IsError {
+			t.Errorf("%s: エラーにならなかった: %#v", tc.name, res.StructuredContent)
+		}
+	}
+	if list := s.approvals.list(); len(list) != 0 {
+		t.Fatalf("不正な入力で承認待ちが作られた: %+v", list)
+	}
+
+	out := mcpStructured(t, callMCPTool(t, session, "launch_run", map[string]any{
+		"urls":          []string{"https://github.com/org/repo.git"},
+		"with_tools":    []string{"github"},
+		"without_tools": []string{"docs"},
+	}))
+	if out["status"] != mcpStatusPending {
+		t.Fatalf("結果 = %v, want pending", out)
+	}
+	approvalID, _ := out["approval_id"].(string)
+	view := waitMCPApproval(t, s)
+	if view.ID != approvalID {
+		t.Fatalf("承認の ID = %q, want %q", view.ID, approvalID)
+	}
+	detail, _ := view.Summary["detail"].(map[string]any)
+	if wt, _ := detail["with_tools"].([]string); !reflect.DeepEqual(wt, []string{"github"}) {
+		t.Errorf("承認の詳細の with_tools = %v", detail["with_tools"])
+	}
+	if !s.approvals.decideMCP(approvalID, approvalDecidedByWeb, true) {
+		t.Fatal("許可の判断が通らない")
+	}
+	waitRegistered(t, "偽の起動", func() bool { return fake.calls.Load() == 1 })
+	if len(fake.lastOpts.WithTools) != 1 || fake.lastOpts.WithTools[0] != "github" {
+		t.Errorf("起動に渡した WithTools = %v", fake.lastOpts.WithTools)
+	}
+	if len(fake.lastOpts.WithoutTools) != 1 || fake.lastOpts.WithoutTools[0] != "docs" {
+		t.Errorf("起動に渡した WithoutTools = %v", fake.lastOpts.WithoutTools)
+	}
+	if fake.lastOpts.Tools != "" {
+		t.Errorf("Tools は空のはず: %q", fake.lastOpts.Tools)
+	}
 }
