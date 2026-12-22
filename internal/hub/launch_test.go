@@ -392,9 +392,9 @@ func TestLaunchValidationBranch(t *testing.T) {
 	cases := map[string]string{
 		"ダッシュ始まり":  `{"urls":["https://github.com/org/repo.git"],"branch":"-x"}`,
 		"ドット2つ":    `{"urls":["https://github.com/org/repo.git"],"branch":"a..b"}`,
-		"空白入り":      `{"urls":["https://github.com/org/repo.git"],"branch":"bad branch"}`,
+		"空白入り":     `{"urls":["https://github.com/org/repo.git"],"branch":"bad branch"}`,
 		"スラッシュ2つ":  `{"urls":["https://github.com/org/repo.git"],"branch":"a//b"}`,
-		"lock 終わり":  `{"urls":["https://github.com/org/repo.git"],"branch":"x.lock"}`,
+		"lock 終わり": `{"urls":["https://github.com/org/repo.git"],"branch":"x.lock"}`,
 		"ドット始まり":   `{"urls":["https://github.com/org/repo.git"],"branch":".x"}`,
 	}
 	for name, body := range cases {
