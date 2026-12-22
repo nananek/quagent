@@ -18,6 +18,7 @@ var MCPApprovalTimeout = 10 * time.Minute
 const (
 	approvalApproved = "approved"
 	approvalDenied   = "denied"
+	approvalQuestion = "question"
 	approvalExpired  = "expired"
 )
 
@@ -186,6 +187,7 @@ type mcpApprovalPending struct {
 	mu        sync.Mutex
 	decision  string
 	decidedBy string
+	question  string
 }
 
 // ID は承認依頼の ID を返す。
@@ -194,7 +196,8 @@ func (p *mcpApprovalPending) ID() string { return p.id }
 // Done は決着したら閉じる。
 func (p *mcpApprovalPending) Done() <-chan struct{} { return p.done }
 
-// Decision は決着の結果 (approved / denied / expired) を返す。未決着なら空。
+// Decision は決着の結果 (approved / denied / question / expired) を返す。
+// 未決着なら空。
 func (p *mcpApprovalPending) Decision() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -206,6 +209,14 @@ func (p *mcpApprovalPending) DecidedBy() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.decidedBy
+}
+
+// Question は質問で決着したときの質問文を返す。それ以外は空。決着した
+// あとも保持し、呼び出し側への結果と決着の通知に使う。
+func (p *mcpApprovalPending) Question() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.question
 }
 
 // Wait は決着を待つ。ctx が先に終わったら ok=false。
@@ -227,6 +238,21 @@ func (p *mcpApprovalPending) finish(decision, decidedBy string) bool {
 	}
 	p.decision = decision
 	p.decidedBy = decidedBy
+	close(p.done)
+	return true
+}
+
+// finishQuestion は質問での決着を記録する。判断した経路と質問文を残す。
+// 最初の決着だけを採用し、二度目以降は false。
+func (p *mcpApprovalPending) finishQuestion(decidedBy, question string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.decision != "" {
+		return false
+	}
+	p.decision = approvalQuestion
+	p.decidedBy = decidedBy
+	p.question = question
 	close(p.done)
 	return true
 }
@@ -282,6 +308,28 @@ func (r *approvalRegistry) decideMCP(id, decidedBy string, approved bool) bool {
 		decision = approvalApproved
 	}
 	if !p.finish(decision, decidedBy) {
+		return false
+	}
+	if r.onMCPResolved != nil {
+		r.onMCPResolved(p)
+	}
+	return true
+}
+
+// questionMCP は MCP の承認依頼を質問で決着させる (リテイク)。申請は実行
+// されず、質問文が呼び出し側へ返る。最初の判断だけを採用し、既に決着済み・
+// 期限切れ・未知の ID なら false を返す。
+func (r *approvalRegistry) questionMCP(id, decidedBy, question string) bool {
+	r.mu.Lock()
+	p, ok := r.mcp[id]
+	if ok {
+		delete(r.mcp, id)
+	}
+	r.mu.Unlock()
+	if !ok {
+		return false
+	}
+	if !p.finishQuestion(decidedBy, question) {
 		return false
 	}
 	if r.onMCPResolved != nil {

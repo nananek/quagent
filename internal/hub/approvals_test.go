@@ -642,10 +642,10 @@ func TestApprovalsAPIAuthorization(t *testing.T) {
 		}
 	}
 
-	// 6. MCP に質問は返せない (400)。種類の指定も受け付けない。
-	status, body = postDecide(map[string]any{"id": mcp.ID(), "status": "question", "question": "?"}, nil)
+	// 6. MCP への空の質問は 400 (決着しない)。種類の指定も受け付けない。
+	status, body = postDecide(map[string]any{"id": mcp.ID(), "status": "question", "question": " "}, nil)
 	if status != http.StatusBadRequest {
-		t.Errorf("MCP への質問 = %d, want 400: %s", status, body)
+		t.Errorf("MCP への空の質問 = %d, want 400: %s", status, body)
 	}
 	status, body = postDecide(map[string]any{"id": mcp.ID(), "status": "approved", "kind": "once"}, nil)
 	if status != http.StatusBadRequest {
@@ -723,5 +723,102 @@ func TestApprovalsNavOrder(t *testing.T) {
 	}
 	if assetContentType["approvals.js"] == "" {
 		t.Error("approvals.js が配信許可リストに無い")
+	}
+}
+
+// TestMCPApprovalQuestion は質問での決着が待ち手へ届き、質問文と判断経路が
+// 残り、二度目の判断が通らないことを確かめる。
+func TestMCPApprovalQuestion(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	reg := newApprovalRegistry()
+	resolved := make(chan *mcpApprovalPending, 1)
+	reg.onMCPResolved = func(p *mcpApprovalPending) { resolved <- p }
+	p := reg.beginMCPApproval("launch", "token-a", "起動の依頼", nil)
+
+	if reg.questionMCP("mcp:unknown", approvalDecidedByWeb, "なぜ?") {
+		t.Error("未知の ID に質問できてしまう")
+	}
+	if !reg.questionMCP(p.ID(), approvalDecidedByDiscord, "何の作業に使いますか?") {
+		t.Fatal("質問の決着が通らない")
+	}
+	decision, ok := p.Wait(context.Background())
+	if !ok || decision != approvalQuestion {
+		t.Errorf("待ち手の決着 = %q, ok=%v, want question", decision, ok)
+	}
+	if p.Question() != "何の作業に使いますか?" {
+		t.Errorf("Question() = %q", p.Question())
+	}
+	if p.DecidedBy() != approvalDecidedByDiscord {
+		t.Errorf("DecidedBy() = %q, want discord", p.DecidedBy())
+	}
+	select {
+	case got := <-resolved:
+		if got != p {
+			t.Error("onMCPResolved に別の依頼が渡った")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("onMCPResolved が呼ばれない")
+	}
+	if reg.questionMCP(p.ID(), approvalDecidedByWeb, "二度目") {
+		t.Error("二度目の質問が通った")
+	}
+	if reg.decideMCP(p.ID(), approvalDecidedByWeb, true) {
+		t.Error("質問で決着した依頼に判断できてしまう")
+	}
+	if len(reg.list()) != 0 {
+		t.Error("決着した依頼が一覧に残っている")
+	}
+}
+
+// TestApprovalsDecideMCPQuestion は Web の判断 API が MCP の依頼へ質問を
+// 返せることと、空の質問・種類付き・質問付きの承認は弾くことを確かめる。
+func TestApprovalsDecideMCPQuestion(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	s := newOperatorTestServer(t, testOperatorAuth(t))
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	rc := newJarClient(t)
+	if resp, body := loginWithPassword(t, rc, ts.URL, testOperatorUsername, testOperatorPassword); resp.StatusCode != http.StatusOK {
+		t.Fatalf("password login = %d: %s", resp.StatusCode, body)
+	}
+	post := func(payload []byte) int {
+		t.Helper()
+		resp, _ := postJSON(t, rc, ts.URL+"/api/approvals/decide", payload, nil)
+		return resp.StatusCode
+	}
+
+	p := s.approvals.beginMCPApproval("launch", "token-a", "起動の依頼", nil)
+	payload, _ := json.Marshal(map[string]any{"id": p.ID(), "status": "question", "question": "  何に使いますか?  "})
+	if status := post(payload); status != http.StatusOK {
+		t.Fatalf("質問の判断 = %d, want 200", status)
+	}
+	if p.Decision() != approvalQuestion || p.Question() != "何に使いますか?" || p.DecidedBy() != approvalDecidedByWeb {
+		t.Errorf("決着: decision=%q question=%q by=%q", p.Decision(), p.Question(), p.DecidedBy())
+	}
+
+	// 決着済みへの質問は 404。
+	payload, _ = json.Marshal(map[string]any{"id": p.ID(), "status": "question", "question": "遅い質問"})
+	if status := post(payload); status != http.StatusNotFound {
+		t.Errorf("決着済みへの質問 = %d, want 404", status)
+	}
+
+	p2 := s.approvals.beginMCPApproval("terminate", "token-a", "終了の依頼", nil)
+	// 空の質問は 400 で、依頼は決着しない。
+	payload, _ = json.Marshal(map[string]any{"id": p2.ID(), "status": "question", "question": "  "})
+	if status := post(payload); status != http.StatusBadRequest {
+		t.Errorf("空の質問 = %d, want 400", status)
+	}
+	// 種類付きの質問も 400。
+	payload, _ = json.Marshal(map[string]any{"id": p2.ID(), "status": "question", "question": "なぜ?", "kind": "once"})
+	if status := post(payload); status != http.StatusBadRequest {
+		t.Errorf("種類付きの質問 = %d, want 400", status)
+	}
+	// 承認に質問文を付けるのも 400。
+	payload, _ = json.Marshal(map[string]any{"id": p2.ID(), "status": "approved", "question": "なぜ?"})
+	if status := post(payload); status != http.StatusBadRequest {
+		t.Errorf("質問付きの承認 = %d, want 400", status)
+	}
+	if p2.Decision() != "" {
+		t.Errorf("弾いたはずの依頼が決着した: %q", p2.Decision())
 	}
 }

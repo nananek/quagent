@@ -105,6 +105,16 @@ func (f *fakeNotifyHub) ack(u fakeNotifyMsg, requestID string) {
 	})
 }
 
+func (f *fakeNotifyHub) decideQuestion(u fakeNotifyMsg, requestID string, seq uint64, question string) {
+	f.send(map[string]any{
+		"type": "decision", "key": u.Key, "request_id": requestID, "seq": seq,
+		"decision": map[string]any{
+			"type": "mcpdecide", "id": u.Msg.ID,
+			"status": string(access.Question), "question": question,
+		},
+	})
+}
+
 func (f *fakeNotifyHub) decide(u fakeNotifyMsg, requestID string, seq uint64, status access.Status) {
 	f.send(map[string]any{
 		"type": "decision", "key": u.Key, "request_id": requestID, "seq": seq,
@@ -224,5 +234,38 @@ func TestMCPNotifyDetailText(t *testing.T) {
 	want = "エージェント: remote\nブランチ: feat/x\nCPU: 4\nメモリ: 8 GiB\n許可ドメイン: example.com, api.example.com\nローカル HEAD: 使う"
 	if got != want {
 		t.Errorf("指定項目の整形: got %q, want %q", got, want)
+	}
+}
+
+// TestMCPNotifyRelayQuestion は Discord の質問が承認レジストリへ質問として
+// 届き、決着が質問文つきで Discord のカードへ返ることを確かめる。
+func TestMCPNotifyRelayQuestion(t *testing.T) {
+	srv, _, fake := setupMCPNotifyRelay(t)
+
+	p := srv.beginMCPApproval(mcpActionLaunch, "tok", "run の起動: repo", nil)
+	up := fake.waitUpdate(t, "mcplaunch", func(m fakeNotifyMsg) bool {
+		return m.Type == "update" && m.Msg != nil && m.Msg.Type == "mcplaunch"
+	})
+	fake.ack(up, "req-q")
+	fake.decideQuestion(up, "req-q", 1, "何の作業に使いますか?")
+	select {
+	case <-p.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("Discord の質問が届かない")
+	}
+	if p.Decision() != approvalQuestion || p.DecidedBy() != approvalDecidedByDiscord {
+		t.Errorf("決着: decision=%q by=%q", p.Decision(), p.DecidedBy())
+	}
+	if p.Question() != "何の作業に使いますか?" {
+		t.Errorf("質問文: %q", p.Question())
+	}
+	settled := fake.waitUpdate(t, "mcplaunchsettled", func(m fakeNotifyMsg) bool {
+		return m.Type == "update" && m.Settled && m.SettleMsg != nil && m.SettleMsg.Type == "mcplaunchsettled"
+	})
+	if settled.SettleMsg.Status != access.Question || settled.SettleMsg.Question != "何の作業に使いますか?" {
+		t.Errorf("決着メッセージ: %+v", settled.SettleMsg)
+	}
+	if !strings.Contains(settled.SettleMsg.Text, "Discord") {
+		t.Errorf("決着の経路が本文に無い: %+v", settled.SettleMsg)
 	}
 }

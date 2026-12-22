@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -39,6 +40,7 @@ var mcpApprovalWait = 50 * time.Second
 const (
 	mcpStatusPending    = "pending"
 	mcpStatusDenied     = "denied"
+	mcpStatusQuestion   = "question"
 	mcpStatusExpired    = "expired"
 	mcpStatusUnknown    = "unknown"
 	mcpStatusStarted    = "started"
@@ -72,6 +74,7 @@ type mcpOutcomeOut struct {
 	LaunchID   string `json:"launch_id,omitempty"`
 	StartupURL string `json:"startup_url,omitempty"`
 	SessionID  string `json:"session_id,omitempty"`
+	Question   string `json:"question,omitempty"`
 	Error      string `json:"error,omitempty"`
 }
 
@@ -146,6 +149,7 @@ type mcpLaunchIn struct {
 	LocalHead     bool     `json:"local_head,omitempty" jsonschema:"Use the local working tree as HEAD instead of a fresh clone."`
 	NestedVirt    bool     `json:"nested_virt,omitempty" jsonschema:"Enable nested virtualization in the VM."`
 	PRApprovalOff bool     `json:"pr_approval_off,omitempty" jsonschema:"Skip human approval for pull requests created from this run."`
+	Note          string   `json:"note,omitempty" jsonschema:"Optional note shown to the reviewer in the approval request, e.g. the answer to a question returned by a previous request."`
 }
 
 // request は入力を launchRequest に写す。
@@ -156,6 +160,12 @@ func (in mcpLaunchIn) request() launchRequest {
 		Allow: in.Allow, LocalHead: in.LocalHead,
 		NestedVirt: in.NestedVirt, PRApprovalOff: in.PRApprovalOff,
 	}
+}
+
+// mcpTerminateIn は terminate_session の入力。備考 (note) を付けられる。
+type mcpTerminateIn struct {
+	ID   string `json:"id" jsonschema:"Session ID (sessions[].id returned by list_sessions)"`
+	Note string `json:"note,omitempty" jsonschema:"Optional note shown to the reviewer in the approval request, e.g. the answer to a question returned by a previous request."`
 }
 
 // mcpSessionIDIn はセッション ID を取るツールの入力。
@@ -243,7 +253,9 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 			"Blocks for up to ~50s; if the reviewer has not decided yet it returns status=pending with an approval_id, " +
 			"then call wait_approval with that id. The approval stays valid for 10 minutes; " +
 			"a late approval still starts the run and wait_approval returns status=started. " +
-			"Statuses: started (with launch_id and startup_url), pending, denied, expired, error. " +
+			"Statuses: started (with launch_id and startup_url), pending, denied, expired, error, " +
+			"question (the reviewer sent a question instead of deciding and the run was not started; " +
+			"read the question text, then call launch_run again with the answer in note). " +
 			"Invalid input is rejected before any approval is created.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpLaunchIn) (*mcp.CallToolResult, mcpOutcomeOut, error) {
 		req := in.request()
@@ -251,8 +263,16 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 		if err != nil {
 			return nil, mcpOutcomeOut{}, err
 		}
+		note, err := cleanMCPNote(in.Note)
+		if err != nil {
+			return nil, mcpOutcomeOut{}, err
+		}
+		detail := launchApprovalDetail(req)
+		if note != "" {
+			detail["note"] = note
+		}
 		id, o := s.startMCPAction(mcpActionLaunch, tokenName,
-			launchApprovalSummary(refs, req.Agent), launchApprovalDetail(req),
+			launchApprovalSummary(refs, req.Agent), detail,
 			func() map[string]any { return s.executeLaunch(req) })
 		return nil, s.awaitMCPOutcome(id, o), nil
 	})
@@ -262,16 +282,25 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 		Description: "Ask the human reviewer to terminate a session (the agent and its VM). " +
 			"Blocks for up to ~50s; if the reviewer has not decided yet it returns status=pending with an approval_id, " +
 			"then call wait_approval with that id. An unknown session id is rejected before any approval is created. " +
-			"Statuses: terminated, pending, denied, expired, already_finished (the session was gone when the approval arrived).",
+			"Statuses: terminated, pending, denied, expired, already_finished (the session was gone when the approval arrived), " +
+			"question (the reviewer sent a question instead of deciding and nothing was terminated; " +
+			"read the question text, then call terminate_session again with the answer in note).",
 		Annotations: destructive,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpSessionIDIn) (*mcp.CallToolResult, mcpOutcomeOut, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpTerminateIn) (*mcp.CallToolResult, mcpOutcomeOut, error) {
 		sess, ok := s.reg.get(in.ID)
 		if !ok {
 			return nil, mcpOutcomeOut{}, fmt.Errorf("セッションが見つからない: %s", in.ID)
 		}
+		note, err := cleanMCPNote(in.Note)
+		if err != nil {
+			return nil, mcpOutcomeOut{}, err
+		}
 		summary := fmt.Sprintf("セッションの終了: %s (%s)", sess.Name, sess.Repo)
 		detail := map[string]any{
 			"session_id": sess.ID, "session_name": sess.Name, "repo": sess.Repo,
+		}
+		if note != "" {
+			detail["note"] = note
 		}
 		id, o := s.startMCPAction(mcpActionTerminate, tokenName, summary, detail,
 			func() map[string]any { return s.executeTerminate(in.ID) })
@@ -336,6 +365,19 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 // boolPtr は *bool を作る (アノテーションの既定値がポインタのため)。
 func boolPtr(b bool) *bool { return &b }
 
+// mcpNoteMaxRunes は承認依頼の備考 (note) の長さの上限 (文字数)。
+const mcpNoteMaxRunes = 500
+
+// cleanMCPNote は備考を整える。前後の空白を落とし、長すぎればエラーに
+// する。承認を作る前に呼ぶ。
+func cleanMCPNote(note string) (string, error) {
+	note = strings.TrimSpace(note)
+	if utf8.RuneCountInString(note) > mcpNoteMaxRunes {
+		return "", fmt.Errorf("note は %d 文字までです", mcpNoteMaxRunes)
+	}
+	return note, nil
+}
+
 // ---- 承認と実行の待ち合わせ ----
 
 // beginMCPApproval は MCP からの承認依頼を作る。依頼を作ったら、差し込み口
@@ -361,8 +403,9 @@ func (s *Server) approvalView(id string) (approvalView, bool) {
 }
 
 // startMCPAction は承認依頼を作り、決着したら exec を実行する goroutine を
-// 1 本だけ起こして、結果待ちの入れ物と承認 ID を返す。拒否と期限切れでは
-// exec を呼ばない。ツール呼び出しが先に返っても、あとから承認されれば実行する。
+// 1 本だけ起こして、結果待ちの入れ物と承認 ID を返す。拒否・質問・期限切れ
+// では exec を呼ばない。ツール呼び出しが先に返っても、あとから承認されれば
+// 実行する。
 func (s *Server) startMCPAction(action, tokenName, summary string, detail map[string]any, exec func() map[string]any) (string, *mcpOutcome) {
 	pending := s.beginMCPApproval(action, tokenName, summary, detail)
 	id := pending.ID()
@@ -375,6 +418,8 @@ func (s *Server) startMCPAction(action, tokenName, summary string, detail map[st
 			result = exec()
 		case approvalDenied:
 			result = map[string]any{"status": mcpStatusDenied, "approval_id": id}
+		case approvalQuestion:
+			result = map[string]any{"status": mcpStatusQuestion, "approval_id": id, "question": pending.Question()}
 		default:
 			result = map[string]any{"status": mcpStatusExpired, "approval_id": id}
 		}
@@ -475,6 +520,7 @@ func outcomeOut(res map[string]any) mcpOutcomeOut {
 		LaunchID:   strOf(res, "launch_id"),
 		StartupURL: strOf(res, "startup_url"),
 		SessionID:  strOf(res, "session_id"),
+		Question:   strOf(res, "question"),
 		Error:      strOf(res, "error"),
 	}
 }

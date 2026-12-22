@@ -187,19 +187,36 @@ func allowedDecisionKind(kind, k string) bool {
 	return false
 }
 
-// decideMCPApproval は MCP からの依頼に判断を返す。質問は返せず、既に
-// 決着した依頼 (期限切れ・二重送信を含む) は 404。
+// decideMCPApproval は MCP からの依頼に判断を返す。許可・拒否のほかに
+// 質問 (リテイク) も返せる。既に決着した依頼 (期限切れ・二重送信を含む)
+// は 404。
 func (s *Server) decideMCPApproval(w http.ResponseWriter, req approvalDecisionReq) {
-	if req.Status != string(access.Approved) && req.Status != string(access.Denied) {
-		http.Error(w, "MCP の承認は許可か拒否だけ", http.StatusBadRequest)
-		return
-	}
 	if req.Kind != "" {
 		http.Error(w, "承認の種類は指定できない", http.StatusBadRequest)
 		return
 	}
-	if !s.approvals.decideMCP(req.ID, approvalDecidedByWeb, req.Status == string(access.Approved)) {
-		http.Error(w, "この承認は存在しないか既に決着している", http.StatusNotFound)
+	switch req.Status {
+	case string(access.Approved), string(access.Denied):
+		if req.Question != "" {
+			http.Error(w, "許可・拒否に質問は付けられない", http.StatusBadRequest)
+			return
+		}
+		if !s.approvals.decideMCP(req.ID, approvalDecidedByWeb, req.Status == string(access.Approved)) {
+			http.Error(w, "この承認は存在しないか既に決着している", http.StatusNotFound)
+			return
+		}
+	case string(access.Question):
+		q := strings.TrimSpace(req.Question)
+		if q == "" {
+			http.Error(w, "質問の内容が空", http.StatusBadRequest)
+			return
+		}
+		if !s.approvals.questionMCP(req.ID, approvalDecidedByWeb, q) {
+			http.Error(w, "この承認は存在しないか既に決着している", http.StatusNotFound)
+			return
+		}
+	default:
+		http.Error(w, "MCP の承認は許可・拒否・質問だけ", http.StatusBadRequest)
 		return
 	}
 	writeJSON(w, map[string]bool{"ok": true})

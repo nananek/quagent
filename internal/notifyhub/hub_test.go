@@ -112,7 +112,8 @@ func TestApprovalPayloadTruncatesAndSanitizes(t *testing.T) {
 	if p.Embeds[0].Color != colorDeny {
 		t.Errorf("色 = %#x", p.Embeds[0].Color)
 	}
-	if supportsQuestion("request") != true || supportsQuestion("relaxrequest") != true || supportsQuestion("prrequest") {
+	if !supportsQuestion("request") || !supportsQuestion("relaxrequest") ||
+		!supportsQuestion("mcplaunch") || !supportsQuestion("mcpterminate") || supportsQuestion("prrequest") {
 		t.Error("supportsQuestion が不正")
 	}
 }
@@ -493,6 +494,16 @@ func TestBuildButtonsScopes(t *testing.T) {
 		{"clip", []wantButton{
 			{"承認", "a", 3},
 			{"拒否", "d", 4},
+		}},
+		{"mcplaunch", []wantButton{
+			{"承認", "a", 3},
+			{"拒否", "d", 4},
+			{"質問", "q", 2},
+		}},
+		{"mcpterminate", []wantButton{
+			{"承認", "a", 3},
+			{"拒否", "d", 4},
+			{"質問", "q", 2},
 		}},
 	}
 	const reqID = "req-1"
