@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -581,5 +582,67 @@ func TestValidRunSocketPath(t *testing.T) {
 		if validRunSocketPath(p) {
 			t.Errorf("不正なパスを通した: %q", p)
 		}
+	}
+}
+
+// TestDiscoverConnLogsDialFailureOnce は run.sock が残っているのに待ち受けが
+// 無い場合、ダイヤル失敗が最初の 1 回だけログに残ることを確かめる。socket が
+// 消えて走査されると記録が消え、再び現れたらもう一度ログに残る。
+func TestDiscoverConnLogsDialFailureOnce(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	var mu sync.Mutex
+	var logs []string
+	s := New(Config{
+		Addr:    "127.0.0.1:0",
+		BaseURL: "http://127.0.0.1:9999",
+		Logger: func(line string) {
+			mu.Lock()
+			logs = append(logs, line)
+			mu.Unlock()
+		},
+	})
+	count := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for _, l := range logs {
+			if strings.Contains(l, "run の socket へ接続できない") {
+				n++
+			}
+		}
+		return n
+	}
+
+	work := filepath.Join(paths.RunsDir(), "run-dead")
+	if err := os.MkdirAll(work, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sock := paths.RunSocket(work)
+	deadSocket := func() {
+		ln, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Close でファイルまで消えないようにしてから閉じ、待ち受けの無い
+		// socket ファイルだけを残す (シグナル死した run の状態)。
+		ln.(*net.UnixListener).SetUnlinkOnClose(false)
+		_ = ln.Close()
+	}
+	deadSocket()
+
+	s.discoverConn(sock)
+	s.discoverConn(sock)
+	if got := count(); got != 1 {
+		t.Fatalf("ダイヤル失敗のログは 1 回だけのはずが %d 回", got)
+	}
+
+	if err := os.Remove(sock); err != nil {
+		t.Fatal(err)
+	}
+	s.scanRuns()
+	deadSocket()
+	s.discoverConn(sock)
+	if got := count(); got != 2 {
+		t.Fatalf("socket の再出現後はもう 1 回ログに残るはずが合計 %d 回", got)
 	}
 }
