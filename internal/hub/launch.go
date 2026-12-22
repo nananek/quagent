@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/nananek/quagent/internal/image"
 )
 
 // リモートリポジトリから run を起動する API。
@@ -140,6 +142,7 @@ func newLaunchID() (string, error) {
 type launchRequest struct {
 	URLs          []string `json:"urls"`
 	Agent         string   `json:"agent"`
+	Image         string   `json:"image"`
 	CPUs          int      `json:"cpus"`
 	MemMiB        int      `json:"mem_mib"`
 	Tools         string   `json:"tools"`
@@ -153,6 +156,7 @@ type launchRequest struct {
 type launchOptions struct {
 	URLs          []string
 	Agent         string
+	Image         string
 	CPUs          int
 	MemMiB        int
 	Tools         string
@@ -219,6 +223,10 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Agent != "" && !validLaunchAgent(req.Agent) {
 		http.Error(w, "agent の値が不正", http.StatusBadRequest)
+		return
+	}
+	if req.Image != "" && !validLaunchAgent(req.Image) {
+		http.Error(w, "image の値が不正", http.StatusBadRequest)
 		return
 	}
 	if req.CPUs < 0 || req.CPUs > 64 {
@@ -292,7 +300,7 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 		launcher = defaultLaunchProcess
 	}
 	opts := launchOptions{
-		URLs: urls, Agent: req.Agent, CPUs: req.CPUs, MemMiB: req.MemMiB,
+		URLs: urls, Agent: req.Agent, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
 		Tools: req.Tools, Allow: req.Allow, LocalHead: req.LocalHead,
 		NestedVirt: req.NestedVirt, PRApprovalOff: req.PRApprovalOff,
 	}
@@ -439,6 +447,9 @@ func defaultLaunchProcess(launchID string, opts launchOptions) (io.ReadCloser, f
 	}
 	if opts.Agent != "" {
 		args = append(args, "--agent", opts.Agent)
+	}
+	if opts.Image != "" {
+		args = append(args, "--image", opts.Image)
 	}
 	if opts.CPUs > 0 {
 		args = append(args, "--cpus", strconv.Itoa(opts.CPUs))
@@ -993,13 +1004,40 @@ func (s *Server) handleLaunchOptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pol := s.cfg.RemoteRepos
+	type toolOption struct {
+		Name    string `json:"name"`
+		Enabled bool   `json:"enabled"`
+	}
+	type recipeOption struct {
+		Name  string `json:"name"`
+		Label string `json:"label"`
+		Built bool   `json:"built"`
+	}
 	resp := struct {
-		AllowedHosts []string `json:"allowed_hosts"`
-		DefaultURLs  []string `json:"default_urls"`
-	}{[]string{}, []string{}}
+		AllowedHosts  []string       `json:"allowed_hosts"`
+		DefaultURLs   []string       `json:"default_urls"`
+		Tools         []toolOption   `json:"tools"`
+		Recipes       []recipeOption `json:"recipes"`
+		DefaultRecipe string         `json:"default_recipe"`
+	}{[]string{}, []string{}, []toolOption{}, []recipeOption{}, image.DefaultRecipe}
 	if pol != nil {
 		resp.AllowedHosts = append(resp.AllowedHosts, pol.AllowedHosts...)
 		resp.DefaultURLs = append(resp.DefaultURLs, pol.URLs...)
+	}
+	for _, t := range s.cfg.ExternalTools {
+		resp.Tools = append(resp.Tools, toolOption{Name: t.Name, Enabled: t.Enabled})
+	}
+	if recipes, err := image.Recipes(); err == nil {
+		for _, r := range recipes {
+			opt := recipeOption{Name: r.Name, Label: r.Name + " — " + r.Description}
+			if img, err := image.Latest(r.Name); err == nil {
+				opt.Built = true
+				opt.Label += " [" + img.Built.Format("2006-01-02") + " に作成]"
+			} else {
+				opt.Label += " [未作成: 管理画面で焼く]"
+			}
+			resp.Recipes = append(resp.Recipes, opt)
+		}
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(resp)

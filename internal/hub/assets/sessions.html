@@ -40,7 +40,7 @@
 </main>
 <dialog id="launch-dialog" class="confirm-dialog" aria-labelledby="launch-title">
   <h2 id="launch-title">リモートリポジトリから起動</h2>
-  <p class="reason">起動したいリポジトリを選ぶか、URL を 1 行に 1 つずつ入力してください。空欄の項目は CLI の既定を使います。</p>
+  <p class="reason">起動したいリポジトリを選ぶか、URL を 1 行に 1 つずつ入力してください。</p>
   <div id="launch-presets" class="launch-presets" hidden>
     <p class="launch-presets-title">設定済みのリポジトリ</p>
   </div>
@@ -48,42 +48,42 @@
     <textarea id="launch-urls" rows="3" autocomplete="off" spellcheck="false" placeholder="https://github.com/nananek/quagent"></textarea>
   </label>
   <p id="launch-allowed" class="reason"></p>
+  <div class="launch-field">PR の作成
+    <div class="launch-checks">
+      <label><input type="checkbox" id="launch-pr-approval" checked> PR を承認制にする</label>
+    </div>
+    <p class="reason">エージェントの create_pull_request を承認コンソールで確認してから push します</p>
+  </div>
+  <label class="launch-field">ベースイメージ
+    <select id="launch-image">
+      <option value="arch">arch</option>
+    </select>
+  </label>
   <label class="launch-field">エージェント
     <select id="launch-agent">
-      <option value="">指定なし</option>
-      <option value="opencode">opencode</option>
+      <option value="opencode" selected>opencode</option>
       <option value="claude">claude</option>
       <option value="codex">codex</option>
       <option value="agy">agy</option>
-      <option value="remote">remote</option>
+      <option value="remote">remote agent</option>
     </select>
   </label>
+  <div class="launch-field" id="launch-tools-field" hidden>外部ツール
+    <div id="launch-tools" class="launch-checks"></div>
+    <p class="reason">このセッションへ渡す OpenAPI / MCP サーバー</p>
+  </div>
   <div class="launch-grid">
-    <label class="launch-field">CPU 数
-      <input id="launch-cpus" type="number" min="1" max="64" inputmode="numeric" placeholder="4">
+    <label class="launch-field">CPU
+      <input id="launch-cpus" type="number" min="1" max="64" inputmode="numeric" value="4">
     </label>
     <label class="launch-field">メモリ (MiB)
-      <input id="launch-mem" type="number" min="256" max="262144" step="256" inputmode="numeric" placeholder="8192">
+      <input id="launch-mem" type="number" min="256" max="262144" step="256" inputmode="numeric" value="8192">
     </label>
   </div>
-  <label class="launch-field">外部ツール
-    <select id="launch-tools">
-      <option value="">指定なし（設定の既定）</option>
-      <option value="all">すべて</option>
-      <option value="none">なし</option>
-      <option value="custom">名前を指定する</option>
-    </select>
-  </label>
-  <label class="launch-field" id="launch-tools-custom-wrap" hidden>ツール名（カンマ区切り）
-    <input id="launch-tools-custom" type="text" autocomplete="off" spellcheck="false" placeholder="tool-a, tool-b">
-  </label>
-  <label class="launch-field">許可ドメイン（空白区切り）
-    <input id="launch-allow" type="text" autocomplete="off" spellcheck="false" placeholder="example.com api.example.com">
-  </label>
-  <div class="launch-checks">
-    <label><input type="checkbox" id="launch-local-head"> ローカルの先頭で渡す（local-head）</label>
-    <label><input type="checkbox" id="launch-nested"> 入れ子仮想化を有効にする（nested-virt）</label>
-    <label><input type="checkbox" id="launch-pr-off"> PR 作成の承認を省略する</label>
+  <div class="launch-field">オプション
+    <div class="launch-checks">
+      <label><input type="checkbox" id="launch-nested"> VM の中で KVM を使えるようにする (入れ子の仮想化)</label>
+    </div>
   </div>
   <p id="launch-status" class="login-status" role="status" aria-live="polite"></p>
   <div class="dialog-actions">

@@ -45,6 +45,9 @@ type Config struct {
 	// RemoteRepos はリモートリポジトリから run を起動するときの許可ホスト。
 	// nil または AllowedHosts が空なら起動を拒否する。
 	RemoteRepos *config.RemoteReposPolicy
+	// ExternalTools は起動フォームの外部ツール選択肢 (設定の tool_servers /
+	// mcp_servers)。空ならフォームに外部ツールの項目を出さない。
+	ExternalTools []config.ExternalTool
 	// LaunchProcess は run の子プロセスを起動する。nil なら同じ実行ファイルを
 	// quagent run --remote-repo ... で起動する既定実装を使う (テスト用の差し替え)。
 	LaunchProcess func(launchID string, opts launchOptions) (output io.ReadCloser, wait func() error, err error)
