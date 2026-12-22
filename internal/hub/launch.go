@@ -225,42 +225,8 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "リクエストを読めない", http.StatusBadRequest)
 		return
 	}
-	if req.Agent != "" && !validLaunchAgent(req.Agent) {
-		http.Error(w, "agent の値が不正", http.StatusBadRequest)
-		return
-	}
-	if req.Image != "" && !validLaunchAgent(req.Image) {
-		http.Error(w, "image の値が不正", http.StatusBadRequest)
-		return
-	}
-	if req.CPUs < 0 || req.CPUs > 64 {
-		http.Error(w, "cpus の値が不正", http.StatusBadRequest)
-		return
-	}
-	if req.MemMiB < 0 || (req.MemMiB > 0 && req.MemMiB < 256) || req.MemMiB > 262144 {
-		http.Error(w, "mem_mib の値が不正", http.StatusBadRequest)
-		return
-	}
-	if !validLaunchTools(req.Tools) {
-		http.Error(w, "tools の値が不正", http.StatusBadRequest)
-		return
-	}
-	if len(req.Allow) > 32 {
-		http.Error(w, "allow は 32 件までです", http.StatusBadRequest)
-		return
-	}
-	for _, d := range req.Allow {
-		if !validLaunchDomain(d) {
-			http.Error(w, "allow のドメインが不正: "+d, http.StatusBadRequest)
-			return
-		}
-	}
-	if len(req.URLs) == 0 {
-		http.Error(w, "リモート URL を 1 つ以上指定してください", http.StatusBadRequest)
-		return
-	}
-	if len(req.URLs) > maxLaunchURLs {
-		http.Error(w, fmt.Sprintf("リモート URL は %d 件までです", maxLaunchURLs), http.StatusBadRequest)
+	if err := validateLaunchFields(req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	rules, err := s.launchRepoRules()

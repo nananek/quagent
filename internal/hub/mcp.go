@@ -530,53 +530,62 @@ func launchApprovalDetail(req launchRequest) map[string]any {
 	}
 }
 
-// checkLaunchRequest は launch_run の入力を handleLaunch と同じ規則で確かめ、
-// 正規化した URL と照合用の参照を返す。承認を作る前に呼ぶ。
-func (s *Server) checkLaunchRequest(req launchRequest) ([]string, []remoteRepoRef, error) {
+// validateLaunchFields は起動リクエストの各項目 (URL の許可照合を除く) を
+// 確かめる。Web の起動 API と MCP の launch_run で同じ規則を使う。
+func validateLaunchFields(req launchRequest) error {
 	if req.Agent != "" && !validLaunchAgent(req.Agent) {
-		return nil, nil, errors.New("agent の値が不正")
+		return errors.New("agent の値が不正")
 	}
 	if req.Image != "" && !validLaunchAgent(req.Image) {
-		return nil, nil, errors.New("image の値が不正")
+		return errors.New("image の値が不正")
 	}
 	if req.CPUs < 0 || req.CPUs > 64 {
-		return nil, nil, errors.New("cpus の値が不正")
+		return errors.New("cpus の値が不正")
 	}
 	if req.MemMiB < 0 || (req.MemMiB > 0 && req.MemMiB < 256) || req.MemMiB > 262144 {
-		return nil, nil, errors.New("mem_mib の値が不正")
+		return errors.New("mem_mib の値が不正")
 	}
 	if !validLaunchTools(req.Tools) {
-		return nil, nil, errors.New("tools の値が不正")
+		return errors.New("tools の値が不正")
 	}
 	if req.Tools != "" && (len(req.WithTools) > 0 || len(req.WithoutTools) > 0) {
-		return nil, nil, errors.New("tools と with_tools / without_tools は同時に指定できない")
+		return errors.New("tools と with_tools / without_tools は同時に指定できない")
 	}
 	for _, field := range []struct {
 		label string
 		names []string
 	}{{"with_tools", req.WithTools}, {"without_tools", req.WithoutTools}} {
 		if len(field.names) > 32 {
-			return nil, nil, fmt.Errorf("%s は 32 件までです", field.label)
+			return fmt.Errorf("%s は 32 件までです", field.label)
 		}
 		for _, name := range field.names {
 			if !validLaunchAgent(name) {
-				return nil, nil, fmt.Errorf("%s の名前が不正: %s", field.label, name)
+				return fmt.Errorf("%s の名前が不正: %s", field.label, name)
 			}
 		}
 	}
 	if len(req.Allow) > 32 {
-		return nil, nil, errors.New("allow は 32 件までです")
+		return errors.New("allow は 32 件までです")
 	}
 	for _, d := range req.Allow {
 		if !validLaunchDomain(d) {
-			return nil, nil, errors.New("allow のドメインが不正: " + d)
+			return errors.New("allow のドメインが不正: " + d)
 		}
 	}
 	if len(req.URLs) == 0 {
-		return nil, nil, errors.New("リモート URL を 1 つ以上指定してください")
+		return errors.New("リモート URL を 1 つ以上指定してください")
 	}
 	if len(req.URLs) > maxLaunchURLs {
-		return nil, nil, fmt.Errorf("リモート URL は %d 件までです", maxLaunchURLs)
+		return fmt.Errorf("リモート URL は %d 件までです", maxLaunchURLs)
+	}
+	return nil
+}
+
+// checkLaunchRequest は launch_run の入力を handleLaunch と同じ規則で確かめ、
+// 正規化した URL と照合用の参照を返す。承認を作る前に呼ぶ。
+func (s *Server) checkLaunchRequest(req launchRequest) ([]string, []remoteRepoRef, error) {
+	if err := validateLaunchFields(req); err != nil {
+		return nil, nil, err
 	}
 	rules, err := s.launchRepoRules()
 	if err != nil {
