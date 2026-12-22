@@ -1445,11 +1445,62 @@
   // remote agent の SSH コマンド履歴。run が書き出すスナップショットを hub が
   // API で返し、ここでは時刻とコマンドを HTML として流す (値は textContent で
   // 入れる)。新しい順ではなく実行順に積み、末尾へ追随する。
+  // コマンド全文のモーダル。長いコマンドはカード側で折り返して高さを抑え、
+  // 省略したときはその旨を明示する。全文はモーダルで、行番号は論理行ごとに
+  // 付け、折り返しても番号がずれない形にする (行を flex の行にして番号の
+  // セルを分ける)。
+  let historyDialogText = "";
+  function openHistoryDialog(entry) {
+    const dialog = document.getElementById("history-dialog");
+    if (!dialog) return;
+    historyDialogText = entry.command || "";
+    const timeEl = document.getElementById("history-dialog-time");
+    if (timeEl) timeEl.textContent = entry.at ? new Date(entry.at).toLocaleString() : "";
+    const linesEl = document.getElementById("history-dialog-lines");
+    if (linesEl) {
+      linesEl.replaceChildren();
+      historyDialogText.split("\n").forEach((line, i) => {
+        const row = document.createElement("div");
+        row.className = "cmd-line";
+        const no = document.createElement("span");
+        no.className = "cmd-lineno";
+        no.textContent = String(i + 1);
+        const code = document.createElement("code");
+        code.textContent = line;
+        row.append(no, code);
+        linesEl.appendChild(row);
+      });
+    }
+    if (!dialog.open) dialog.showModal();
+  }
+  function wireHistoryDialogOnce() {
+    const closeBtn = document.getElementById("history-dialog-close");
+    if (closeBtn) {
+      closeBtn.addEventListener("click", () => {
+        const dialog = document.getElementById("history-dialog");
+        if (dialog) dialog.close();
+      });
+    }
+    const copyBtn = document.getElementById("history-dialog-copy");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(historyDialogText);
+          copyBtn.textContent = "コピーしました";
+        } catch (e) {
+          copyBtn.textContent = "コピーできません";
+        }
+        setTimeout(() => { copyBtn.textContent = "コピー"; }, 1500);
+      });
+    }
+  }
+
   let remoteHistoryStarted = false;
   function startRemoteHistoryOnce(id) {
     const list = document.getElementById("remote-history");
     if (!list || remoteHistoryStarted) return;
     remoteHistoryStarted = true;
+    wireHistoryDialogOnce();
     const status = document.getElementById("remote-history-status");
     let lastJSON = "";
     async function load() {
@@ -1469,11 +1520,24 @@
         list.replaceChildren();
         for (const e of entries) {
           const li = document.createElement("li");
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "history-card";
+          btn.setAttribute("aria-haspopup", "dialog");
           const time = document.createElement("time");
           time.textContent = e.at ? new Date(e.at).toLocaleTimeString() : "";
           const code = document.createElement("code");
-          code.textContent = e.command || "";
-          li.append(time, code);
+          const full = e.command || "";
+          code.textContent = full;
+          btn.append(time, code);
+          if (full.split("\n").length > 3 || full.length > 240) {
+            const more = document.createElement("span");
+            more.className = "history-more";
+            more.textContent = "一部を省略しています（クリックで全文）";
+            btn.appendChild(more);
+          }
+          btn.addEventListener("click", () => openHistoryDialog(e));
+          li.appendChild(btn);
           list.appendChild(li);
         }
         if (status) {

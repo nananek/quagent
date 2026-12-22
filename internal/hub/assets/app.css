@@ -596,14 +596,69 @@ body[data-screen="detail"] #session-detail {
   flex-direction: column;
   gap: .3rem;
 }
-.remote-history li {
+.remote-history .history-card {
   display: flex;
   gap: .6rem;
   align-items: baseline;
-  font-size: .85rem;
+  width: 100%;
+  padding: .5rem .6rem;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--surface);
+  color: var(--text);
+  font-family: Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  font-size: .82rem;
+  text-align: left;
+  cursor: pointer;
 }
-.remote-history time { color: var(--muted); flex: 0 0 auto; font-size: .78rem; }
-.remote-history code { overflow-wrap: anywhere; }
+.remote-history .history-card:hover { border-color: var(--accent); }
+.remote-history .history-card time { color: var(--muted); flex: 0 0 auto; font-size: .78rem; }
+.remote-history .history-card code {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 3.6em;
+}
+.remote-history .history-more {
+  flex: 0 0 auto;
+  color: var(--accent);
+  font-size: .75rem;
+}
+.cmd-lines {
+  max-height: 55vh;
+  overflow: auto;
+  padding: .6rem .7rem;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--surface);
+  font-family: Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  font-size: .82rem;
+}
+.cmd-line { display: flex; gap: .7rem; }
+.cmd-lineno {
+  flex: 0 0 2.2rem;
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+}
+.cmd-line code { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* navbar の左端は hub のホスト名で固定する。画面ごとに変わる文字列を置くと
+   後ろのボタンの位置がずれてしまうため、画面名やセッション名は navbar に
+   置かない。 */
+.hub-brand {
+  flex: 0 0 auto;
+  font-family: Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  font-size: .95rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.list-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: .6rem;
+}
 #session-detail .op-section #detail-fields {
   border: 0;
   padding: 0;

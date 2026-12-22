@@ -10,18 +10,18 @@
 </head>
 <body data-screen="sessions">
 <header>
-  <h1>セッション</h1>
+  <span class="hub-brand" title="この hub のホスト名">{{.Host}}</span>
   <nav class="hub-nav" aria-label="画面の導線">
     <a href="/" class="active" aria-current="page">セッション一覧</a>
     <a href="/settings">設定</a>
   </nav>
-  <div class="session-actions">
-    <button type="button" id="launch-open" class="primary" aria-haspopup="dialog">リモートリポジトリから起動</button>
-  </div>
   <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
 </header>
 <main>
   <section id="session-pane">
+    <div class="list-toolbar">
+      <button type="button" id="launch-open" class="primary" aria-haspopup="dialog">+ リモートリポジトリから起動する</button>
+    </div>
     {{if .Sessions}}
     <ul id="session-list">
       {{range .Sessions}}

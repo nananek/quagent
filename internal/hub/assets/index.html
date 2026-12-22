@@ -11,19 +11,22 @@
 </head>
 <body data-session="{{.ID}}" data-screen="terminal">
 <header>
-  <h1 id="session-name">{{.Name}}</h1>
+  <span class="hub-brand" title="この hub のホスト名">{{.Host}}</span>
   <nav class="hub-nav" aria-label="画面の導線">
     <a href="/">セッション一覧</a>
     <a href="/settings">設定</a>
     <span class="nav-current" aria-current="page">端末</span>
   </nav>
-  <div class="session-actions">
-    <button type="button" id="session-details-open" aria-haspopup="dialog">詳細</button>
-    <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}" aria-haspopup="dialog">終了</button>
-  </div>
   <span id="conn" class="conn">接続中…</span>
   <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
 </header>
+<div class="sub-nav" aria-label="セッションの情報と操作">
+  <span class="sub-nav-name" id="session-name">{{.Name}}</span>
+  <div class="session-toolbar" role="toolbar" aria-label="セッションの補助操作">
+    <button type="button" id="session-details-open" aria-haspopup="dialog">詳細</button>
+    <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}" aria-haspopup="dialog">終了</button>
+  </div>
+</div>
 <main>
   <section id="terminal-wrap">
     <p id="terminal-notice" class="notice" role="alert" hidden></p>

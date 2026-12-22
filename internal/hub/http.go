@@ -525,11 +525,21 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// displayHost は navbar の左端に固定表示する、この hub のホスト名。
+// BaseURL のホスト部を使う。画面ごとに変わる文字列を navbar の左端に置くと
+// 後ろの導線の位置がずれるため、ホスト名で固定する。
+func (s *Server) displayHost() string {
+	if u, err := url.Parse(s.baseURL); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return "quagent hub"
+}
+
 // renderSessionPage はセッションの操作画面 (端末と承認パネル) を返す。
 func (s *Server) renderSessionPage(w http.ResponseWriter, sess *Session) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// セッション名と ID だけ差し込む (それ以外は静的な JS が /api/session から取る)。
-	_ = indexTemplate.Execute(w, map[string]string{"Name": sess.Name, "ID": sess.ID})
+	_ = indexTemplate.Execute(w, map[string]string{"Name": sess.Name, "ID": sess.ID, "Host": s.displayHost()})
 }
 
 // renderSessionDetail はセッション操作画面を返す。詳細の中身は JS が
@@ -538,7 +548,7 @@ func (s *Server) renderSessionPage(w http.ResponseWriter, sess *Session) {
 func (s *Server) renderSessionDetail(w http.ResponseWriter, sess *Session) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = sessionDetailTemplate.Execute(w, map[string]string{
-		"Name": sess.Name, "ID": sess.ID, "Agent": sess.Agent,
+		"Name": sess.Name, "ID": sess.ID, "Agent": sess.Agent, "Host": s.displayHost(),
 	})
 }
 
@@ -546,7 +556,7 @@ func (s *Server) renderSessionDetail(w http.ResponseWriter, sess *Session) {
 func (s *Server) renderSettings(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = settingsTemplate.Execute(w, map[string]string{
-		"Username": s.cfg.Operator.Username,
+		"Username": s.cfg.Operator.Username, "Host": s.displayHost(),
 	})
 }
 
@@ -563,6 +573,7 @@ type sessionListEntry struct {
 
 type sessionListView struct {
 	Sessions []sessionListEntry
+	Host     string
 }
 
 // renderSessionList は登録中のセッションを一覧にして返す。
@@ -574,7 +585,7 @@ func (s *Server) renderSessionList(w http.ResponseWriter) {
 		}
 		return list[i].ID < list[j].ID
 	})
-	view := sessionListView{Sessions: make([]sessionListEntry, 0, len(list))}
+	view := sessionListView{Sessions: make([]sessionListEntry, 0, len(list)), Host: s.displayHost()}
 	for _, sess := range list {
 		escaped := url.PathEscape(sess.ID)
 		href := "/session/" + escaped
