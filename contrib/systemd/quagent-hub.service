@@ -22,9 +22,10 @@ Wants=network-online.target
 Type=simple
 ExecStart=%h/.local/bin/quagent hub
 
-# tailscale (IP の解決) と tmux (端末の中継) に PATH が通っている必要がある。
-# systemd --user の既定 PATH に入っていない場合は明示する。
-#Environment=PATH=/usr/local/bin:/usr/bin:/bin
+# tailscale (IP の解決) と tmux (端末の中継) に加え、git の署名ラッパー
+# (gpg.program) が ~/.local/bin の rga を PATH 経由で呼ぶ。systemd --user の
+# 既定 PATH には ~/.local/bin が入らないため、ここで明示する。
+Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # Tailscale がまだ上がっていないと起動に失敗するため、間隔を空けて再試行する
 # (tailscale が上がると tailscale ip -4 が通り、待ち受けを開始する)。
