@@ -155,7 +155,7 @@ func TestSessionOperationRemoteAgentStructured(t *testing.T) {
 		t.Fatalf("remote agent の操作画面 = %d: %s", code, body)
 	}
 	for _, want := range []string{
-		`id="history-card"`, `id="approvals"`,
+		`id="history-card"`, `id="subnav-repo"`, `class="sub-nav"`, `id="approvals"`,
 		`id="session-terminate"`, `id="terminate-dialog"`, `id="terminate-confirm"`,
 	} {
 		if !strings.Contains(body, want) {

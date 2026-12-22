@@ -702,6 +702,10 @@
     }
     function renderDetail(data) {
       applyDetailFields(data);
+      const subRepo = document.getElementById("subnav-repo");
+      if (subRepo) subRepo.textContent = data.repo || "";
+      const subState = document.getElementById("subnav-state");
+      if (subState) subState.textContent = data.state || "";
       syncTerminateButton(terminateBtn, data);
     }
     // 戻り値は "ok" / "gone" (対象なし) / "error"。

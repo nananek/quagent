@@ -489,12 +489,57 @@ main.detail-main {
 #session-detail .op-section h2 { margin: 0; font-size: .9rem; }
 /* セッション画面は縦に積まず、平面のグリッドで構成する。広い画面では
    概要・操作・remote 情報を横に並べ、承認と端末は行いっぱいに広げる。 */
-/* セッション画面の常時表示は、履歴 (または端末) のカードと承認コンソールを
-   上下に並べた構成にする。概要や起動ログはボタンからダイアログで開く。 */
-.detail-main #detail-content {
+/* セッション画面は vh で仕切る。上の navbar の下にサブ navbar (リポジトリ名と
+   ボタン) を置き、残りの高さを履歴 (または端末) のペインと承認コンソールの
+   ペインで割り、ページ自体はスクロールさせず各ペインの内部だけがスクロール
+   する。概要や起動ログはボタンからダイアログで開く。 */
+body[data-screen="detail"] {
+  height: 100dvh;
+  overflow: hidden;
+}
+.sub-nav {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  gap: .4rem .9rem;
+  align-items: center;
+  padding: .45rem 1rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--card);
+}
+.sub-nav-name { font-weight: 700; }
+.sub-nav-repo { color: var(--muted); font-size: .85rem; overflow-wrap: anywhere; }
+.sub-nav-state { color: var(--muted); font-size: .85rem; }
+.sub-nav .session-toolbar { margin-left: auto; }
+.sub-nav #terminate-status { flex-basis: 100%; margin: 0; }
+body[data-screen="detail"] main.detail-main { overflow: hidden; }
+body[data-screen="detail"] #session-detail {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.detail-main #detail-content {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) minmax(9rem, 36%);
   gap: .75rem;
+}
+.detail-main #history-card,
+.detail-main #terminal-section,
+.detail-main #approvals-section { min-height: 0; }
+.detail-main #history-card .remote-history {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
+.detail-main #terminal-section #terminal-wrap {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+.detail-main #approvals-section #approvals {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
 }
 .session-toolbar {
   display: flex;
@@ -513,7 +558,6 @@ main.detail-main {
   text-decoration: none;
 }
 .session-toolbar #session-terminate { margin-left: auto; }
-#history-card .remote-history { max-height: 26rem; }
 #startup-dialog-log {
   max-height: 50vh;
   overflow: auto;
