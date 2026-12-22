@@ -1127,6 +1127,7 @@ runcmd:
 	// 能動的に接続してくる (hub の再起動で orphan にならない)。
 	hubRegistered := false
 	hubReady := false // 登録に成功し、再発見用の state socket も用意できた
+	hubSessURL := ""  // フォーク後に案内するセッション画面の URL
 	var hubErr error
 	if o.Hub {
 		req := hubRequest(session, work, repoName, hubRepoDisplay(targets), o.Agent, themeFile, hub.NewInstanceID())
@@ -1159,6 +1160,7 @@ runcmd:
 					reg.HubVersionStatus, reg.HubVersion, hub.ProtocolVersion)
 			}
 			logf("hub に登録した。スマホから開く: %s", reg.URL())
+			hubSessURL = hubSessionURL(reg, filepath.Base(work), o.Agent)
 		}
 	}
 	// hub が起動した子は登録が成功したことを前提にしている。登録できなければ
@@ -1186,7 +1188,7 @@ runcmd:
 	// 登録できなかったときはフォークせず、そのまま端末の TUI で続ける。
 	if o.forkReady != nil {
 		if hubReady {
-			if err := detachForkedChild(work, o.forkReady); err != nil {
+			if err := detachForkedChild(work, o.forkReady, hubSessURL); err != nil {
 				return err
 			}
 			o.forkReady = nil
@@ -1716,6 +1718,25 @@ func hubDial(req hub.Request) (*hub.Registration, error) {
 		return nil, fmt.Errorf("hub の socket が無い (%s)", sock)
 	}
 	return hub.Register(sock, req, 5*time.Second)
+}
+
+// hubSessionURL は hub が発行したアクセス URL (基点 + /s/<シークレット>) から
+// 基点を取り出し、この run のセッション画面の URL を組み立てる。基点が
+// 読み取れないときは空を返し、案内は出しません。
+func hubSessionURL(reg *hub.Registration, id, agent string) string {
+	if reg == nil {
+		return ""
+	}
+	u := reg.URL()
+	i := strings.LastIndex(u, "/s/")
+	if i <= 0 {
+		return ""
+	}
+	path := "/session/" + id
+	if agent == "remote" {
+		path = "/sessions/" + id
+	}
+	return u[:i] + path
 }
 
 // hubRegister は Web 遠隔操作 (hub) にセッションを登録する。hub の socket が無ければ

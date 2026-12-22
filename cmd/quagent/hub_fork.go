@@ -211,11 +211,14 @@ func forkRunArgs(o runOpts) []string {
 func superviseForkedChild(cmd *exec.Cmd, pr *os.File, timeout time.Duration) error {
 	status, err := awaitForkStatus(pr, timeout)
 	switch {
-	case err == nil && status == forkStatusReady:
+	case err == nil && (status == forkStatusReady || strings.HasPrefix(status, forkStatusReady+" ")):
 		if err := cmd.Process.Release(); err != nil {
 			return fmt.Errorf("バックグラウンドの子プロセスを切り離せない: %w", err)
 		}
 		logf("バックグラウンドで起動した (端末から切り離した)")
+		if u := strings.TrimSpace(strings.TrimPrefix(status, forkStatusReady)); u != "" {
+			logf("hub のセッション画面: %s", u)
+		}
 		return nil
 	case err == nil && status == forkStatusStay:
 		return waitForkChildExit(cmd)
@@ -317,7 +320,7 @@ func notifyForkStay(ready *os.File) {
 // detachForkedChild は起動に成功した子を端末から切り離す。新しいセッションへ
 // 移り、標準入出力をログファイル (work/run.log) と /dev/null へ付け替えてから
 // 親へ ready を返す。以降のログは run.log に残り、終了時にログ保存先へ写される。
-func detachForkedChild(work string, ready *os.File) error {
+func detachForkedChild(work string, ready *os.File, sessionURL string) error {
 	logPath := filepath.Join(work, "run.log")
 	logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
@@ -353,7 +356,11 @@ func detachForkedChild(work string, ready *os.File) error {
 	os.Stderr = logFile
 	logf("バックグラウンドで実行中 (ログ: %s)", logPath)
 	if ready != nil {
-		_, _ = ready.Write([]byte(forkStatusReady + "\n"))
+		line := forkStatusReady
+		if sessionURL != "" {
+			line += " " + sessionURL
+		}
+		_, _ = ready.Write([]byte(line + "\n"))
 		_ = ready.Close()
 	}
 	return nil

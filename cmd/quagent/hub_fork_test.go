@@ -284,7 +284,7 @@ func TestHelperDetachForkedChild(t *testing.T) {
 		t.Skip("helper")
 	}
 	ready := os.NewFile(forkReadyFD, "hub-fork-status")
-	if err := detachForkedChild(os.Getenv("QUAGENT_TEST_DETACH_WORK"), ready); err != nil {
+	if err := detachForkedChild(os.Getenv("QUAGENT_TEST_DETACH_WORK"), ready, ""); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
 	}
