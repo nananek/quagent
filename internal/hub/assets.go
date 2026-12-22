@@ -25,3 +25,6 @@ var sessionDetailTemplate = template.Must(template.ParseFS(assetsFS, "assets/ses
 
 // startupTemplate は起動ログの画面 (成功時はセッション操作画面へ移る)。
 var startupTemplate = template.Must(template.ParseFS(assetsFS, "assets/startup.html"))
+
+// approvalsTemplate は全セッションの承認待ちを並べる画面。
+var approvalsTemplate = template.Must(template.ParseFS(assetsFS, "assets/approvals.html"))

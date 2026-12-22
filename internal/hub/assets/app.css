@@ -103,7 +103,7 @@ header h1 {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* ログイン後の全画面に置く共通ナビゲーション (セッション一覧 / 設定)。
+/* ログイン後の全画面に置く共通ナビゲーション (セッション一覧 / 承認待ち / 設定)。
    いまいる画面は active と aria-current="page" で示す。 */
 .hub-nav {
   display: flex;
@@ -852,4 +852,26 @@ main.startup-main {
   #approvals { flex: 1 1 45%; max-width: none; border-left: 0; border-top: 1px solid var(--line); }
   header { flex-wrap: wrap; }
   .hub-nav { order: 3; width: 100%; }
+}
+/* 承認待ちページ (全セッションの承認をまとめて出す)。カードの見た目は
+   セッション画面の承認パネル (.card) をそのまま使う。 */
+#approvals-list .empty { margin: .25rem 0; }
+#approvals-list .card .status { color: var(--muted); }
+#approvals-list .card .status.ng { color: var(--ng); }
+#approvals-list .question-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .4rem;
+  margin-top: .5rem;
+}
+#approvals-list .question-form input {
+  flex: 1 1 14rem;
+  min-width: 0;
+  font: inherit;
+  font-size: .8rem;
+  padding: .35rem .5rem;
+  border: 1px solid var(--line);
+  border-radius: .45rem;
+  background: var(--bg);
+  color: var(--fg);
 }
