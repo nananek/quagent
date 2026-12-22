@@ -77,7 +77,7 @@ func dispatch(args []string) error {
 		}
 		return runMain(runOpts{Repo: l.Repo, Repos: l.Repos, Recipe: l.Recipe, CPUs: l.CPUs, MemMiB: l.MemMiB,
 			MountTmp: l.MountTmp, Copy: l.Copy, WorkSize: l.WorkSize,
-			NestedVirt: l.NestedVirt, LocalHead: l.LocalHead, Agent: l.Agent, PRApproval: l.PRApproval, Interactive: true, Hub: l.Hub,
+			NestedVirt: l.NestedVirt, LocalHead: l.LocalHead, Agent: l.Agent, Remote: l.Remote, PRApproval: l.PRApproval, Interactive: true, Hub: l.Hub,
 			Tools: l.Tools, ToolsSet: l.ToolsSet,
 			AfterSession: afterSession})
 	}
@@ -236,6 +236,7 @@ func cmdRun(args []string) error {
 	mem := fs.Int("mem", 8192, "VM のメモリ (MiB)")
 	recipe := fs.String("image", image.DefaultRecipe, "使うベースイメージのレシピ (quagent image recipes)")
 	agent := fs.String("agent", DefaultAgent, "VM 内で動かすエージェント ("+strings.Join(agentNames(), " / ")+")")
+	remoteLogin := fs.Bool("remote", false, "Tailscale 経由の remote login (SSH で VM へ入る) を有効にする。エージェントの選択とは独立")
 	copyDir := fs.Bool("copy", false, "git の履歴ではなく、--repo (既定 cwd) のディレクトリをそのまま VM の /work へコピーする")
 	workSize := fs.String("work-size", "", "--copy の /work ディスク容量 (例: 20G)。空ならコピー元から自動")
 	mountTmp := fs.Bool("mount-tmp", false, "repo の .tmp と VM の /work/.tmp (64 MiB) を受け渡す (起動時にコピー、終了時に回収)")
@@ -304,6 +305,7 @@ func cmdRun(args []string) error {
 		NestedVirt:   *nested,
 		LocalHead:    *localHead,
 		Agent:        *agent,
+		Remote:       *remoteLogin,
 		PRApproval:   *prApproval,
 		Hub:          *hubReg,
 		TermTheme:    *termTheme,

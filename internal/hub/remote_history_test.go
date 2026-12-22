@@ -11,8 +11,9 @@ import (
 	"github.com/nananek/quagent/internal/paths"
 )
 
-// TestRemoteHistoryEndpoint は remote agent セッションの画面に端末への導線が
-// 無く、SSH コマンド履歴が API から HTML 表示用に返ることを確かめる。
+// TestRemoteHistoryEndpoint は remote login のセッション (agent=none) の
+// 画面に端末への導線が無く、SSH コマンド履歴が API から HTML 表示用に
+// 返ることを確かめる。
 func TestRemoteHistoryEndpoint(t *testing.T) {
 	s := newTestServer()
 	work := filepath.Join(paths.RunsDir(), "hist-run")
@@ -24,10 +25,11 @@ func TestRemoteHistoryEndpoint(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(work, remoteHistoryFileName), []byte(log), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sess, err := newSession("hist-run", "hist", "/repo/h", "remote", "quagent-hist-run", filepath.Join(work, "console.sock"))
+	sess, err := newSession("hist-run", "hist", "/repo/h", "none", "quagent-hist-run", filepath.Join(work, "console.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	sess.Remote = true
 	if err := s.reg.add(sess); err != nil {
 		t.Fatal(err)
 	}

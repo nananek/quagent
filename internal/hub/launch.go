@@ -181,6 +181,7 @@ func newLaunchID() (string, error) {
 type launchRequest struct {
 	URLs          []string `json:"urls"`
 	Agent         string   `json:"agent"`
+	Remote        bool     `json:"remote"`
 	Branch        string   `json:"branch"`
 	Image         string   `json:"image"`
 	CPUs          int      `json:"cpus"`
@@ -198,6 +199,7 @@ type launchRequest struct {
 type launchOptions struct {
 	URLs          []string
 	Agent         string
+	Remote        bool
 	Branch        string
 	Image         string
 	CPUs          int
@@ -334,7 +336,7 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 		launcher = defaultLaunchProcess
 	}
 	opts := launchOptions{
-		URLs: urls, Agent: req.Agent, Branch: req.Branch, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
+		URLs: urls, Agent: req.Agent, Remote: req.Remote, Branch: req.Branch, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
 		Tools: req.Tools, WithTools: req.WithTools, WithoutTools: req.WithoutTools,
 		Allow: req.Allow, LocalHead: req.LocalHead,
 		NestedVirt: req.NestedVirt, PRApprovalOff: req.PRApprovalOff,
@@ -482,6 +484,9 @@ func defaultLaunchProcess(launchID string, opts launchOptions) (io.ReadCloser, f
 	}
 	if opts.Agent != "" {
 		args = append(args, "--agent", opts.Agent)
+	}
+	if opts.Remote {
+		args = append(args, "--remote")
 	}
 	if opts.Branch != "" {
 		args = append(args, "--branch", opts.Branch)

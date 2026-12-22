@@ -26,6 +26,7 @@ type Session struct {
 	Name       string
 	Repo       string
 	Agent      string
+	Remote     bool   // remote login (Tailscale 経由の SSH) が有効か
 	Tmux       string // tmux セッション名 (端末の中継に使う)
 	Console    string // console.sock のパス (承認の中継に使う)
 	ThemeFile  string // ブラウザの配色を書くファイル (端末の配色判定が失敗したとき用)

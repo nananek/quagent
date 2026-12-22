@@ -50,7 +50,7 @@ func TestAgyColorScheme(t *testing.T) {
 
 func TestAgentNames(t *testing.T) {
 	names := agentNames()
-	for _, want := range []string{"opencode", "claude", "agy", "codex", "remote"} {
+	for _, want := range []string{"opencode", "claude", "agy", "codex", "none"} {
 		found := false
 		for _, n := range names {
 			if n == want {
@@ -61,6 +61,40 @@ func TestAgentNames(t *testing.T) {
 		if !found {
 			t.Errorf("agentNames() に %q が含まれていない: %v", want, names)
 		}
+	}
+	for _, n := range names {
+		if n == RemoteAgent {
+			t.Errorf("agentNames() に廃止した %q が残っている: %v", RemoteAgent, names)
+		}
+	}
+}
+
+func TestValidateAgentSelection(t *testing.T) {
+	for _, tc := range []struct {
+		agent   string
+		remote  bool
+		wantErr bool
+	}{
+		{"opencode", false, false},
+		{"opencode", true, false},
+		{"claude", true, false},
+		{"none", true, false},
+		{"none", false, true},
+		{"remote", true, true},
+		{"remote", false, true},
+	} {
+		err := validateAgentSelection(tc.agent, tc.remote)
+		if tc.wantErr && err == nil {
+			t.Errorf("validateAgentSelection(%q, %v) が通った", tc.agent, tc.remote)
+		}
+		if !tc.wantErr && err != nil {
+			t.Errorf("validateAgentSelection(%q, %v) = %v", tc.agent, tc.remote, err)
+		}
+	}
+	// 廃止した remote のエラーは移行先を示す。
+	err := validateAgentSelection(RemoteAgent, true)
+	if err == nil || !strings.Contains(err.Error(), NoneAgent) || !strings.Contains(err.Error(), "--remote") {
+		t.Errorf("remote のエラーに移行先が無い: %v", err)
 	}
 }
 

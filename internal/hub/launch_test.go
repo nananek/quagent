@@ -100,14 +100,16 @@ func TestLaunchValidation(t *testing.T) {
 	oc := operatorClient(t, ts)
 
 	cases := map[string]string{
-		"許可ホスト外":     `{"urls":["https://gitlab.com/org/repo.git"]}`,
-		"接頭辞の誤認":     `{"urls":["https://github.com.evil.com/org/repo.git"]}`,
-		"資格情報入り":     `{"urls":["https://user:pass@github.com/org/repo.git"]}`,
-		"sshパスワード入り": `{"urls":["ssh://git:secret@github.com/org/repo.git"]}`,
-		"空":          `{"urls":[]}`,
-		"件数超過":       `{"urls":["https://github.com/a/1","https://github.com/a/2","https://github.com/a/3","https://github.com/a/4","https://github.com/a/5","https://github.com/a/6","https://github.com/a/7","https://github.com/a/8","https://github.com/a/9"]}`,
-		"ダッシュ始まり":    `{"urls":["-https://github.com/org/repo.git"]}`,
-		"未知のフィールド":   `{"urls":["https://github.com/org/repo.git"],"bogus":1}`,
+		"許可ホスト外":            `{"urls":["https://gitlab.com/org/repo.git"]}`,
+		"接頭辞の誤認":            `{"urls":["https://github.com.evil.com/org/repo.git"]}`,
+		"資格情報入り":            `{"urls":["https://user:pass@github.com/org/repo.git"]}`,
+		"sshパスワード入り":        `{"urls":["ssh://git:secret@github.com/org/repo.git"]}`,
+		"空":                 `{"urls":[]}`,
+		"件数超過":              `{"urls":["https://github.com/a/1","https://github.com/a/2","https://github.com/a/3","https://github.com/a/4","https://github.com/a/5","https://github.com/a/6","https://github.com/a/7","https://github.com/a/8","https://github.com/a/9"]}`,
+		"ダッシュ始まり":           `{"urls":["-https://github.com/org/repo.git"]}`,
+		"未知のフィールド":          `{"urls":["https://github.com/org/repo.git"],"bogus":1}`,
+		"agent の remote 廃止": `{"urls":["https://github.com/org/repo.git"],"agent":"remote"}`,
+		"none で remote なし":  `{"urls":["https://github.com/org/repo.git"],"agent":"none"}`,
 	}
 	for name, body := range cases {
 		resp, b := postLaunch(t, oc, ts.URL, body, nil)
@@ -286,6 +288,27 @@ func TestLaunchPassesOptions(t *testing.T) {
 	got := fake.lastOpts
 	if got.CPUs != 8 || got.MemMiB != 16384 || got.Tools != "all" || !got.LocalHead || !got.PRApprovalOff || len(got.Allow) != 1 || got.Allow[0] != "example.com" || got.Agent != "claude" || got.Image != "arch" {
 		t.Fatalf("選択肢が渡っていない: %+v", got)
+	}
+	if got.Remote {
+		t.Fatalf("remote を指定していないのに有効になっている: %+v", got)
+	}
+
+	// agent=none は remote login と組み合わせれば起動でき、両方が子へ渡る。
+	resp, body = postLaunch(t, c, ts.URL, `{"urls":["https://github.com/nananek/quagent"],"agent":"none","remote":true}`, nil)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("none + remote の起動 = %d: %s", resp.StatusCode, body)
+	}
+	if got = fake.lastOpts; got.Agent != "none" || !got.Remote {
+		t.Fatalf("none + remote が渡っていない: %+v", got)
+	}
+
+	// 中継と remote login の両方オンも起動できる。
+	resp, body = postLaunch(t, c, ts.URL, `{"urls":["https://github.com/nananek/quagent"],"agent":"claude","remote":true}`, nil)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("claude + remote の起動 = %d: %s", resp.StatusCode, body)
+	}
+	if got = fake.lastOpts; got.Agent != "claude" || !got.Remote {
+		t.Fatalf("claude + remote が渡っていない: %+v", got)
 	}
 
 	for _, bad := range []string{

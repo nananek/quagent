@@ -78,6 +78,55 @@ func TestRegisterRoundTrip(t *testing.T) {
 	t.Fatal("切断後も登録が残っている")
 }
 
+// TestRegisterRemoteLogin は remote login の申告がセッションへ伝わることと、
+// 旧 run の agent=remote を agent=none + remote login として吸収することを確かめる。
+func TestRegisterRemoteLogin(t *testing.T) {
+	console := testConsolePath(t, "r1")
+	sock := filepath.Join(t.TempDir(), "hub.sock")
+	s := newTestServer()
+	ln, err := s.listenRegister(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	reg, err := Register(sock, Request{
+		ID: "r1", Name: "repo", Repo: "/repo", Agent: "none", Remote: true,
+		Session: "quagent-r1", Console: console,
+	}, 2*time.Second)
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	defer reg.Close()
+	sess, ok := s.reg.get("r1")
+	if !ok {
+		t.Fatal("登録されていない")
+	}
+	if sess.Agent != "none" || !sess.Remote {
+		t.Errorf("agent=%q remote=%v, want none + remote login", sess.Agent, sess.Remote)
+	}
+	if got := sessionDetailInfo(sess)["remote_login"]; got != "true" {
+		t.Errorf("remote_login = %q, want true", got)
+	}
+
+	// 旧 run (agent=remote、remote の申告なし) は none + remote login に読み替える。
+	reg2, err := Register(sock, Request{
+		ID: "r2", Name: "repo", Repo: "/repo", Agent: "remote",
+		Session: "quagent-r2", Console: console,
+	}, 2*time.Second)
+	if err != nil {
+		t.Fatalf("Register (旧 run): %v", err)
+	}
+	defer reg2.Close()
+	sess2, ok := s.reg.get("r2")
+	if !ok {
+		t.Fatal("旧 run が登録されていない")
+	}
+	if sess2.Agent != "none" || !sess2.Remote {
+		t.Errorf("旧 run: agent=%q remote=%v, want none + remote login", sess2.Agent, sess2.Remote)
+	}
+}
+
 // TestRegisterDuplicateIDRejected は同じ ID の 2 件目を拒否し、1 件目が切れた
 // あとには登録できることを確かめる。
 func TestRegisterDuplicateIDRejected(t *testing.T) {

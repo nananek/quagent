@@ -46,11 +46,14 @@ func versionStatus(peer int) string {
 // 登録後も同じ接続で URL の再発行を要求できる。hub が run の state から
 // 能動的に接続する場合も、run が同じ register を送って始める。
 type registerMsg struct {
-	Type    string `json:"type"` // "register" / "reissue"
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Repo    string `json:"repo"`
-	Agent   string `json:"agent"`
+	Type  string `json:"type"` // "register" / "reissue"
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Repo  string `json:"repo"`
+	Agent string `json:"agent"`
+	// Remote は remote login (Tailscale 経由の SSH) が有効か。任意項目で、
+	// 古い run は送らない (hub は無効として吸収する)。
+	Remote  bool   `json:"remote,omitempty"`
 	Session string `json:"session"` // tmux セッション名
 	Console string `json:"console"` // console.sock のパス
 	// ThemeFile は hub がブラウザの配色を書き込むファイル。run が端末の配色を
@@ -80,6 +83,7 @@ type Request struct {
 	Name      string
 	Repo      string
 	Agent     string
+	Remote    bool // remote login (Tailscale 経由の SSH) が有効か
 	Session   string
 	Console   string
 	ThemeFile string
@@ -150,7 +154,7 @@ func Register(sock string, req Request, timeout time.Duration) (*Registration, e
 	dec := json.NewDecoder(c)
 	msg := registerMsg{
 		Type: "register", ID: req.ID, Name: req.Name, Repo: req.Repo,
-		Agent: req.Agent, Session: req.Session, Console: req.Console,
+		Agent: req.Agent, Remote: req.Remote, Session: req.Session, Console: req.Console,
 		ThemeFile: req.ThemeFile, Version: req.Version, Instance: req.Instance,
 		LaunchID: req.LaunchID,
 	}
@@ -245,12 +249,21 @@ func (s *Server) handleRegister(c net.Conn) {
 		reject("tmux セッション名が不正")
 		return
 	}
+	// 旧 run の agent=remote は、廃止に伴い agent=none + remote login として
+	// 吸収する (hub と run の境界は寛容)。
+	agent := cleanMeta(m.Agent, 40)
+	remote := m.Remote
+	if agent == "remote" {
+		agent = "none"
+		remote = true
+	}
 	sess, err := newSession(cleanMeta(m.ID, 64), cleanMeta(m.Name, 120), cleanMeta(m.Repo, 300),
-		cleanMeta(m.Agent, 40), m.Session, m.Console)
+		agent, m.Session, m.Console)
 	if err != nil {
 		reject(err.Error())
 		return
 	}
+	sess.Remote = remote
 	sess.ThemeFile = m.ThemeFile
 	sess.Instance = cleanMeta(m.Instance, 64)
 	sess.RunVersion = m.Version

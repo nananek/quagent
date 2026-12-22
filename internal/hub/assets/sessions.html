@@ -29,7 +29,7 @@
     <ul id="session-list">
       {{range .Sessions}}
       <li>
-        <a href="{{.Href}}"><span class="sname">{{.Name}}</span><span class="smeta">{{.Agent}} / {{.Repo}}{{if eq .State "terminating"}} / 終了処理中{{end}}</span></a>
+        <a href="{{.Href}}"><span class="sname">{{.Name}}</span><span class="smeta">{{.Agent}}{{if .Remote}} + remote login{{end}} / {{.Repo}}{{if eq .State "terminating"}} / 終了処理中{{end}}</span></a>
         <div class="session-row-actions">
           <button type="button" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}" aria-haspopup="dialog">終了</button>
         </div>
@@ -68,9 +68,15 @@
       <option value="claude">claude</option>
       <option value="codex">codex</option>
       <option value="agy">agy</option>
-      <option value="remote">remote agent</option>
+      <option value="none">none (自動起動しない)</option>
     </select>
   </label>
+  <div class="launch-field">remote login
+    <div class="launch-checks">
+      <label><input type="checkbox" id="launch-remote"> remote login を有効にする</label>
+    </div>
+    <p class="reason">Tailscale 経由の SSH で VM へ入れます。エージェントの選択とは独立で、none のときは必須です</p>
+  </div>
   <div class="launch-field" id="launch-tools-field" hidden>外部ツール
     <div id="launch-tools" class="launch-checks"></div>
     <p class="reason">このセッションへ渡す OpenAPI / MCP サーバー</p>

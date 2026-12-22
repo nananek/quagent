@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="dark light">
 <title>quagent — {{.Name}}</title>
 <script src="/assets/theme.js"></script>
-{{if ne .Agent "remote"}}<link rel="stylesheet" href="/assets/xterm.css">{{end}}
+{{if ne .Agent "none"}}<link rel="stylesheet" href="/assets/xterm.css">{{end}}
 <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body data-session="{{.ID}}" data-agent="{{.Agent}}" data-screen="detail">
@@ -30,7 +30,7 @@
   <div class="session-toolbar" role="toolbar" aria-label="セッションの補助操作">
     <button type="button" id="session-details-open" aria-haspopup="dialog">詳細</button>
     <button type="button" id="session-log-open" aria-haspopup="dialog">ログ</button>
-    {{if ne .Agent "remote"}}<a class="toolbar-link" href="/session/{{.ID}}">端末を開く</a>{{end}}
+    {{if ne .Agent "none"}}<a class="toolbar-link" href="/session/{{.ID}}">端末を開く</a>{{end}}
     <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}" aria-haspopup="dialog">エージェントを終了</button>
   </div>
   <p id="terminate-status" class="login-status" role="status" aria-live="polite"></p>
@@ -47,14 +47,15 @@
       <button type="button" id="detail-retry">再読み込み</button>
     </div>
     <div id="detail-content" hidden>
-      {{if eq .Agent "remote"}}
+      {{if eq .Remote "true"}}
       <section class="op-section" id="history-card" aria-labelledby="remote-history-title">
         <h2 id="remote-history-title">SSH コマンド履歴</h2>
-        <p class="reason">remote agent が SSH で実行したコマンドを、実行順に表示します。カードを選ぶと全体をモーダルで表示します。</p>
+        <p class="reason">remote login の SSH で実行したコマンドを、実行順に表示します。カードを選ぶと全体をモーダルで表示します。</p>
         <p id="remote-history-status" class="reason" role="status">履歴を読み込んでいます…</p>
         <ol id="remote-history" class="remote-history"></ol>
       </section>
-      {{else}}
+      {{end}}
+      {{if ne .Agent "none"}}
       <section class="op-section" id="terminal-section" aria-labelledby="terminal-title">
         <h2 id="terminal-title">端末</h2>
         <p id="terminal-notice" class="notice" role="alert" hidden></p>
@@ -85,12 +86,13 @@
     <dt>状態</dt><dd id="detail-state"></dd>
     <dt>リポジトリ</dt><dd id="detail-repo"></dd>
     <dt>エージェント</dt><dd id="detail-agent"></dd>
+    <dt>remote login</dt><dd id="detail-remote"></dd>
     <dt>開始時刻</dt><dd id="detail-started"></dd>
     <dt>run の識別子</dt><dd id="detail-run-id"></dd>
     <dt>登録プロトコル</dt><dd id="detail-version"></dd>
   </dl>
-  {{if eq .Agent "remote"}}
-  <p class="reason">remote agent セッションは Tailscale 経由の SSH で外部エージェントから操作します。</p>
+  {{if eq .Remote "true"}}
+  <p class="reason">remote login が有効なセッションは、Tailscale 経由の SSH でも操作できます。</p>
   <dl id="remote-fields" hidden>
     <dt>ノード</dt><dd id="remote-hostname"></dd>
     <dt>DNS</dt><dd id="remote-dns"></dd>
@@ -102,7 +104,7 @@
     <button type="button" id="session-details-close">閉じる</button>
   </div>
 </dialog>
-{{if eq .Agent "remote"}}
+{{if eq .Remote "true"}}
 <dialog id="history-dialog" class="confirm-dialog details-dialog" aria-labelledby="history-dialog-title">
   <h2 id="history-dialog-title">コマンド</h2>
   <p id="history-dialog-time" class="reason"></p>
@@ -138,7 +140,7 @@
     <button type="button" id="terminate-confirm" class="danger">終了する</button>
   </div>
 </dialog>
-{{if ne .Agent "remote"}}
+{{if ne .Agent "none"}}
 <script src="/assets/xterm.js"></script>
 <script src="/assets/addon-fit.js"></script>
 {{end}}

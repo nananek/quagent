@@ -338,19 +338,18 @@ func TestWriteRemoteHistory(t *testing.T) {
 	}
 }
 
-func TestRestartChoicesExcludesRemoteForLocalVM(t *testing.T) {
-	for _, n := range restartChoices("opencode") {
-		if n == RemoteAgent {
-			t.Fatalf("local VM の再起動候補に remote が入っている: %v", restartChoices("opencode"))
+func TestRestartChoicesMatchesCatalog(t *testing.T) {
+	// 再起動の候補は API 中継のカタログそのもの。remote login は起動時の
+	// 設定のままなので、現在のエージェントで候補は変わらない。
+	for _, cur := range []string{"opencode", NoneAgent} {
+		choices := restartChoices(cur)
+		if len(choices) != len(agentNames()) {
+			t.Fatalf("restartChoices(%q) = %v, want %v", cur, choices, agentNames())
 		}
-	}
-	found := false
-	for _, n := range restartChoices(RemoteAgent) {
-		if n == RemoteAgent {
-			found = true
+		for _, n := range choices {
+			if n == RemoteAgent {
+				t.Fatalf("再起動候補に廃止した remote が入っている: %v", choices)
+			}
 		}
-	}
-	if !found {
-		t.Fatal("remote VM の再起動候補に remote が無い")
 	}
 }

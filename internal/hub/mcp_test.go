@@ -421,6 +421,8 @@ func TestMCPLaunchRunRejectsInvalidInput(t *testing.T) {
 		{"許可されていないホスト", map[string]any{"urls": []string{"https://evil.example.com/org/repo.git"}}},
 		{"壊れた URL", map[string]any{"urls": []string{"https://github.com/org/repo.git?token=1"}}},
 		{"agent が不正", map[string]any{"urls": []string{"https://github.com/org/repo.git"}, "agent": "bad agent"}},
+		{"agent の remote 廃止", map[string]any{"urls": []string{"https://github.com/org/repo.git"}, "agent": "remote"}},
+		{"none で remote なし", map[string]any{"urls": []string{"https://github.com/org/repo.git"}, "agent": "none"}},
 		{"cpus が範囲外", map[string]any{"urls": []string{"https://github.com/org/repo.git"}, "cpus": 999}},
 	} {
 		res := callMCPTool(t, session, "launch_run", tc.args)

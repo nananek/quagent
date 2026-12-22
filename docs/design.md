@@ -47,7 +47,7 @@ host ◄─ vsock (run ごとのポート、この VM の CID だけ) ◄─ gue
 
 VM 内部で実行される一般コマンドに対しては、seccomp フィルタにより `AF_VSOCK` ソケットの作成自体を遮断しています。そのため、エージェントやビルドプロセスからホスト側 vsock の任意待受ポートへ直接接続・ポートスキャンすることはできません。ホスト側の LLM/MCP 窓口への通信は、`quagent.host:7070` 経由で常駐デーモン `quagent-guest` が中継します。
 
-通常モードでは sshd は完全に停止・無効化されます。systemd-ssh-generator が生成する vsock / UNIX ソケットの sshd も含めてすべて mask され、停止していない場合は VM の起動を中断します。quagent の VM 操作はすべて vsock 経由で行われ、SSH 接続経路は一切存在しません。remote agent モードだけは例外で、sshd を 127.0.0.1:22 のみで待ち受けさせ、ホスト側 Tailscale ブリッジから vsock 専用ポート経由で中継します (詳細は後述)。
+通常モードでは sshd は完全に停止・無効化されます。systemd-ssh-generator が生成する vsock / UNIX ソケットの sshd も含めてすべて mask され、停止していない場合は VM の起動を中断します。quagent の VM 操作はすべて vsock 経由で行われ、SSH 接続経路は一切存在しません。remote login モードだけは例外で、sshd を 127.0.0.1:22 のみで待ち受けさせ、ホスト側 Tailscale ブリッジから vsock 専用ポート経由で中継します (詳細は後述)。
 
 ## VM 内部仕様: 使い捨てスナップショットと非特権 agent ユーザー
 
@@ -190,7 +190,7 @@ API キー等の認証情報は VM 内には配置しません。VM 内のエー
 
 ## 外部ツール: OpenAPI / MCP サーバーをホスト側で中継する
 
-設定の `tool_servers`（OpenAPI サーバー）と `mcp_servers`（MCP サーバー）は、ホスト側で接続してツールとして中継されます（`internal/toolserver` / `internal/mcpproxy`）。中継されたツールは `internal/exttool` のレジストリに集まり、通常エージェントには組み込み MCP のツールとして、remote agent には `/cli/tool/list`・`/cli/tool/call` 経由の CLI として公開されます。どちらも同じレジストリを見るため、後述のセッションごとの選択が両経路へ同時に効きます。
+設定の `tool_servers`（OpenAPI サーバー）と `mcp_servers`（MCP サーバー）は、ホスト側で接続してツールとして中継されます（`internal/toolserver` / `internal/mcpproxy`）。中継されたツールは `internal/exttool` のレジストリに集まり、通常エージェントには組み込み MCP のツールとして、remote login には `/cli/tool/list`・`/cli/tool/call` 経由の CLI として公開されます。どちらも同じレジストリを見るため、後述のセッションごとの選択が両経路へ同時に効きます。
 
 - **セッションごとの選択:** 渡すサーバーはセッションごとに選べます。既定は各サーバーの `enabled`（省略時は有効）で、起動時の TUI・`--tools` / `--with-tool` / `--without-tool` で上書きできます。同じ VM のままエージェントを再起動するときも選び直せ、レジストリの差し替えで MCP のツール一覧と CLI の両方へ反映されます（外したサーバーとの接続は閉じ、実行中の呼び出しも取り消します）。選択はホスト側の人間だけが行い、ゲストからは増やせません。同じ名前を `tool_servers` と `mcp_servers` の両方に書くことはできません。
 - **MCP サーバーへの接続:** `url`（Streamable HTTP）、`socket`（Unix domain socket 上の Streamable HTTP）、`command`（ホスト上で起動する stdio）のどれか 1 つです。`socket` は絶対パス、`~/...`、`@名前` の抽象ソケットだけを受け付け、相対パスは起動ディレクトリ依存になるため拒否します。socket 接続では環境変数のプロキシを使わず、`Host` ヘッダーは `localhost`、`path` はエンドポイントのパス（既定 `/mcp`）として使います。ツール一覧は接続時に取得して固定します（上流のツールが増減しても追随しません）。ツール名は `<設定キー>__<ツール名>` で、使えない文字は `_` に寄せ、最大 64 文字に収めます。中継するのはツール呼び出しだけで、resources / prompts は公開しません。sampling / roots / elicitation はクライアント能力として広告しないため、上流からホストの LLM やファイルへ触る経路は生まれません。`command` はホストのユーザー権限でそのまま実行されます（設定を書けるのは利用者本人だけですが、信頼できるコマンドだけを書く前提です）。`env` の `${VAR}` はホストの環境変数で展開します。
@@ -329,9 +329,9 @@ PR 作成は既定で承認制（`--pr-approval`、TUI の起動設定「PR を�
 - 自動 push に戻す場合は `--pr-approval=false` を指定します。
 - 承認フローを有効にした場合でも、PR 作成後に PR サービス上で内容を最終確認することを推奨します。
 
-## remote agent モード: ホスト側 ephemeral Tailscale ノードと vsock SSH 橋渡し
+## remote login モード: ホスト側 ephemeral Tailscale ノードと vsock SSH 橋渡し
 
-remote agent モード (`--agent remote` / TUI の `remote agent`) は、VM 内でコーディングエージェントを起動せず、外部エージェント (Muse など) が Tailscale 経由の SSH で VM を操作するためのモードです。隔離の主体をホスト側に置く原則を保つため、Tailscale ノードはゲストではなくホスト側の per-run sidecar (`internal/remote`) として動かします。
+remote login (`--remote`、エージェントの選択とは独立した起動オプション) は、外部エージェント (Muse など) が Tailscale 経由の SSH で VM を操作するための機能です。`--agent none` と組み合わせると、VM 内でコーディングエージェントを自動起動しません。隔離の主体をホスト側に置く原則を保つため、Tailscale ノードはゲストではなくホスト側の per-run sidecar (`internal/remote`) として動かします。
 
 ```text
 外部エージェント ──SSH over Tailscale──► ephemeral node (host 側 userspace tailscaled)
@@ -427,10 +427,10 @@ hub はセッションの `console.sock` へ `{"type":"ui"}` として接続し�
 
 - **共通ヘッダ:** ログイン後の画面 (セッション一覧 `/`、設定 `/settings`、端末 `/session/<ID>`、セッション操作画面 `/sessions/<ID>`、起動ログ `/sessions/<ID>/startup`) に共通のナビゲーションを置き、セッション一覧と設定へのリンク、現在位置 (`active` / `aria-current="page"`) を示します。旧 `/account` は同じ設定画面を返す別名として残します。既存の Cookie・WebAuthn (RP ID / Origin)・tsnet の `base_url` 導出は変えません。
 - **設定画面:** `/settings` は運用者認証を必須にし、`<section>` と見出しで区切ったセクションを縦に並べます (将来のセクション追加は `<section>` を足すだけ)。現在のセクションはパスキーのみで、登録・一覧・名前変更・削除をここに集約します。削除は行に常時表示せず、行の「操作」を開いて「削除…」を選び、パスキー名を示す確認ダイアログ (`<dialog>`) で確定してから `POST /api/passkeys/delete` を呼びます。
-- **端末画面と詳細:** 端末画面 `/session/<ID>` をセッションの基本画面にし、一覧の「詳細」リンクは廃止します。端末画面の「詳細」ボタンは同じ画面の native `<dialog>` を開き、既存の `GET /api/sessions/<ID>` (既存の `/api/session?session=<ID>` も同じ内容) を JS が取得して、リポジトリ、状態 (`running` / `terminating`)、開始時刻 (`started_at`)、run の識別子、エージェント種別、登録プロトコルの版と確認結果 (`hub_version` / `run_version` / `version_status`)、remote agent の接続情報、起動ログへのリンクを textContent で描画します。リポジトリの表示は、run が登録時に渡す表示用文字列 (origin の URL を資格情報を除いて使い、取れなければディレクトリ名) を使い、ホスト側のローカルパスは画面に出しません。ダイアログは読み込み中・対象なし (404)・取得失敗 (通信エラー/5xx) を出し分けます。旧 `/session/<ID>/detail` は `/session/<ID>` へ 302 転送します (remote agent は `/sessions/<ID>` へ)。セッション一覧の行リンクも端末画面 (remote agent は `/sessions/<ID>`) を指します。
+- **端末画面と詳細:** 端末画面 `/session/<ID>` をセッションの基本画面にし、一覧の「詳細」リンクは廃止します。端末画面の「詳細」ボタンは同じ画面の native `<dialog>` を開き、既存の `GET /api/sessions/<ID>` (既存の `/api/session?session=<ID>` も同じ内容) を JS が取得して、リポジトリ、状態 (`running` / `terminating`)、開始時刻 (`started_at`)、run の識別子、エージェント種別、登録プロトコルの版と確認結果 (`hub_version` / `run_version` / `version_status`)、remote login の接続情報、起動ログへのリンクを textContent で描画します。リポジトリの表示は、run が登録時に渡す表示用文字列 (origin の URL を資格情報を除いて使い、取れなければディレクトリ名) を使い、ホスト側のローカルパスは画面に出しません。ダイアログは読み込み中・対象なし (404)・取得失敗 (通信エラー/5xx) を出し分けます。旧 `/session/<ID>/detail` は `/session/<ID>` へ 302 転送します (agent=none のセッションは `/sessions/<ID>` へ)。セッション一覧の行リンクも端末画面 (agent=none は `/sessions/<ID>`) を指します。
 - **セッション操作画面:** `/sessions/<ID>` (ワンタイム URL 交換後の `/`) は端末一色ではなく、概要 (メタデータと状態)、操作 (既存の終了操作と端末画面へのリンク)、端末 (xterm.js のコンポーネント)、承認パネル (既存の承認待ち / ログ / 履歴) をセクションに分けた構造化 Web 画面です。詳細は画面内に表示し、端末画面の詳細ダイアログと同じ項目を持ちます。操作画面は運用者とそのセッションの Cookie だけが開けます。
-- **remote agent:** エージェント種別が `remote` のセッションでは操作画面に xterm を強制せず、承認パネルと接続情報 (既存の `remote.json` があれば `remote_hostname` / `remote_dns` / `remote_ips` / `remote_ssh` を API に含める) を表示し、既存の状態表示 TUI は端末画面へのリンクから開けるようにします。セッション一覧からは `/sessions/<ID>` の操作画面へ入ります。`remote.json` が無い古い run では接続情報の項目を出さないだけでエラーにしません。
-- **端末の排他利用:** 非 remote agent の端末 (xterm.js) は 1 つのブラウザセッション (Cookie) だけが保持します。同じブラウザの複数タブは同じ保持者として扱いますが、別のブラウザセッションから接続した場合は WebSocket をカスタムコード `4001` と理由で閉じ、画面に「別のブラウザで使用中」の案内と再接続ボタンを出します (無言で失敗させません)。既存の同時接続数の上限 (`maxViewersPerSession`) は従来どおり併用します。
+- **remote login:** remote login が有効なセッションでは操作画面に xterm を強制せず、承認パネルと接続情報 (既存の `remote.json` があれば `remote_hostname` / `remote_dns` / `remote_ips` / `remote_ssh` を API に含める) を表示し、既存の状態表示 TUI は端末画面へのリンクから開けるようにします。セッション一覧からは `/sessions/<ID>` の操作画面へ入ります。`remote.json` が無い古い run では接続情報の項目を出さないだけでエラーにしません。
+- **端末の排他利用:** agent=none 以外のセッションの端末 (xterm.js) は 1 つのブラウザセッション (Cookie) だけが保持します。同じブラウザの複数タブは同じ保持者として扱いますが、別のブラウザセッションから接続した場合は WebSocket をカスタムコード `4001` と理由で閉じ、画面に「別のブラウザで使用中」の案内と再接続ボタンを出します (無言で失敗させません)。既存の同時接続数の上限 (`maxViewersPerSession`) は従来どおり併用します。
 - **起動ログ:** hub は起動ログをメモリに保持し、`GET /api/startup/<ID>` (運用者認証限定・GET のみ) で状態 (`starting` / `running` / `failed` / `unavailable`)・ログ・失敗理由を返します。`/sessions/<ID>/startup` は 500 ms 間隔のポーリング (既存の終了待ちと同じ) でログを流し、run の登録で `running` になったら `/sessions/<ID>` の操作画面へ自動的に移ります。失敗時は画面に留まり「起動に失敗しました」の見出し・理由を出し、ログ全文を読める・コピーできる状態にします。ログの無い古い run はエラーにせず `unavailable` (「起動ログはありません」) とします。現時点の hub にはセッションを起動 (spawn) する経路が無いため、起動ログを書き込む呼び出し元はまだ無く、hub 側の API (`BeginStartupLog` / `AppendStartupLog` / `FinishStartupLog` / `FailStartupLog`) を将来の spawn 経路が使う前提です。
 - **終了操作:** `POST /api/sessions/<ID>/terminate` は、状態を変更する要求として `Origin` があれば許可した基点 (基点 URL と実際の待ち受け、ポートまで比較) と照合し、一致しなければ拒否します (Cookie はポートに紐づかないため、同一ホストの別ポートのページからの要求も拒否します)。そのうえで run の `console.sock` へ既存のコンソール終了操作と同じ `{"type":"quit"}` を送ります。run は `runTmux` の `waitSession` で tmux セッションを閉じ、`run` 本体が終了して VM を破棄します (エージェントのプロセス終了だけでなく VM の停止まで含む)。一覧・端末画面・構造化された操作画面の終了ボタンは共通の native `<dialog>` による確認モーダルを開き、確定したときだけ `POST /api/sessions/<ID>/terminate` を呼びます。キャンセルと Esc は何もせず閉じ、通信中は確定とキャンセルを無効にして二重送信を防ぎます。要求後は状態 (`terminating`) を反映して登録が消える (404) までポーリングします。hub が `run.sock` 経由で再発見した接続でも、登録時に受け取った `console.sock` を使うため同じように終了できます。既に終了要求済みのセッションへの再要求は 2 回目の `quit` を送らず状態だけ返します。
 
