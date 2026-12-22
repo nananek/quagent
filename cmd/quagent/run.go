@@ -94,6 +94,12 @@ type runOpts struct {
 	// TermTheme はエージェントに伝える端末の配色 (auto / light / dark)。auto は
 	// 起動した端末の背景色から判定する。空も auto と同じ。
 	TermTheme string
+	// forkReady は --hub の fork で親へ起動状態を伝える書き込み口 (子だけが持つ)。
+	forkReady *os.File
+	// headless は端末に接続せず、tmux セッションの終了だけを待つ。
+	headless bool
+	// hubLaunched は hub が起動した子プロセス (QUAGENT_LAUNCH_ID あり) か。
+	hubLaunched bool
 }
 
 // expectedImageVersion は run が期待するベースイメージの版数。run と
@@ -1119,6 +1125,9 @@ runcmd:
 	// Web 遠隔操作 (hub) への登録。登録はオプトインで、hub が居なくても run は続ける。
 	// 自身の state に socket を置くので、後から起動した hub が状態を走査して
 	// 能動的に接続してくる (hub の再起動で orphan にならない)。
+	hubRegistered := false
+	hubReady := false // 登録に成功し、再発見用の state socket も用意できた
+	var hubErr error
 	if o.Hub {
 		req := hubRequest(session, work, repoName, hubRepoDisplay(targets), o.Agent, themeFile, hub.NewInstanceID())
 		runSrv, err := hub.ListenRun(paths.RunSocket(work), req, func(s string) { logf("%s", s) })
@@ -1130,6 +1139,7 @@ runcmd:
 		}
 		reg, err := hubDial(req)
 		if err != nil {
+			hubErr = err
 			if runSrv != nil {
 				logf("hub に登録できない: %v (hub を起動すると run の状態から再発見される)", err)
 			} else {
@@ -1137,8 +1147,10 @@ runcmd:
 			}
 		} else {
 			defer reg.Close()
+			hubRegistered = true
 			if runSrv != nil {
 				runSrv.Attach(reg)
+				hubReady = true
 			} else {
 				con.SetHubReissue(reg.Reissue)
 			}
@@ -1148,6 +1160,14 @@ runcmd:
 			}
 			logf("hub に登録した。スマホから開く: %s", reg.URL())
 		}
+	}
+	// hub が起動した子は登録が成功したことを前提にしている。登録できなければ
+	// 終了して hub 側で起動失敗として扱わせる (PR #169 の起動経路)。
+	if o.hubLaunched && !hubRegistered {
+		if hubErr != nil {
+			return fmt.Errorf("hub に登録できない: %w", hubErr)
+		}
+		return fmt.Errorf("hub に登録できない")
 	}
 
 	// 端末の配色を決めてエージェントに伝える。tmux のクライアント接続状況で答えが
@@ -1162,6 +1182,31 @@ runcmd:
 		logf("端末の配色を判定できない。必要なら --term-theme light|dark で固定できる")
 	}
 
+	// --hub で起動した run は、VM の起動と hub 登録が済んでからバックグラウンドへ移る。
+	// 登録できなかったときはフォークせず、そのまま端末の TUI で続ける。
+	if o.forkReady != nil {
+		if hubReady {
+			if err := detachForkedChild(work, o.forkReady); err != nil {
+				return err
+			}
+			o.forkReady = nil
+			o.headless = true
+		} else {
+			notifyForkStay(o.forkReady)
+			o.forkReady = nil
+		}
+	}
+	if o.headless {
+		// 端末から切り離された後は、SIGINT / SIGTERM で終了操作を発火させる。
+		go func() {
+			select {
+			case <-sigs:
+				con.TriggerQuit()
+			case <-con.Quit:
+			}
+		}()
+	}
+
 	cur := o.Agent
 	for {
 		var agent []string
@@ -1173,7 +1218,15 @@ runcmd:
 		} else {
 			agent = g.interactiveArgv(paneCommand, termTheme, themeFile)
 		}
-		if err := runTmux(session, agent, []string{self, consoleCommand, filepath.Join(work, "console.sock")}, con.Quit); err != nil {
+		consoleArgv := []string{self, consoleCommand, filepath.Join(work, "console.sock")}
+		if o.headless {
+			if err := runTmuxHeadless(session, agent, consoleArgv, con.Quit); err != nil {
+				return err
+			}
+			// バックグラウンドでは次のエージェントを尋ねず、セッションの終了で run を終える。
+			return nil
+		}
+		if err := runTmux(session, agent, consoleArgv, con.Quit); err != nil {
 			return err
 		}
 		// 端末が戻ったら、VM を破棄する前に、同じ VM でエージェントを起動し直すか終了するかを尋ねる
@@ -1677,8 +1730,18 @@ func hubRegisterAs(session, work, name, repo, agent, themeFile string) (*hub.Reg
 }
 
 // runTmux は上にエージェント、下に承認コンソールを置いた tmux セッションを作り、
-// 終わるまで待つ。エージェントのペインが終わるとセッションごと閉じる。
+// 端末から attach して終わるまで待つ。エージェントのペインが終わるとセッションごと閉じる。
 func runTmux(session string, agent, consoleArgv []string, quit <-chan struct{}) error {
+	return runTmuxSession(session, agent, consoleArgv, quit, true)
+}
+
+// runTmuxHeadless は同じ tmux セッションを作るが、端末には attach せずセッションの
+// 終了 (エージェントの終了か、承認コンソール / hub からの終了指示) だけを待つ。
+func runTmuxHeadless(session string, agent, consoleArgv []string, quit <-chan struct{}) error {
+	return runTmuxSession(session, agent, consoleArgv, quit, false)
+}
+
+func runTmuxSession(session string, agent, consoleArgv []string, quit <-chan struct{}, attach bool) error {
 	tmux := func(args ...string) error {
 		if out, err := exec.Command("tmux", args...).CombinedOutput(); err != nil {
 			return fmt.Errorf("tmux %s: %v: %s", args[0], err, out)
@@ -1728,6 +1791,11 @@ func runTmux(session string, agent, consoleArgv []string, quit <-chan struct{}) 
 	}
 	_ = tmux("select-pane", "-t", session+":.0")
 
+	if !attach {
+		logf("tmux セッション %s をバックグラウンドで実行中 (エージェントを終了すると VM を破棄)", session)
+		waitSession(session, nil, quit)
+		return nil
+	}
 	logf("tmux セッション %s に接続 (エージェントを終了すると VM を破棄)", session)
 	// $TMUX の中から使ったときも switch-client せず、その場の窓の中で入れ子の tmux
 	// として attach する。外側のセッションを切り替えないので、終了すると元の
@@ -2079,7 +2147,7 @@ func saveLogs(work string) {
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return
 	}
-	for _, name := range []string{"host.log", "launcher.log", "console.log"} {
+	for _, name := range []string{"host.log", "launcher.log", "console.log", "run.log"} {
 		if b, err := os.ReadFile(filepath.Join(work, name)); err == nil {
 			_ = os.WriteFile(filepath.Join(dst, name), b, 0o600)
 		}

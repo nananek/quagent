@@ -459,6 +459,7 @@ hub はセッションの `console.sock` へ `{"type":"ui"}` として接続し�
 - `base_url` は URL 生成に使う外部からの基点。未指定なら `http://<tailscale-ip>:<port>`（tsnet 有効時は `https://<ノードの DNS 名>`）。
 - `tsnet` はホストの Tailscale とは別のノードとして内蔵 Tailscale で待ち受ける設定（既定は無効）。有効時は `hostname`（既定 `quagent-hub`）と `port`（既定 `443`）で tailnet 上の HTTPS を待ち受けます。認証キーは付けず、未ログイン時はログに出力されるログイン URL でログインします。state は `~/.local/state/quagent/tsnet` に 0700 で永続化し、終了時にも消しません。`base_url` が未指定ならノードの DNS 名から `https://<DNS名>` を導出し、WebAuthn の RP ID / Origin もそこから導出されます。
 - run 側は `quagent run --hub` または TUI の「hub に登録する」でオプトインします。hub が起動していない場合は警告して登録せずに続行します（run を失敗させません）。
+- **端末からの切り離し:** `--hub` 付きで対話的に起動した run は、VM の起動と hub 登録 (再発見用の `run.sock` の用意を含む) が済んだ時点でバックグラウンドへ移り、前景の TUI は終了します。Go に fork() が無いため、起動時に同じ実行ファイルを `QUAGENT_HUB_FORK_CHILD=1` を付けて re-exec し、子が起動状態を専用パイプ (fd 3) で親へ返す方式にしています。親は状態を受け取るまで待ち、成功 (`ready`) なら子を切り離して終了し、登録できず前景の TUI を続ける (`stay`) なら子の終了を待ちます。子は成功時に setsid と標準入出力の `run.log` への付け替えを行い、tmux セッションには attach せずその終了だけを待ちます。hub が起動した子 (`QUAGENT_LAUNCH_ID` あり) は既に Setsid で切り離されているので再フォークせず、同じ headless の待ち方にします。登録できなければ run は終了し、hub 側で起動失敗として扱われます。
 
 ### 6. 上限と脅威モデル
 
