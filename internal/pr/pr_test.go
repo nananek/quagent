@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -516,15 +517,16 @@ func TestFinishWithGH(t *testing.T) {
 		t.Fatalf("同じ内容なのに編集した: %v", calls)
 	}
 
-	// 2. 既存の OPEN な PR でも、タイトル・本文が違えば gh pr edit で入れ直す
+	// 2. 既存の OPEN な PR でも、タイトル・本文が違えば gh api で入れ直す
 	calls = nil
 	p.Forge = &GHForge{Dir: p.Repo, Run: func(dir string, args ...string) ([]byte, error) {
 		record(args...)
+		if args[0] == "api" {
+			return []byte("{}"), nil
+		}
 		switch args[1] {
 		case "view":
 			return viewJSON("OPEN", "title", ""), nil
-		case "edit":
-			return nil, nil
 		}
 		return nil, fmt.Errorf("unexpected args: %v", args)
 	}}
@@ -535,7 +537,7 @@ func TestFinishWithGH(t *testing.T) {
 	if res.URL != url || res.Created {
 		t.Fatalf("unexpected res: %+v", res)
 	}
-	if len(calls) != 2 || calls[1] != "pr edit "+url+" --title title --body body" {
+	if len(calls) != 2 || calls[1] != "api --method PATCH repos/org/repo/pulls/123 --raw-field title=title --raw-field body=body" {
 		t.Fatalf("本文を入れ直していない: %v", calls)
 	}
 
@@ -645,6 +647,76 @@ func TestFinishWithGH(t *testing.T) {
 	}
 }
 
+func TestParsePullRequestURL(t *testing.T) {
+	valid := []struct {
+		raw    string
+		owner  string
+		repo   string
+		number int
+	}{
+		{"https://github.com/org/repo/pull/123", "org", "repo", 123},
+		{"https://ghe.example.com/org/repo/pull/7", "org", "repo", 7},
+	}
+	for _, c := range valid {
+		owner, repo, number, err := parsePullRequestURL(c.raw)
+		if err != nil {
+			t.Errorf("parsePullRequestURL(%q): %v", c.raw, err)
+			continue
+		}
+		if owner != c.owner || repo != c.repo || number != c.number {
+			t.Errorf("parsePullRequestURL(%q) = %s/%s/%d, want %s/%s/%d",
+				c.raw, owner, repo, number, c.owner, c.repo, c.number)
+		}
+	}
+	invalid := []string{
+		"",
+		"not a url",
+		"http://github.com/org/repo/pull/1",
+		"https://github.com/org/repo/issues/1",
+		"https://github.com/org/repo/pull/abc",
+		"https://github.com/org/repo/pull/0",
+		"https://github.com/org/repo/pull/-1",
+		"https://github.com/org/repo/pull/",
+		"https://github.com/org/repo/pull/1/files",
+		"https://github.com/org/pull/1",
+		"https://github.com//repo/pull/1",
+		"https://github.com/org/repo/pull/1?x=1",
+	}
+	for _, raw := range invalid {
+		if _, _, _, err := parsePullRequestURL(raw); err == nil {
+			t.Errorf("parsePullRequestURL(%q) が通った", raw)
+		}
+	}
+}
+
+func TestGHForgeEditPR(t *testing.T) {
+	var got []string
+	f := &GHForge{Run: func(dir string, args ...string) ([]byte, error) {
+		got = args
+		return []byte("{}"), nil
+	}}
+	if err := f.EditPR(PullRequest{URL: "https://github.com/org/repo/pull/123"}, "title", "body"); err != nil {
+		t.Fatal(err)
+	}
+	want := "api --method PATCH repos/org/repo/pulls/123 --raw-field title=title --raw-field body=body"
+	if strings.Join(got, " ") != want {
+		t.Fatalf("呼び出しが違う: %v", got)
+	}
+
+	// URL を分解できないときは gh を呼ばずにエラーにする
+	called := false
+	f2 := &GHForge{Run: func(dir string, args ...string) ([]byte, error) {
+		called = true
+		return nil, nil
+	}}
+	if err := f2.EditPR(PullRequest{URL: "https://github.com/org/repo/issues/1"}, "t", "b"); err == nil {
+		t.Fatal("分解できない URL でエラーにならない")
+	}
+	if called {
+		t.Fatal("分解できない URL で gh を呼んだ")
+	}
+}
+
 // git 呼び出し時に transfer.fsckObjects=true が有効になっていることを確かめる。
 func TestGitIOTransferFsckObjects(t *testing.T) {
 	p := &Publisher{}
@@ -749,5 +821,141 @@ func TestPublishBranchUsage(t *testing.T) {
 	// 上限に達していても既存ブランチの更新はできる。
 	if _, err := f.p.Publish(Request{Branch: "feature", Title: "t", Body: "b"}); err != nil {
 		t.Errorf("上限後の既存ブランチ更新が失敗: %v", err)
+	}
+}
+
+func TestParsePullRequestURLStrict(t *testing.T) {
+	valid := []struct {
+		raw    string
+		owner  string
+		repo   string
+		number int
+	}{
+		{"https://github.com/my-org/my_repo.js/pull/42", "my-org", "my_repo.js", 42},
+		{"https://github.com/a/b-c.d_e/pull/1", "a", "b-c.d_e", 1},
+	}
+	for _, c := range valid {
+		owner, repo, number, err := parsePullRequestURL(c.raw)
+		if err != nil {
+			t.Errorf("parsePullRequestURL(%q): %v", c.raw, err)
+			continue
+		}
+		if owner != c.owner || repo != c.repo || number != c.number {
+			t.Errorf("parsePullRequestURL(%q) = %s/%s/%d, want %s/%s/%d",
+				c.raw, owner, repo, number, c.owner, c.repo, c.number)
+		}
+	}
+	invalid := []string{
+		// ポート付きのホストは gh が返す URL には現れない
+		"https://github.com:443/org/repo/pull/1",
+		// 末尾のスラッシュで要素が増える
+		"https://github.com/org/repo/pull/1/",
+		// pull の複数形は受け付けない
+		"https://github.com/org/repo/pulls/1",
+		// エンコードされた区切りは、デコード後のパスで要素が増える
+		"https://github.com/org%2Fevil/repo/pull/1",
+		"https://github.com/org/repo%2Fevil/pull/1",
+		// int に収まらない番号
+		"https://github.com/org/repo/pull/99999999999999999999999999999",
+		// 符号や空白の付いた番号
+		"https://github.com/org/repo/pull/+12",
+		"https://github.com/org/repo/pull/ 12",
+		"https://github.com/org/repo/pull/12 ",
+		// 制御文字を含む owner / repo (デコード後に紛れ込む)
+		"https://github.com/or%0Ag/repo/pull/1",
+		"https://github.com/org/re%0Apo/pull/1",
+		"https://github.com/org/re%00po/pull/1",
+		// GitHub の名前に現れない文字
+		"https://github.com/or_g/repo/pull/1",
+		"https://github.com/org/re po/pull/1",
+		"https://github.com/org/re?po/pull/1",
+		// フラグメントと空のクエリ
+		"https://github.com/org/repo/pull/1#files",
+		"https://github.com/org/repo/pull/1?",
+		// ユーザー情報と空のホスト
+		"https://user@github.com/org/repo/pull/1",
+		"https:///org/repo/pull/1",
+		// "." と ".." の owner / repo
+		"https://github.com/../repo/pull/1",
+		"https://github.com/org/./pull/1",
+		// 不正なパーセントエンコードは url.Parse のエラーになる
+		"https://github.com/org/re%zz/pull/1",
+	}
+	for _, raw := range invalid {
+		if _, _, _, err := parsePullRequestURL(raw); err == nil {
+			t.Errorf("parsePullRequestURL(%q) が通った", raw)
+		}
+	}
+}
+
+func TestGHForgeEditPRCalls(t *testing.T) {
+	const prURL = "https://github.com/org/repo/pull/123"
+	cases := []struct {
+		name  string
+		title string
+		body  string
+	}{
+		{"先頭がハイフンのタイトル", "--method DELETE", "body"},
+		{"フラグに見える本文", "title", "--raw-field title=hacked"},
+		{"イコールを含む値", "a=b", "x=y=z"},
+		{"空のタイトルと本文", "", ""},
+		{"改行を含む本文", "title", "1行目\n2行目\n"},
+		{"非常に長い本文", "title", strings.Repeat("あ", 50000)},
+		{"日本語", "日本語のタイトル", "日本語の本文です"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var calls [][]string
+			var gotDir string
+			f := &GHForge{Dir: "workdir", Run: func(dir string, args ...string) ([]byte, error) {
+				gotDir = dir
+				calls = append(calls, append([]string(nil), args...))
+				return []byte("{}"), nil
+			}}
+			if err := f.EditPR(PullRequest{URL: prURL}, c.title, c.body); err != nil {
+				t.Fatal(err)
+			}
+			if gotDir != "workdir" {
+				t.Errorf("dir = %q, want workdir", gotDir)
+			}
+			if len(calls) != 1 {
+				t.Fatalf("呼び出しは %d 回, want 1 回: %v", len(calls), calls)
+			}
+			want := []string{"api", "--method", "PATCH", "repos/org/repo/pulls/123",
+				"--raw-field", "title=" + c.title, "--raw-field", "body=" + c.body}
+			if !reflect.DeepEqual(calls[0], want) {
+				t.Errorf("引数が違う: got %q, want %q", calls[0], want)
+			}
+		})
+	}
+}
+
+func TestGHForgeEditPRErrors(t *testing.T) {
+	// URL が無いときは gh を呼ばない
+	called := false
+	f := &GHForge{Run: func(dir string, args ...string) ([]byte, error) {
+		called = true
+		return nil, nil
+	}}
+	if err := f.EditPR(PullRequest{}, "t", "b"); err == nil {
+		t.Fatal("URL が無いのにエラーにならない")
+	}
+	if called {
+		t.Fatal("URL が無いのに gh を呼んだ")
+	}
+
+	// gh が失敗したら、向き先のエンドポイントと gh の出力を含むエラーを返す
+	f2 := &GHForge{Run: func(dir string, args ...string) ([]byte, error) {
+		return []byte("boom"), errors.New("exit status 1")
+	}}
+	err := f2.EditPR(PullRequest{URL: "https://github.com/org/repo/pull/123"}, "t", "b")
+	if err == nil {
+		t.Fatal("gh の失敗がエラーにならない")
+	}
+	if !strings.Contains(err.Error(), "gh api (PATCH repos/org/repo/pulls/123)") {
+		t.Errorf("エラーにエンドポイントが無い: %v", err)
+	}
+	if !strings.Contains(err.Error(), "boom") {
+		t.Errorf("エラーに gh の出力が無い: %v", err)
 	}
 }
