@@ -147,7 +147,7 @@ func TestMCPNotifyRelayFlow(t *testing.T) {
 	up := fake.waitUpdate(t, "mcplaunch", func(m fakeNotifyMsg) bool {
 		return m.Type == "update" && m.Msg != nil && m.Msg.Type == "mcplaunch"
 	})
-	if up.Msg.Reason != "run の起動: repo" || !strings.Contains(up.Msg.Text, "agent: remote") {
+	if up.Msg.Reason != "run の起動: repo" || !strings.Contains(up.Msg.Text, "エージェント: remote") {
 		t.Errorf("カード内容: %+v", up.Msg)
 	}
 	if up.Msg.DeadlineUnix <= 0 {
@@ -200,5 +200,29 @@ func TestMCPNotifyRelayFlow(t *testing.T) {
 	}
 	if p3.Decision() != "" {
 		t.Errorf("時間切れ後の決着: %q", p3.Decision())
+	}
+}
+
+// 詳細の整形: 未指定の項目は出ず、指定した項目だけが見出しと単位付きで
+// 並ぶことを確かめる。
+func TestMCPNotifyDetailText(t *testing.T) {
+	got := mcpNotifyDetailText(map[string]any{
+		"urls":  []string{"https://github.com/nananek/quagent.git"},
+		"agent": "remote", "image": "", "cpus": 0, "mem_mib": 0,
+		"tools": "", "allow": []string{}, "local_head": false,
+		"nested_virt": false, "pr_approval_off": false,
+	})
+	want := "リポジトリ: https://github.com/nananek/quagent.git\nエージェント: remote"
+	if got != want {
+		t.Errorf("未指定を省く整形: got %q, want %q", got, want)
+	}
+
+	got = mcpNotifyDetailText(map[string]any{
+		"agent": "remote", "branch": "feat/x", "cpus": 4, "mem_mib": 8192,
+		"allow": []string{"example.com", "api.example.com"}, "local_head": true,
+	})
+	want = "エージェント: remote\nブランチ: feat/x\nCPU: 4\nメモリ: 8 GiB\n許可ドメイン: example.com, api.example.com\nローカル HEAD: 有効"
+	if got != want {
+		t.Errorf("指定項目の整形: got %q, want %q", got, want)
 	}
 }
