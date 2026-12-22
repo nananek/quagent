@@ -330,3 +330,52 @@ func TestLaunchPassesOptions(t *testing.T) {
 		t.Fatalf("options のツールが違う: %+v", opts.Tools)
 	}
 }
+
+// TestLaunchValidationToolSelection は Web の起動 API でも with_tools /
+// without_tools を MCP と同じ規則で弾くことを確かめる。
+func TestLaunchValidationToolSelection(t *testing.T) {
+	fake := &fakeLaunchProcess{}
+	s := newLaunchTestServer(t, fake, []string{"github.com"})
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	oc := operatorClient(t, ts)
+
+	many := make([]string, 33)
+	for i := range many {
+		many[i] = "tool"
+	}
+	manyBody, _ := json.Marshal(map[string]any{
+		"urls": []string{"https://github.com/org/repo.git"}, "with_tools": many,
+	})
+
+	cases := map[string]string{
+		"tools と with_tools の同時指定":    `{"urls":["https://github.com/org/repo.git"],"tools":"all","with_tools":["docs"]}`,
+		"tools と without_tools の同時指定": `{"urls":["https://github.com/org/repo.git"],"tools":"all","without_tools":["docs"]}`,
+		"with_tools の名前が不正":           `{"urls":["https://github.com/org/repo.git"],"with_tools":["bad name"]}`,
+		"without_tools の名前が不正":        `{"urls":["https://github.com/org/repo.git"],"without_tools":["bad name"]}`,
+		"with_tools の件数超過":            string(manyBody),
+	}
+	for name, body := range cases {
+		resp, b := postLaunch(t, oc, ts.URL, body, nil)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("%s = %d, want 400: %s", name, resp.StatusCode, b)
+		}
+		resp.Body.Close()
+	}
+	if got := fake.calls.Load(); got != 0 {
+		t.Errorf("起動関数が %d 回呼ばれた", got)
+	}
+
+	// 正常な with_tools は受理され、起動側へ渡る。
+	resp, b := postLaunch(t, oc, ts.URL, `{"urls":["https://github.com/org/repo.git"],"with_tools":["docs"]}`, nil)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Errorf("正常な with_tools = %d, want 202: %s", resp.StatusCode, b)
+	}
+	resp.Body.Close()
+	if got := fake.calls.Load(); got != 1 {
+		t.Errorf("起動関数が %d 回呼ばれた, want 1", got)
+	}
+	if len(fake.lastOpts.WithTools) != 1 || fake.lastOpts.WithTools[0] != "docs" {
+		t.Errorf("with_tools が起動側へ渡っていない: %v", fake.lastOpts.WithTools)
+	}
+}

@@ -112,6 +112,7 @@ func cmdHub(args []string) error {
 		},
 		RemoteRepos:   cfg.RemoteRepos,
 		ExternalTools: externalTools,
+		Agents:        AgentCatalog(),
 		Logger:        func(s string) { logf("%s", s) },
 	})
 

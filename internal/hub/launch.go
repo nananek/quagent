@@ -146,6 +146,8 @@ type launchRequest struct {
 	CPUs          int      `json:"cpus"`
 	MemMiB        int      `json:"mem_mib"`
 	Tools         string   `json:"tools"`
+	WithTools     []string `json:"with_tools"`
+	WithoutTools  []string `json:"without_tools"`
 	Allow         []string `json:"allow"`
 	LocalHead     bool     `json:"local_head"`
 	NestedVirt    bool     `json:"nested_virt"`
@@ -160,6 +162,8 @@ type launchOptions struct {
 	CPUs          int
 	MemMiB        int
 	Tools         string
+	WithTools     []string
+	WithoutTools  []string
 	Allow         []string
 	LocalHead     bool
 	NestedVirt    bool
@@ -221,42 +225,8 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "リクエストを読めない", http.StatusBadRequest)
 		return
 	}
-	if req.Agent != "" && !validLaunchAgent(req.Agent) {
-		http.Error(w, "agent の値が不正", http.StatusBadRequest)
-		return
-	}
-	if req.Image != "" && !validLaunchAgent(req.Image) {
-		http.Error(w, "image の値が不正", http.StatusBadRequest)
-		return
-	}
-	if req.CPUs < 0 || req.CPUs > 64 {
-		http.Error(w, "cpus の値が不正", http.StatusBadRequest)
-		return
-	}
-	if req.MemMiB < 0 || (req.MemMiB > 0 && req.MemMiB < 256) || req.MemMiB > 262144 {
-		http.Error(w, "mem_mib の値が不正", http.StatusBadRequest)
-		return
-	}
-	if !validLaunchTools(req.Tools) {
-		http.Error(w, "tools の値が不正", http.StatusBadRequest)
-		return
-	}
-	if len(req.Allow) > 32 {
-		http.Error(w, "allow は 32 件までです", http.StatusBadRequest)
-		return
-	}
-	for _, d := range req.Allow {
-		if !validLaunchDomain(d) {
-			http.Error(w, "allow のドメインが不正: "+d, http.StatusBadRequest)
-			return
-		}
-	}
-	if len(req.URLs) == 0 {
-		http.Error(w, "リモート URL を 1 つ以上指定してください", http.StatusBadRequest)
-		return
-	}
-	if len(req.URLs) > maxLaunchURLs {
-		http.Error(w, fmt.Sprintf("リモート URL は %d 件までです", maxLaunchURLs), http.StatusBadRequest)
+	if err := validateLaunchFields(req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	rules, err := s.launchRepoRules()
@@ -301,7 +271,8 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	}
 	opts := launchOptions{
 		URLs: urls, Agent: req.Agent, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
-		Tools: req.Tools, Allow: req.Allow, LocalHead: req.LocalHead,
+		Tools: req.Tools, WithTools: req.WithTools, WithoutTools: req.WithoutTools,
+		Allow: req.Allow, LocalHead: req.LocalHead,
 		NestedVirt: req.NestedVirt, PRApprovalOff: req.PRApprovalOff,
 	}
 	output, wait, err := launcher(launchID, opts)
@@ -459,6 +430,12 @@ func defaultLaunchProcess(launchID string, opts launchOptions) (io.ReadCloser, f
 	}
 	if opts.Tools != "" {
 		args = append(args, "--tools", opts.Tools)
+	}
+	for _, t := range opts.WithTools {
+		args = append(args, "--with-tool", t)
+	}
+	for _, t := range opts.WithoutTools {
+		args = append(args, "--without-tool", t)
 	}
 	if len(opts.Allow) > 0 {
 		args = append(args, "--allow", strings.Join(opts.Allow, " "))

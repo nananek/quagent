@@ -94,13 +94,53 @@ type mcpStartupOut struct {
 
 // mcpLaunchIn は launch_run の入力。launchRequest と同じ JSON 項目名を持ち、
 // 省略した項目は CLI の既定に任せる (そのため全項目を省略可能にしてある)。
+// mcpAgentsOut は list_agents の出力。
+type mcpAgentsOut struct {
+	Agents []mcpAgentOut `json:"agents"`
+}
+
+type mcpAgentOut struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Default     bool   `json:"default"`
+}
+
+func (s *Server) listAgentsOut() mcpAgentsOut {
+	out := mcpAgentsOut{Agents: []mcpAgentOut{}}
+	for _, a := range s.cfg.Agents {
+		out.Agents = append(out.Agents, mcpAgentOut{Name: a.Name, Description: a.Description, Default: a.Default})
+	}
+	return out
+}
+
+// mcpExternalToolsOut は list_external_tools の出力。
+type mcpExternalToolsOut struct {
+	Tools []mcpExternalToolOut `json:"tools"`
+}
+
+type mcpExternalToolOut struct {
+	Name    string `json:"name"`
+	Kind    string `json:"kind"`
+	Enabled bool   `json:"enabled"`
+}
+
+func (s *Server) listExternalToolsOut() mcpExternalToolsOut {
+	out := mcpExternalToolsOut{Tools: []mcpExternalToolOut{}}
+	for _, t := range s.cfg.ExternalTools {
+		out.Tools = append(out.Tools, mcpExternalToolOut{Name: t.Name, Kind: t.Kind, Enabled: t.Enabled})
+	}
+	return out
+}
+
 type mcpLaunchIn struct {
 	URLs          []string `json:"urls" jsonschema:"Remote repository URLs to run (https / ssh / file or scp form). Every URL must match the hub's allowed hosts."`
 	Agent         string   `json:"agent,omitempty" jsonschema:"Agent to run in the VM. Omit for the CLI default."`
 	Image         string   `json:"image,omitempty" jsonschema:"VM image recipe name. Omit for the CLI default."`
 	CPUs          int      `json:"cpus,omitempty" jsonschema:"Number of CPUs (0 = CLI default)."`
 	MemMiB        int      `json:"mem_mib,omitempty" jsonschema:"Memory in MiB (0 = CLI default)."`
-	Tools         string   `json:"tools,omitempty" jsonschema:"External tools to enable: empty / all / none / comma separated names."`
+	Tools         string   `json:"tools,omitempty" jsonschema:"External tools to enable: empty / all / none / comma separated names. Cannot be combined with with_tools / without_tools."`
+	WithTools     []string `json:"with_tools,omitempty" jsonschema:"Additional external tools to enable on top of the defaults (names from list_external_tools). Cannot be combined with tools."`
+	WithoutTools  []string `json:"without_tools,omitempty" jsonschema:"External tools to drop from the defaults (names from list_external_tools). Cannot be combined with tools."`
 	Allow         []string `json:"allow,omitempty" jsonschema:"Extra domains the VM may reach (allowed_hosts style names)."`
 	LocalHead     bool     `json:"local_head,omitempty" jsonschema:"Use the local working tree as HEAD instead of a fresh clone."`
 	NestedVirt    bool     `json:"nested_virt,omitempty" jsonschema:"Enable nested virtualization in the VM."`
@@ -111,7 +151,8 @@ type mcpLaunchIn struct {
 func (in mcpLaunchIn) request() launchRequest {
 	return launchRequest{
 		URLs: in.URLs, Agent: in.Agent, Image: in.Image, CPUs: in.CPUs, MemMiB: in.MemMiB,
-		Tools: in.Tools, Allow: in.Allow, LocalHead: in.LocalHead,
+		Tools: in.Tools, WithTools: in.WithTools, WithoutTools: in.WithoutTools,
+		Allow: in.Allow, LocalHead: in.LocalHead,
 		NestedVirt: in.NestedVirt, PRApprovalOff: in.PRApprovalOff,
 	}
 }
@@ -270,6 +311,22 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 		Annotations: readOnly,
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in mcpSessionIDIn) (*mcp.CallToolResult, mcpStartupOut, error) {
 		return nil, s.startupLogOut(in.ID), nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "list_agents",
+		Description: "List the agents that launch_run can start in the VM (name, description, and which one is used when agent is omitted).",
+		Annotations: readOnly,
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, mcpAgentsOut, error) {
+		return nil, s.listAgentsOut(), nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "list_external_tools",
+		Description: "List the external tools that launch_run can attach to a session: the names usable in tools / with_tools / without_tools, each tool kind (mcp or openapi), and whether it is enabled by default.",
+		Annotations: readOnly,
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, mcpExternalToolsOut, error) {
+		return nil, s.listExternalToolsOut(), nil
 	})
 
 	return srv
@@ -464,6 +521,8 @@ func launchApprovalDetail(req launchRequest) map[string]any {
 		"cpus":            req.CPUs,
 		"mem_mib":         req.MemMiB,
 		"tools":           req.Tools,
+		"with_tools":      req.WithTools,
+		"without_tools":   req.WithoutTools,
 		"allow":           req.Allow,
 		"local_head":      req.LocalHead,
 		"nested_virt":     req.NestedVirt,
@@ -471,37 +530,62 @@ func launchApprovalDetail(req launchRequest) map[string]any {
 	}
 }
 
-// checkLaunchRequest は launch_run の入力を handleLaunch と同じ規則で確かめ、
-// 正規化した URL と照合用の参照を返す。承認を作る前に呼ぶ。
-func (s *Server) checkLaunchRequest(req launchRequest) ([]string, []remoteRepoRef, error) {
+// validateLaunchFields は起動リクエストの各項目 (URL の許可照合を除く) を
+// 確かめる。Web の起動 API と MCP の launch_run で同じ規則を使う。
+func validateLaunchFields(req launchRequest) error {
 	if req.Agent != "" && !validLaunchAgent(req.Agent) {
-		return nil, nil, errors.New("agent の値が不正")
+		return errors.New("agent の値が不正")
 	}
 	if req.Image != "" && !validLaunchAgent(req.Image) {
-		return nil, nil, errors.New("image の値が不正")
+		return errors.New("image の値が不正")
 	}
 	if req.CPUs < 0 || req.CPUs > 64 {
-		return nil, nil, errors.New("cpus の値が不正")
+		return errors.New("cpus の値が不正")
 	}
 	if req.MemMiB < 0 || (req.MemMiB > 0 && req.MemMiB < 256) || req.MemMiB > 262144 {
-		return nil, nil, errors.New("mem_mib の値が不正")
+		return errors.New("mem_mib の値が不正")
 	}
 	if !validLaunchTools(req.Tools) {
-		return nil, nil, errors.New("tools の値が不正")
+		return errors.New("tools の値が不正")
+	}
+	if req.Tools != "" && (len(req.WithTools) > 0 || len(req.WithoutTools) > 0) {
+		return errors.New("tools と with_tools / without_tools は同時に指定できない")
+	}
+	for _, field := range []struct {
+		label string
+		names []string
+	}{{"with_tools", req.WithTools}, {"without_tools", req.WithoutTools}} {
+		if len(field.names) > 32 {
+			return fmt.Errorf("%s は 32 件までです", field.label)
+		}
+		for _, name := range field.names {
+			if !validLaunchAgent(name) {
+				return fmt.Errorf("%s の名前が不正: %s", field.label, name)
+			}
+		}
 	}
 	if len(req.Allow) > 32 {
-		return nil, nil, errors.New("allow は 32 件までです")
+		return errors.New("allow は 32 件までです")
 	}
 	for _, d := range req.Allow {
 		if !validLaunchDomain(d) {
-			return nil, nil, errors.New("allow のドメインが不正: " + d)
+			return errors.New("allow のドメインが不正: " + d)
 		}
 	}
 	if len(req.URLs) == 0 {
-		return nil, nil, errors.New("リモート URL を 1 つ以上指定してください")
+		return errors.New("リモート URL を 1 つ以上指定してください")
 	}
 	if len(req.URLs) > maxLaunchURLs {
-		return nil, nil, fmt.Errorf("リモート URL は %d 件までです", maxLaunchURLs)
+		return fmt.Errorf("リモート URL は %d 件までです", maxLaunchURLs)
+	}
+	return nil
+}
+
+// checkLaunchRequest は launch_run の入力を handleLaunch と同じ規則で確かめ、
+// 正規化した URL と照合用の参照を返す。承認を作る前に呼ぶ。
+func (s *Server) checkLaunchRequest(req launchRequest) ([]string, []remoteRepoRef, error) {
+	if err := validateLaunchFields(req); err != nil {
+		return nil, nil, err
 	}
 	rules, err := s.launchRepoRules()
 	if err != nil {
@@ -545,7 +629,8 @@ func (s *Server) executeLaunch(req launchRequest) map[string]any {
 	s.BeginStartupLog(launchID, launchDisplayName(refs[0], launchID))
 	opts := launchOptions{
 		URLs: urls, Agent: req.Agent, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
-		Tools: req.Tools, Allow: req.Allow, LocalHead: req.LocalHead,
+		Tools: req.Tools, WithTools: req.WithTools, WithoutTools: req.WithoutTools,
+		Allow: req.Allow, LocalHead: req.LocalHead,
 		NestedVirt: req.NestedVirt, PRApprovalOff: req.PRApprovalOff,
 	}
 	output, wait, err := s.launchProcess()(launchID, opts)

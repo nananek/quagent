@@ -16,6 +16,7 @@ import (
 	"github.com/nananek/quagent/internal/config"
 	"github.com/nananek/quagent/internal/guestcli"
 	"github.com/nananek/quagent/internal/hostsvc"
+	"github.com/nananek/quagent/internal/hub"
 	"github.com/nananek/quagent/internal/mcpsrv"
 	"github.com/nananek/quagent/internal/vm"
 )
@@ -23,6 +24,8 @@ import (
 // agentSpec は VM 内で動かすエージェントの準備と起動のしかた。
 // どのエージェントも「檻の中では確認なしで勝手に動く」設定で起動する。
 type agentSpec struct {
+	// description は hub の MCP (list_agents) で出す短い説明。
+	description string
 	// setup は VM 内に設定を書く。providers は認証プロキシに登録した provider ID、
 	// token は窓口の合言葉 (LLM プロキシと MCP の両方に要る)。
 	setup func(g vmGuest, cfg *config.Config, providers []string, token string) error
@@ -36,7 +39,8 @@ const DefaultAgent = "opencode"
 
 var agents = map[string]agentSpec{
 	"opencode": {
-		setup: setupOpencode,
+		description: "VM 内で opencode を自動起動する",
+		setup:       setupOpencode,
 		entrypoint: `#!/bin/bash
 # quagent: エージェントを起動する (終了したあと ↑ で呼び戻せる)
 cd /work
@@ -44,14 +48,16 @@ cd /work
 OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 opencode --standalone --auto /work`,
 	},
 	"claude": {
-		setup: setupClaude,
+		description: "VM 内で Claude Code を自動起動する",
+		setup:       setupClaude,
 		entrypoint: `#!/bin/bash
 # quagent: エージェントを起動する (終了したあと ↑ で呼び戻せる)
 cd /work
 claude --dangerously-skip-permissions`,
 	},
 	"agy": {
-		setup: setupAgy,
+		description: "VM 内で Antigravity CLI (agy) を自動起動する",
+		setup:       setupAgy,
 		entrypoint: `#!/bin/bash
 # quagent: エージェントを起動する (終了したあと ↑ で呼び戻せる)
 cd /work
@@ -61,7 +67,8 @@ fi
 agy --dangerously-skip-permissions ${AGY_FLAGS:-}`,
 	},
 	"codex": {
-		setup: setupCodex,
+		description: "VM 内で Codex CLI を自動起動する",
+		setup:       setupCodex,
 		entrypoint: `#!/bin/bash
 # quagent: エージェントを起動する (終了したあと ↑ で呼び戻せる)
 cd /work
@@ -71,7 +78,8 @@ fi
 codex --dangerously-bypass-approvals-and-sandbox ${CODEX_FLAGS:-}`,
 	},
 	"remote": {
-		setup: setupRemoteAgent,
+		description: "VM 内ではエージェントを自動起動しない。外部のエージェントが Tailscale 経由の SSH で接続して操作する",
+		setup:       setupRemoteAgent,
 		entrypoint: `#!/bin/bash
 # quagent: remote agent モード (VM 内ではエージェントを自動起動しない)
 cd /work
@@ -143,6 +151,19 @@ func agentNames() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// AgentCatalog は hub の MCP (list_agents) へ渡すエージェントの一覧を、
+// 名前順に返す。Default は DefaultAgent のものだけ立てる。
+func AgentCatalog() []hub.AgentInfo {
+	names := agentNames()
+	out := make([]hub.AgentInfo, 0, len(names))
+	for _, n := range names {
+		out = append(out, hub.AgentInfo{
+			Name: n, Description: agents[n].description, Default: n == DefaultAgent,
+		})
+	}
+	return out
 }
 
 func guestMCPURL() string { return hostsvc.GuestOrigin() + mcpsrv.Path }
