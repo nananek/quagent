@@ -308,17 +308,27 @@ func (s *mcpTokenStore) saveLocked() error {
 	return nil
 }
 
-// mcpTokenStore は MCP トークンストアを開く。開けなければ 500 を返して nil を返す。
-func (s *Server) mcpTokenStore(w http.ResponseWriter) *mcpTokenStore {
+// loadMCPTokenStore は MCP トークンストアを一度だけ開いて返す。2 回目以降は
+// 最初の結果 (成功ならストア、失敗ならエラー) をそのまま返す。
+func (s *Server) loadMCPTokenStore() (*mcpTokenStore, error) {
 	s.mcpTokensOnce.Do(func() {
 		s.mcpTokens, s.mcpTokensErr = openMCPTokenStore(s.mcpTokensPath)
 	})
 	if s.mcpTokensErr != nil {
-		s.logf("MCP トークンストアを開けない: %v", s.mcpTokensErr)
+		return nil, s.mcpTokensErr
+	}
+	return s.mcpTokens, nil
+}
+
+// mcpTokenStore は MCP トークンストアを開く。開けなければ 500 を返して nil を返す。
+func (s *Server) mcpTokenStore(w http.ResponseWriter) *mcpTokenStore {
+	store, err := s.loadMCPTokenStore()
+	if err != nil {
+		s.logf("MCP トークンストアを開けない: %v", err)
 		http.Error(w, "MCP トークンストアを開けない", http.StatusInternalServerError)
 		return nil
 	}
-	return s.mcpTokens
+	return store
 }
 
 // handleMCPTokens は MCP トークンの一覧 (GET) と発行 (POST) を扱う。

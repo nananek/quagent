@@ -95,6 +95,14 @@ type Server struct {
 	mcpTokens     *mcpTokenStore
 	mcpTokensErr  error
 
+	// MCP からの承認依頼の結果は、承認 ID ごとに置いてツール呼び出しと
+	// wait_approval の両方から引けるようにする。決着から一定時間で忘れる。
+	mcpOutcomesMu sync.Mutex
+	mcpOutcomes   map[string]*mcpOutcome
+	// mcpApprovalCreated は MCP の承認依頼を作ったときに呼ぶ差し込み口
+	// (通知の差し替え用)。nil なら何もしない。
+	mcpApprovalCreated func(approvalView)
+
 	// 承認待ちは全セッションぶんを hub のメモリに集める。セッションごとの
 	// 常設の中継 (trackers) が console.sock から申請と決着を運んでくる。
 	approvals  *approvalRegistry
@@ -283,6 +291,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/sessions/", s.handleSessionDetailPage)
 	mux.HandleFunc("/settings", s.handleSettings)
 	mux.HandleFunc("/approvals", s.handleApprovalsPage)
+	mux.Handle("/mcp", s.handleMCP())
+	// /startup/<ID> は起動ログ画面の短い別名 (MCP の launch_run が返す URL)。
+	mux.HandleFunc("/startup/", s.handleStartupShortPage)
 	// /account は旧アカウント・パスキー設定画面の別名 (同じ設定画面を返す)。
 	mux.HandleFunc("/account", s.handleSettings)
 	mux.HandleFunc("/", s.handleIndex)
