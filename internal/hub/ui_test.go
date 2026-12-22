@@ -1,0 +1,407 @@
+package hub
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nananek/quagent/internal/paths"
+	"github.com/nananek/quagent/internal/remote"
+)
+
+// getWithCookie は指定した Cookie トークンで GET し、状態と本文を返す。
+func getWithCookie(t *testing.T, method, rawURL, tok string) (int, string, http.Header) {
+	t.Helper()
+	req, err := http.NewRequest(method, rawURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok != "" {
+		req.AddCookie(&http.Cookie{Name: cookieName, Value: tok})
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b), resp.Header
+}
+
+func decodeJSONMap(t *testing.T, body string) map[string]any {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(body), &m); err != nil {
+		t.Fatalf("JSON を読めない: %v: %s", err, body)
+	}
+	return m
+}
+
+// TestSessionOperationPageStructuredAndAuth は構造化されたセッション操作画面が
+// 運用者と自セッションの端末だけに開け、メタデータ・操作・端末・承認の各
+// セクションを持つことを確かめる。
+func TestSessionOperationPageStructuredAndAuth(t *testing.T) {
+	s := newTestServer()
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	other := mustTestSession(t, "r2", "beta", "/repo/b", "codex")
+	for _, s0 := range []*Session{sess, other} {
+		if err := s.reg.add(s0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opTok, err := s.newLoginToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessTok, ok := sess.Exchange(sess.secret)
+	if !ok {
+		t.Fatal("交換に失敗した")
+	}
+	otherTok, ok := other.Exchange(other.secret)
+	if !ok {
+		t.Fatal("交換に失敗した")
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+
+	if code, _, _ := getWithCookie(t, http.MethodGet, ts.URL+"/sessions/r1", ""); code != http.StatusUnauthorized {
+		t.Errorf("未認証の操作画面 = %d, want 401", code)
+	}
+	if code, _, _ := getWithCookie(t, http.MethodGet, ts.URL+"/sessions/r1", otherTok); code != http.StatusUnauthorized {
+		t.Errorf("別セッション Cookie の操作画面 = %d, want 401", code)
+	}
+	code, body, _ := getWithCookie(t, http.MethodGet, ts.URL+"/sessions/r1", opTok)
+	if code != http.StatusOK {
+		t.Fatalf("運用者の操作画面 = %d: %s", code, body)
+	}
+	for _, want := range []string{
+		`data-screen="detail"`, `data-session="r1"`,
+		`id="detail-fields"`, `id="detail-actions"`, `id="session-terminate"`,
+		`id="terminal"`, `/assets/xterm.js`, `id="approvals"`, `href="/sessions/r1/startup"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("操作画面に %q が無い: %s", want, body)
+		}
+	}
+	if code, body, _ := getWithCookie(t, http.MethodGet, ts.URL+"/sessions/r1", sessTok); code != http.StatusOK {
+		t.Errorf("自セッション Cookie の操作画面 = %d: %s", code, body)
+	}
+	// ワンタイム URL を交換した端末の "/" も構造化された操作画面になる。
+	code, body, _ = getWithCookie(t, http.MethodGet, ts.URL+"/", sessTok)
+	if code != http.StatusOK || !strings.Contains(body, `id="detail-fields"`) {
+		t.Errorf("交換後の / が操作画面でない: %d %s", code, body)
+	}
+	// 起動ログ画面は運用者だけが開ける (古い run でログが無くてもページは出る)。
+	if code, _, _ := getWithCookie(t, http.MethodGet, ts.URL+"/sessions/r1/startup", sessTok); code != http.StatusUnauthorized {
+		t.Errorf("端末セッションの起動ログ画面 = %d, want 401", code)
+	}
+	code, body, _ = getWithCookie(t, http.MethodGet, ts.URL+"/sessions/r1/startup", opTok)
+	if code != http.StatusOK {
+		t.Fatalf("運用者の起動ログ画面 = %d: %s", code, body)
+	}
+	for _, want := range []string{`data-screen="startup"`, `id="startup-panel"`, `id="startup-log"`, `id="startup-copy"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("起動ログ画面に %q が無い: %s", want, body)
+		}
+	}
+}
+
+// TestSessionOperationRemoteAgentStructured は remote agent セッションで xterm を
+// 強制せず、承認パネルと構造化された接続情報 (既存の remote.json) を出すことを
+// 確かめる。remote.json が無い古い run でも画面は壊れない。
+func TestSessionOperationRemoteAgentStructured(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	work := filepath.Join(paths.RunsDir(), "remote-run")
+	console := filepath.Join(work, "console.sock")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.WriteInfo(remote.InfoPath(work), remote.Info{
+		Hostname: "quagent-test", DNSName: "quagent-test.tailnet.ts.net",
+		IPs: []string{"100.64.0.1"}, SSHUser: "agent",
+		SSHCommand: "ssh agent@quagent-test.tailnet.ts.net", SSHPort: 22,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s := newTestServer()
+	sess, err := newSession("remote-run", "remote-repo", "/repo/r", "remote", "quagent-remote-run", console)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	old := mustTestSession(t, "old-remote", "old", "/repo/old", "remote")
+	old.Console = "/tmp/not-under-runs/console.sock"
+	if err := s.reg.add(old); err != nil {
+		t.Fatal(err)
+	}
+	opTok, err := s.newLoginToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+
+	code, body, _ := getWithCookie(t, http.MethodGet, ts.URL+"/sessions/remote-run", opTok)
+	if code != http.StatusOK {
+		t.Fatalf("remote agent の操作画面 = %d: %s", code, body)
+	}
+	for _, want := range []string{`id="remote-agent-section"`, `id="approvals"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("remote agent の操作画面に %q が無い: %s", want, body)
+		}
+	}
+	if strings.Contains(body, `id="terminal"`) || strings.Contains(body, "/assets/xterm.js") {
+		t.Errorf("remote agent に xterm を強制している: %s", body)
+	}
+
+	code, body, _ = getWithCookie(t, http.MethodGet, ts.URL+"/api/sessions/remote-run", opTok)
+	if code != http.StatusOK {
+		t.Fatalf("remote agent の詳細 API = %d: %s", code, body)
+	}
+	m := decodeJSONMap(t, body)
+	if m["remote_hostname"] != "quagent-test" || m["remote_dns"] != "quagent-test.tailnet.ts.net" ||
+		m["remote_ips"] != "100.64.0.1" || m["remote_ssh"] != "ssh agent@quagent-test.tailnet.ts.net" {
+		t.Errorf("remote 接続情報が API に出ていない: %v", m)
+	}
+
+	// remote.json が無い古い run でもエラーにせず、接続情報の項目を空のまま返す。
+	code, body, _ = getWithCookie(t, http.MethodGet, ts.URL+"/api/sessions/old-remote", opTok)
+	if code != http.StatusOK {
+		t.Fatalf("remote.json の無い詳細 API = %d: %s", code, body)
+	}
+	m = decodeJSONMap(t, body)
+	if _, ok := m["remote_ssh"]; ok {
+		t.Errorf("remote.json が無いのに接続情報が入っている: %v", m)
+	}
+	if code, body, _ := getWithCookie(t, http.MethodGet, ts.URL+"/sessions/old-remote", opTok); code != http.StatusOK {
+		t.Errorf("remote.json の無い操作画面 = %d: %s", code, body)
+	}
+}
+
+// TestStartupLogAPIAndStates は起動ログ API の認証・GET 限定・状態遷移と、
+// 失敗後もログ全文が読めることを確かめる。
+func TestStartupLogAPIAndStates(t *testing.T) {
+	s := newTestServer()
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	opTok, err := s.newLoginToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessTok, ok := sess.Exchange(sess.secret)
+	if !ok {
+		t.Fatal("交換に失敗した")
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+
+	if code, _, _ := getWithCookie(t, http.MethodGet, ts.URL+"/api/startup/s1", ""); code != http.StatusUnauthorized {
+		t.Errorf("未認証の起動ログ API = %d, want 401", code)
+	}
+	if code, _, _ := getWithCookie(t, http.MethodGet, ts.URL+"/api/startup/s1", sessTok); code != http.StatusUnauthorized {
+		t.Errorf("端末セッションの起動ログ API = %d, want 401", code)
+	}
+	code, _, hdr := getWithCookie(t, http.MethodPost, ts.URL+"/api/startup/s1", opTok)
+	if code != http.StatusMethodNotAllowed || !strings.Contains(hdr.Get("Allow"), "GET") {
+		t.Errorf("POST の起動ログ API = %d (Allow=%q), want 405 GET", code, hdr.Get("Allow"))
+	}
+
+	// ログの無い ID はエラーにせず unavailable を返す。
+	code, body, _ := getWithCookie(t, http.MethodGet, ts.URL+"/api/startup/missing", opTok)
+	if code != http.StatusOK {
+		t.Fatalf("ログなしの起動ログ API = %d: %s", code, body)
+	}
+	if got := decodeJSONMap(t, body); got["state"] != StartupStateUnavailable || got["log"] != "" {
+		t.Errorf("ログなしの応答: %v", got)
+	}
+
+	s.BeginStartupLog("s1", "repo-one")
+	s.AppendStartupLog("s1", []byte("line1\n"))
+	s.AppendStartupLog("s1", []byte("line2\n"))
+	code, body, _ = getWithCookie(t, http.MethodGet, ts.URL+"/api/startup/s1", opTok)
+	if code != http.StatusOK {
+		t.Fatalf("起動中の起動ログ API = %d: %s", code, body)
+	}
+	m := decodeJSONMap(t, body)
+	if m["state"] != StartupStateStarting || m["name"] != "repo-one" || m["log"] != "line1\nline2\n" {
+		t.Errorf("起動中の応答: %v", m)
+	}
+
+	// 失敗してもログは消さず、失敗状態と理由を返す。
+	s.FailStartupLog("s1", "spawn failed: boom")
+	code, body, _ = getWithCookie(t, http.MethodGet, ts.URL+"/api/startup/s1", opTok)
+	if code != http.StatusOK {
+		t.Fatalf("失敗後の起動ログ API = %d: %s", code, body)
+	}
+	m = decodeJSONMap(t, body)
+	if m["state"] != StartupStateFailed || m["error"] != "spawn failed: boom" || m["log"] != "line1\nline2\n" {
+		t.Errorf("失敗後の応答: %v", m)
+	}
+
+	// 成功の記録は running になる。
+	s.BeginStartupLog("s2", "repo-two")
+	s.AppendStartupLog("s2", []byte("ok\n"))
+	s.FinishStartupLog("s2")
+	code, body, _ = getWithCookie(t, http.MethodGet, ts.URL+"/api/startup/s2", opTok)
+	if code != http.StatusOK {
+		t.Fatalf("成功後の起動ログ API = %d: %s", code, body)
+	}
+	if got := decodeJSONMap(t, body); got["state"] != StartupStateRunning || got["log"] != "ok\n" {
+		t.Errorf("成功後の応答: %v", got)
+	}
+}
+
+// TestStartupLogTransitionsOnRegister は hub が記録した起動ログが、run の登録で
+// running に遷移し、操作画面への URL を返すことを確かめる (成功時のフォーク元)。
+func TestStartupLogTransitionsOnRegister(t *testing.T) {
+	console := testConsolePath(t, "s3")
+	sock := filepath.Join(t.TempDir(), "hub.sock")
+	s := newTestServer()
+	ln, err := s.listenRegister(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	s.BeginStartupLog("s3", "launch-repo")
+	s.AppendStartupLog("s3", []byte("booting\n"))
+	reg, err := Register(sock, Request{
+		ID: "s3", Name: "launch-repo", Repo: "/repo/s", Agent: "opencode",
+		Session: "quagent-s3", Console: console, Version: ProtocolVersion,
+	}, 2*time.Second)
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	defer reg.Close()
+
+	opTok, err := s.newLoginToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	code, body, _ := getWithCookie(t, http.MethodGet, ts.URL+"/api/startup/s3", opTok)
+	if code != http.StatusOK {
+		t.Fatalf("登録後の起動ログ API = %d: %s", code, body)
+	}
+	m := decodeJSONMap(t, body)
+	if m["state"] != StartupStateRunning || m["session_exists"] != true ||
+		m["session_url"] != "/sessions/s3" || !strings.Contains(m["log"].(string), "booting") {
+		t.Errorf("登録後の応答: %v", m)
+	}
+}
+
+// TestStartupPageOldRunWithoutLog は起動ログの無い古い run でも、起動ログ画面と
+// API がエラーにならず「ログなし」を返すことを確かめる。
+func TestStartupPageOldRunWithoutLog(t *testing.T) {
+	s := newTestServer()
+	if err := s.reg.add(mustTestSession(t, "old", "alpha", "/repo/a", "opencode")); err != nil {
+		t.Fatal(err)
+	}
+	opTok, err := s.newLoginToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+
+	code, body, _ := getWithCookie(t, http.MethodGet, ts.URL+"/sessions/old/startup", opTok)
+	if code != http.StatusOK || !strings.Contains(body, `id="startup-panel"`) {
+		t.Errorf("古い run の起動ログ画面 = %d: %s", code, body)
+	}
+	code, body, _ = getWithCookie(t, http.MethodGet, ts.URL+"/api/startup/old", opTok)
+	if code != http.StatusOK {
+		t.Fatalf("古い run の起動ログ API = %d: %s", code, body)
+	}
+	m := decodeJSONMap(t, body)
+	if m["state"] != StartupStateUnavailable || m["log"] != "" || m["session_exists"] != true {
+		t.Errorf("古い run の起動ログ応答: %v", m)
+	}
+	if code, _, _ := getWithCookie(t, http.MethodGet, ts.URL+"/api/startup/", opTok); code != http.StatusNotFound {
+		t.Errorf("ID の無い起動ログ API = %d, want 404", code)
+	}
+}
+
+// TestTerminalLeaseOneBrowserSession は端末を保持できるブラウザセッションが
+// 1 つに限られ、別の保持者は拒否されることを確かめる。同じブラウザの複数タブは
+// 同じ保持者なので許可され、参照が 0 になると解放される。
+func TestTerminalLeaseOneBrowserSession(t *testing.T) {
+	s := newTestServer()
+	if !s.acquireTerminal("r1", "cookie-a") {
+		t.Fatal("最初の保持者が拒否された")
+	}
+	if s.acquireTerminal("r1", "cookie-b") {
+		t.Fatal("別のブラウザセッションが端末を保持できてしまう")
+	}
+	if !s.acquireTerminal("r1", "cookie-a") {
+		t.Fatal("同じ保持者の 2 つ目の接続が拒否された")
+	}
+	if got := s.terminalHolder("r1"); got != "cookie-a" {
+		t.Errorf("保持者 = %q, want cookie-a", got)
+	}
+	s.releaseTerminal("r1", "cookie-a")
+	if got := s.terminalHolder("r1"); got != "cookie-a" {
+		t.Errorf("タブが残っているのに解放された: %q", got)
+	}
+	s.releaseTerminal("r1", "cookie-a")
+	if got := s.terminalHolder("r1"); got != "" {
+		t.Errorf("全て解放したのに保持者が残る: %q", got)
+	}
+	if !s.acquireTerminal("r1", "cookie-b") {
+		t.Fatal("解放後に別の保持者が取得できない")
+	}
+	s.releaseTerminal("r1", "cookie-b")
+	// 別セッションは独立して保持できる。
+	if !s.acquireTerminal("r2", "cookie-b") || !s.acquireTerminal("r1", "cookie-a") {
+		t.Fatal("別セッションの保持が干渉した")
+	}
+}
+
+// TestStructuredUIAssets は構造化画面と起動ログ画面の資産が CSP に反する
+// インラインコードを持たず、必要な要素と JS の分岐を持つことを確かめる。
+func TestStructuredUIAssets(t *testing.T) {
+	detail := readAsset(t, "assets/session_detail.html")
+	for _, want := range []string{
+		`id="detail-fields"`, `id="detail-actions"`, `id="session-terminate"`,
+		`id="terminal"`, `id="remote-agent-section"`, `id="approvals"`,
+		`href="/sessions/{{.ID}}/startup"`, `{{if eq .Agent "remote"}}`,
+		"/assets/xterm.js", "/assets/app.js",
+	} {
+		if !strings.Contains(detail, want) {
+			t.Errorf("session_detail.html に %q が無い", want)
+		}
+	}
+	startup := readAsset(t, "assets/startup.html")
+	for _, want := range []string{
+		`data-screen="startup"`, `id="startup-panel"`, `id="startup-heading"`,
+		`id="startup-log"`, `id="startup-copy"`, `id="startup-open-session"`,
+	} {
+		if !strings.Contains(startup, want) {
+			t.Errorf("startup.html に %q が無い", want)
+		}
+	}
+	for name, html := range map[string]string{"session_detail.html": detail, "startup.html": startup, "index.html": readAsset(t, "assets/index.html")} {
+		if strings.Contains(html, "<script>") || strings.Contains(html, "<script type") || strings.Contains(html, "<style") {
+			t.Errorf("%s にインラインの script/style がある", name)
+		}
+	}
+	js := readAsset(t, "assets/app.js")
+	for _, want := range []string{
+		`"/api/startup/"`, "location.replace(", "起動に失敗しました",
+		"ev.code === 4001", "startApprovalsOnce", "startTerminalComponent",
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js に %q が無い", want)
+		}
+	}
+}

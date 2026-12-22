@@ -21,7 +21,11 @@
   <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
 </header>
 <main>
-  <section id="terminal-wrap"><div id="terminal" aria-label="エージェントの端末"></div></section>
+  <section id="terminal-wrap">
+    <p id="terminal-notice" class="notice" role="alert" hidden></p>
+    <button type="button" id="terminal-retry" hidden>端末へ再接続</button>
+    <div id="terminal" aria-label="エージェントの端末"></div>
+  </section>
   <aside id="approvals">
     <div id="tabs" role="tablist">
       <button type="button" role="tab" class="tab active" data-tab="pending" aria-selected="true">承認待ち<span class="badge" id="badge-pending"></span></button>

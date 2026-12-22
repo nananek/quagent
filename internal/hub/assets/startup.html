@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>quagent — 起動: {{.Name}}</title>
+<script src="/assets/theme.js"></script>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body data-session="{{.ID}}" data-screen="startup">
+<header>
+  <h1>起動: {{.Name}}</h1>
+  <nav class="hub-nav" aria-label="画面の導線">
+    <a href="/">セッション一覧</a>
+    <a href="/settings">設定</a>
+    <span class="nav-current" aria-current="page">起動ログ</span>
+  </nav>
+  <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
+</header>
+<main class="startup-main">
+  <section id="startup-panel" data-session="{{.ID}}" aria-labelledby="startup-heading">
+    <h2 id="startup-heading">セッションを起動しています…</h2>
+    <p id="startup-status" class="reason" role="status" aria-live="polite">起動ログを読み込んでいます…</p>
+    <p id="startup-error" class="notice" role="alert" hidden></p>
+    <pre id="startup-log" tabindex="0" aria-label="起動ログ"></pre>
+    <div id="startup-actions">
+      <button type="button" id="startup-copy">ログをコピー</button>
+      <a id="startup-open-session" href="/sessions/{{.ID}}" hidden>セッション画面を開く</a>
+    </div>
+  </section>
+</main>
+<script src="/assets/app.js"></script>
+</body>
+</html>

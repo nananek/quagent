@@ -22,6 +22,66 @@ const cookieName = "quagent_hub"
 // (再接続時に現在の画面を送り直すので、表示はすぐ復帰する)。
 const terminalQueue = 256
 
+// 端末の排他利用。1 つのブラウザセッション (Cookie) が端末を保持している間、
+// 別のブラウザセッションからの接続は「使用中」で閉じる。同じブラウザの複数タブは
+// 同じ保持者として扱う。
+const (
+	terminalBusyCode   = 4001
+	terminalBusyReason = "このセッションの端末は別のブラウザで使用中です"
+)
+
+type terminalLease struct {
+	holder string
+	refs   int
+}
+
+// requestHolder は端末の保持者を Cookie のトークンで表す。
+func requestHolder(r *http.Request) string {
+	ck, err := r.Cookie(cookieName)
+	if err != nil {
+		return ""
+	}
+	return ck.Value
+}
+
+func (s *Server) acquireTerminal(id, holder string) bool {
+	s.termMu.Lock()
+	defer s.termMu.Unlock()
+	lease := s.terminalLeases[id]
+	if lease == nil {
+		s.terminalLeases[id] = &terminalLease{holder: holder, refs: 1}
+		return true
+	}
+	if lease.holder != holder {
+		return false
+	}
+	lease.refs++
+	return true
+}
+
+func (s *Server) releaseTerminal(id, holder string) {
+	s.termMu.Lock()
+	defer s.termMu.Unlock()
+	lease := s.terminalLeases[id]
+	if lease == nil || lease.holder != holder {
+		return
+	}
+	lease.refs--
+	if lease.refs <= 0 {
+		delete(s.terminalLeases, id)
+	}
+}
+
+// terminalHolder は現在端末を保持しているブラウザセッションを返す (テスト用)。
+func (s *Server) terminalHolder(id string) string {
+	s.termMu.Lock()
+	defer s.termMu.Unlock()
+	if lease := s.terminalLeases[id]; lease != nil {
+		return lease.holder
+	}
+	return ""
+}
+
 // termInput はブラウザから端末へ送るメッセージ。
 type termInput struct {
 	Type string `json:"type"`           // "input" / "resize" / "theme"
@@ -51,6 +111,13 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request) {
 	}
 	defer c.CloseNow()
 	c.SetReadLimit(wsReadLimit)
+
+	holder := requestHolder(r)
+	if !s.acquireTerminal(sess.ID, holder) {
+		_ = c.Close(terminalBusyCode, terminalBusyReason)
+		return
+	}
+	defer s.releaseTerminal(sess.ID, holder)
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
@@ -349,7 +416,8 @@ func (s *Server) exchangeFail(w http.ResponseWriter, status int) {
 }
 
 // handleIndex は "/" の HTML を返す。パスキーでログインした運用者には
-// セッション一覧を、ワンタイム URL を交換した端末にはそのセッションの画面を返す。
+// セッション一覧を、ワンタイム URL を交換した端末にはそのセッションの
+// 操作画面 (構造化されたセッション画面) を返す。
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
@@ -360,7 +428,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	case authOperator:
 		s.renderSessionList(w)
 	case authSession:
-		s.renderSessionPage(w, sess)
+		s.renderSessionDetail(w, sess)
 	default:
 		s.renderLogin(w, http.StatusUnauthorized)
 	}
@@ -408,9 +476,20 @@ func (s *Server) handleSessionPage(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleSessionDetailPage は /sessions/<ID> の別名を処理する。
+// handleSessionDetailPage は /sessions/<ID> の詳細 (構造化された操作画面) と、
+// /sessions/<ID>/startup の起動ログ画面を処理する。
 func (s *Server) handleSessionDetailPage(w http.ResponseWriter, r *http.Request) {
-	id, err := url.PathUnescape(strings.TrimPrefix(r.URL.Path, "/sessions/"))
+	rest := strings.TrimPrefix(r.URL.Path, "/sessions/")
+	if rawID, ok := strings.CutSuffix(rest, "/startup"); ok {
+		id, err := url.PathUnescape(rawID)
+		if err != nil || id == "" || strings.ContainsRune(id, '/') {
+			http.NotFound(w, r)
+			return
+		}
+		s.renderStartupPage(w, r, id)
+		return
+	}
+	id, err := url.PathUnescape(rest)
 	if err != nil || id == "" || strings.ContainsRune(id, '/') {
 		http.NotFound(w, r)
 		return
@@ -447,11 +526,14 @@ func (s *Server) renderSessionPage(w http.ResponseWriter, sess *Session) {
 	_ = indexTemplate.Execute(w, map[string]string{"Name": sess.Name, "ID": sess.ID})
 }
 
-// renderSessionDetail はセッション詳細画面を返す。詳細の中身は JS が
+// renderSessionDetail はセッション操作画面を返す。詳細の中身は JS が
 // /api/sessions/<ID> から取得し、読み込み中・未存在・失敗を出し分ける。
+// 端末は画面の一部 (非 remote agent のときだけ読み込むコンポーネント) として扱う。
 func (s *Server) renderSessionDetail(w http.ResponseWriter, sess *Session) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = sessionDetailTemplate.Execute(w, map[string]string{"Name": sess.Name, "ID": sess.ID})
+	_ = sessionDetailTemplate.Execute(w, map[string]string{
+		"Name": sess.Name, "ID": sess.ID, "Agent": sess.Agent,
+	})
 }
 
 // renderSettings は設定画面を返す。

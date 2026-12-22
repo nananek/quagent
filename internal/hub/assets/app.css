@@ -142,8 +142,20 @@ header h1 {
   line-height: 1.1;
 }
 main { flex: 1; min-height: 0; display: flex; flex-direction: row; }
-#terminal-wrap { flex: 1 1 auto; min-width: 0; min-height: 0; padding: .25rem; background: var(--bg); }
+#terminal-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: .25rem;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: .25rem;
+}
 #terminal { width: 100%; height: 100%; }
+#terminal-wrap > #terminal { flex: 1 1 auto; height: auto; min-height: 0; }
+#terminal-notice { margin: 0; padding: .5rem .6rem; }
+#terminal-retry { align-self: flex-start; }
 /* xterm.js が作る .xterm は行数ぶんの高さしか持たないため、そのままだと
    端末の背景とスクロールバーが viewport の途中で切れる (下に隙間が残る)。
    親 (#terminal) いっぱいに広げ、viewport 全体を使う。 */
@@ -437,6 +449,102 @@ main.detail-main {
 }
 /* 詳細画面の戻りリンク (未存在表示) */
 #detail-missing a { color: var(--accent); }
+
+/* セッション操作画面 (構造化されたセクションで構成する)。 */
+#session-detail .op-section {
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+  padding: .8rem .9rem;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+  background: var(--card);
+}
+#session-detail .op-section h2 { margin: 0; font-size: .9rem; }
+#session-detail .op-section #detail-fields {
+  border: 0;
+  padding: 0;
+  background: transparent;
+}
+#session-detail .op-link { margin: 0; }
+#session-detail .op-link a { color: var(--accent); }
+.detail-main #terminal-wrap {
+  height: 24rem;
+  flex: 0 0 auto;
+  padding: .25rem;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--surface);
+}
+.detail-main #approvals {
+  flex: 0 0 auto;
+  max-width: none;
+  height: 22rem;
+  padding: .5rem .6rem;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--surface);
+}
+#remote-fields {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: .35rem .9rem;
+  margin: 0;
+}
+#remote-fields dt { color: var(--muted); font-size: .8rem; }
+#remote-fields dd { margin: 0; overflow-wrap: anywhere; }
+
+/* 起動ログ画面。成功したら操作画面へ移り、失敗時はこの画面に留まる。 */
+main.startup-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 1rem;
+  align-items: flex-start;
+  justify-content: center;
+}
+#startup-panel {
+  width: 100%;
+  max-width: 60rem;
+  display: flex;
+  flex-direction: column;
+  gap: .6rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+  background: var(--card);
+}
+#startup-panel h2 { margin: 0; font-size: 1rem; }
+#startup-panel .reason { margin: 0; color: var(--muted); font-size: .85rem; }
+#startup-panel.failed { border-color: var(--danger-line); background: var(--danger-bg); }
+#startup-panel.failed h2 { color: var(--danger-fg); }
+#startup-panel.running { border-color: var(--ok); }
+#startup-log {
+  margin: 0;
+  padding: .75rem;
+  min-height: 12rem;
+  max-height: 55vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--code-bg);
+  color: var(--fg);
+  font-family: Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  font-size: .78rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+#startup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+#startup-actions a {
+  display: inline-block;
+  padding: .4rem .6rem;
+  border: 1px solid var(--accent);
+  border-radius: .45rem;
+  background: var(--accent);
+  color: var(--btn-primary-fg);
+  font-size: .8rem;
+  text-decoration: none;
+}
 @media (max-width: 720px) {
   main { flex-direction: column; }
   #terminal-wrap { flex: 1 1 55%; }
