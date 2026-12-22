@@ -203,8 +203,8 @@ func TestMCPNotifyRelayFlow(t *testing.T) {
 	}
 }
 
-// 詳細の整形: 未指定の項目は出ず、指定した項目だけが見出しと単位付きで
-// 並ぶことを確かめる。
+// 詳細の整形: 指定した項目は値で、未指定の項目は既定の文言で並ぶことを
+// 確かめる。
 func TestMCPNotifyDetailText(t *testing.T) {
 	got := mcpNotifyDetailText(map[string]any{
 		"urls":  []string{"https://github.com/nananek/quagent.git"},
@@ -212,16 +212,16 @@ func TestMCPNotifyDetailText(t *testing.T) {
 		"tools": "", "allow": []string{}, "local_head": false,
 		"nested_virt": false, "pr_approval_off": false,
 	})
-	want := "リポジトリ: https://github.com/nananek/quagent.git\nエージェント: remote"
+	want := "リポジトリ: https://github.com/nananek/quagent.git\nエージェント: remote\nイメージ: 既定\nCPU: 既定\nメモリ: 既定\n外部ツール: 既定\n許可ドメイン: なし\nローカル HEAD: 使わない\nNested Virtualization: 無効\nPR 承認の省略: 省略しない"
 	if got != want {
-		t.Errorf("未指定を省く整形: got %q, want %q", got, want)
+		t.Errorf("既定の文言: got %q, want %q", got, want)
 	}
 
 	got = mcpNotifyDetailText(map[string]any{
 		"agent": "remote", "branch": "feat/x", "cpus": 4, "mem_mib": 8192,
 		"allow": []string{"example.com", "api.example.com"}, "local_head": true,
 	})
-	want = "エージェント: remote\nブランチ: feat/x\nCPU: 4\nメモリ: 8 GiB\n許可ドメイン: example.com, api.example.com\nローカル HEAD: 有効"
+	want = "エージェント: remote\nブランチ: feat/x\nCPU: 4\nメモリ: 8 GiB\n許可ドメイン: example.com, api.example.com\nローカル HEAD: 使う"
 	if got != want {
 		t.Errorf("指定項目の整形: got %q, want %q", got, want)
 	}

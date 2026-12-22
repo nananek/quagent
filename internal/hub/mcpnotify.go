@@ -114,23 +114,26 @@ func (r *mcpNotifyRelay) Created(view approvalView) {
 
 // mcpNotifyDetailFields は詳細の表示順と見出し。ここに無いキーは元の
 // 名前のまま後ろへ出す。
-var mcpNotifyDetailFields = []struct{ key, label string }{
-	{"urls", "リポジトリ"},
-	{"repo", "リポジトリ"},
-	{"session_name", "セッション"},
-	{"session_id", "セッション ID"},
-	{"agent", "エージェント"},
-	{"image", "イメージ"},
-	{"branch", "ブランチ"},
-	{"cpus", "CPU"},
-	{"mem_mib", "メモリ"},
-	{"tools", "外部ツール"},
-	{"with_tools", "追加するツール"},
-	{"without_tools", "除外するツール"},
-	{"allow", "許可ドメイン"},
-	{"local_head", "ローカル HEAD"},
-	{"nested_virt", "Nested Virtualization"},
-	{"pr_approval_off", "PR 承認の省略"},
+var mcpNotifyDetailFields = []struct {
+	key, label, zero string
+}{
+	{"urls", "リポジトリ", ""},
+	{"repo", "リポジトリ", ""},
+	{"session_name", "セッション", ""},
+	{"session_id", "セッション ID", ""},
+	{"agent", "エージェント", "既定 (opencode)"},
+	{"image", "イメージ", "既定"},
+	{"branch", "ブランチ", "既定ブランチ"},
+	{"cpus", "CPU", "既定"},
+	{"mem_mib", "メモリ", "既定"},
+	{"tools", "外部ツール", "既定"},
+	{"with_tools", "追加するツール", "なし"},
+	{"without_tools", "除外するツール", "なし"},
+	{"allow", "許可ドメイン", "なし"},
+	{"local_head", "ローカル HEAD", ""},
+	{"nested_virt", "Nested Virtualization", ""},
+	{"pr_approval_off", "PR 承認の省略", ""},
+	{"note", "備考", ""},
 }
 
 // mcpNotifyDetailText は承認の詳細をカード本文向けの行へ整える。未指定を
@@ -148,7 +151,11 @@ func mcpNotifyDetailText(detail map[string]any) string {
 			continue
 		}
 		seen[f.key] = true
-		if s := mcpNotifyDetailValue(f.key, v); s != "" {
+		s := mcpNotifyDetailValue(f.key, v)
+		if s == "" {
+			s = f.zero
+		}
+		if s != "" {
 			lines = append(lines, f.label+": "+s)
 		}
 	}
@@ -176,10 +183,7 @@ func mcpNotifyDetailValue(key string, v any) string {
 	case string:
 		return strings.TrimSpace(t)
 	case bool:
-		if !t {
-			return ""
-		}
-		return "有効"
+		return mcpNotifyBoolText(key, t)
 	case int:
 		return mcpNotifyNumberValue(key, int64(t))
 	case int64:
@@ -207,6 +211,26 @@ func mcpNotifyDetailValue(key string, v any) string {
 		return mcpNotifyListValue(key, parts)
 	}
 	return fmt.Sprintf("%v", v)
+}
+
+// mcpNotifyBoolText は真偽値の項目を、項目の意味に沿った文言にする。
+func mcpNotifyBoolText(key string, b bool) string {
+	switch key {
+	case "local_head":
+		if b {
+			return "使う"
+		}
+		return "使わない"
+	case "pr_approval_off":
+		if b {
+			return "省略する"
+		}
+		return "省略しない"
+	}
+	if b {
+		return "有効"
+	}
+	return "無効"
 }
 
 func mcpNotifyNumberValue(key string, n int64) string {
