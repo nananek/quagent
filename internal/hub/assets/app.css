@@ -501,6 +501,22 @@ main.detail-main {
 @media (max-width: 720px) {
   #detail-content { grid-template-columns: minmax(0, 1fr); }
 }
+.launch-field {
+  display: flex;
+  flex-direction: column;
+  gap: .35rem;
+  margin-top: .7rem;
+  font-size: .85rem;
+}
+.launch-field textarea,
+.launch-field select {
+  padding: .45rem .55rem;
+  border: 1px solid var(--line);
+  border-radius: .45rem;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
 .remote-history {
   margin: 0;
   padding: 0;

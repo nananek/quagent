@@ -519,6 +519,8 @@ func TestSessionListLinksToTerminalAndUsesModal(t *testing.T) {
 		`href="/session/r1"`, `href="/sessions/r2"`,
 		`data-terminate="r1"`, `data-terminate="r2"`,
 		`id="terminate-dialog"`, `id="terminate-cancel"`, `id="terminate-confirm"`,
+		`id="launch-open"`, `id="launch-dialog"`, `id="launch-urls"`,
+		`id="launch-agent"`, `id="launch-submit"`, `id="launch-cancel"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("一覧に %q が無い: %s", want, body)

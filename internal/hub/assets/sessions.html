@@ -15,6 +15,9 @@
     <a href="/" class="active" aria-current="page">セッション一覧</a>
     <a href="/settings">設定</a>
   </nav>
+  <div class="session-actions">
+    <button type="button" id="launch-open" class="primary" aria-haspopup="dialog">リモートリポジトリから起動</button>
+  </div>
   <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
 </header>
 <main>
@@ -31,10 +34,32 @@
       {{end}}
     </ul>
     {{else}}
-    <p class="notice">登録されているセッションはありません。run を --hub 付きで起動するとここに表示されます。</p>
+    <p class="notice">登録されているセッションはありません。run を --hub 付きで起動するか、「リモートリポジトリから起動」から起動するとここに表示されます。</p>
     {{end}}
   </section>
 </main>
+<dialog id="launch-dialog" class="confirm-dialog" aria-labelledby="launch-title">
+  <h2 id="launch-title">リモートリポジトリから起動</h2>
+  <p class="reason">起動したいリポジトリの URL を、1 行に 1 つずつ入力してください。許可されたホストの URL だけが起動できます。</p>
+  <label class="launch-field">リポジトリ URL
+    <textarea id="launch-urls" rows="3" autocomplete="off" spellcheck="false" placeholder="https://github.com/nananek/quagent"></textarea>
+  </label>
+  <label class="launch-field">エージェント
+    <select id="launch-agent">
+      <option value="">指定なし</option>
+      <option value="opencode">opencode</option>
+      <option value="claude">claude</option>
+      <option value="codex">codex</option>
+      <option value="agy">agy</option>
+      <option value="remote">remote</option>
+    </select>
+  </label>
+  <p id="launch-status" class="login-status" role="status" aria-live="polite"></p>
+  <div class="dialog-actions">
+    <button type="button" id="launch-cancel">キャンセル</button>
+    <button type="button" id="launch-submit" class="primary">起動する</button>
+  </div>
+</dialog>
 <dialog id="terminate-dialog" class="confirm-dialog" aria-labelledby="terminate-title">
   <h2 id="terminate-title">エージェントを終了しますか？</h2>
   <p id="terminate-message" class="reason"></p>
