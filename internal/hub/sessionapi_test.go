@@ -124,6 +124,27 @@ func TestTerminateAllowsLegitOrigin(t *testing.T) {
 	}
 }
 
+// TestTerminateSecondRequestDoesNotSendQuitAgain は、既に終了要求済みの
+// セッションへ 2 回目の終了要求が来ても quit を送り直さないことを確かめる
+// (画面側の二重送信ガードと合わせて、サーバー側でも終了要求を 1 回にする)。
+func TestTerminateSecondRequestDoesNotSendQuitAgain(t *testing.T) {
+	s, ch, opTok, _ := sessionAPITestSetup(t)
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	if code := postTerminate(t, ts, "r1", opTok, ""); code != http.StatusOK {
+		t.Fatalf("1 回目の終了 = %d, want 200", code)
+	}
+	if !quitReceived(ch) {
+		t.Fatal("1 回目の終了で quit が送られていない")
+	}
+	if code := postTerminate(t, ts, "r1", opTok, ""); code != http.StatusOK {
+		t.Errorf("2 回目の終了 = %d, want 200", code)
+	}
+	if quitReceived(ch) {
+		t.Error("2 回目の終了で quit が送り直された")
+	}
+}
+
 // TestSessionAPIAuth は詳細・終了 API の認証と認可を確かめる。未認証と
 // 別セッションの Cookie は 401、運用者と自セッションは詳細を読める。
 func TestSessionAPIAuth(t *testing.T) {

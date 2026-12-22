@@ -83,6 +83,7 @@ func TestSessionOperationPageStructuredAndAuth(t *testing.T) {
 	for _, want := range []string{
 		`data-screen="detail"`, `data-session="r1"`,
 		`id="detail-fields"`, `id="detail-actions"`, `id="session-terminate"`,
+		`id="terminate-dialog"`, `id="terminate-cancel"`, `id="terminate-confirm"`,
 		`id="terminal"`, `/assets/xterm.js`, `id="approvals"`, `href="/sessions/r1/startup"`,
 	} {
 		if !strings.Contains(body, want) {
@@ -153,7 +154,10 @@ func TestSessionOperationRemoteAgentStructured(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("remote agent の操作画面 = %d: %s", code, body)
 	}
-	for _, want := range []string{`id="remote-agent-section"`, `id="approvals"`} {
+	for _, want := range []string{
+		`id="remote-agent-section"`, `id="approvals"`,
+		`id="session-terminate"`, `id="terminate-dialog"`, `id="terminate-confirm"`,
+	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("remote agent の操作画面に %q が無い: %s", want, body)
 		}
@@ -395,13 +399,194 @@ func TestStructuredUIAssets(t *testing.T) {
 			t.Errorf("%s にインラインの script/style がある", name)
 		}
 	}
+	index := readAsset(t, "assets/index.html")
+	for _, want := range []string{
+		`id="session-details-open"`, `id="session-details-dialog"`,
+		`id="detail-fields"`, `id="detail-name"`, `id="detail-repo"`,
+		`id="detail-agent"`, `id="detail-started"`, `id="detail-run-id"`,
+		`id="detail-version"`, `id="remote-fields"`, `href="/sessions/{{.ID}}/startup"`,
+		`id="session-terminate"`, `id="terminate-dialog"`,
+		`id="terminate-cancel"`, `id="terminate-confirm"`, `aria-haspopup="dialog"`,
+	} {
+		if !strings.Contains(index, want) {
+			t.Errorf("index.html に %q が無い", want)
+		}
+	}
 	js := readAsset(t, "assets/app.js")
 	for _, want := range []string{
 		`"/api/startup/"`, "location.replace(", "起動に失敗しました",
 		"ev.code === 4001", "startApprovalsOnce", "startTerminalComponent",
+		`getElementById("terminate-dialog")`, `getElementById("terminate-confirm")`,
+		`getElementById("terminate-cancel")`, `getElementById("session-details-dialog")`,
+		`getElementById("session-details-open")`, "dialog.showModal()",
+		`"/api/sessions/" + encodeURIComponent(job.id) + "/terminate"`,
+		"if (busy || !pending) return;", "if (!busy) close();",
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js に %q が無い", want)
+		}
+	}
+	// 終了の確認はブラウザの confirm/alert ではなく、共有の確認モーダル
+	// (terminate-dialog) だけで行う。キャンセルと Esc は要求を送らない。
+	start := strings.Index(js, "// --- セッション詳細と終了操作 ---")
+	end := strings.Index(js, "// --- 起動ログ ---")
+	if start < 0 || end <= start {
+		t.Fatal("app.js にセッション詳細と終了操作の区間が無い")
+	}
+	terminateJS := js[start:end]
+	for _, banned := range []string{"confirmTerminate", "window.confirm(", "window.alert(", "window.prompt(", "innerHTML"} {
+		if strings.Contains(terminateJS, banned) {
+			t.Errorf("終了操作・詳細の JS に %q が残っている", banned)
+		}
+	}
+	if !strings.Contains(terminateJS, "textContent") {
+		t.Error("詳細・終了の表示に textContent を使っていない")
+	}
+}
+
+// TestTerminalPageHasDetailsPanelAndTerminateButton は端末画面 (/session/<ID>)
+// に詳細を開くボタンと詳細ダイアログ、終了ボタンと確認モーダルがあり、
+// 詳細の項目がすべて揃っていることを運用者と自セッションの両方で確かめる。
+func TestTerminalPageHasDetailsPanelAndTerminateButton(t *testing.T) {
+	s := newTestServer()
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	opTok, err := s.newLoginToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessTok, ok := sess.Exchange(sess.secret)
+	if !ok {
+		t.Fatal("交換に失敗した")
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+
+	for _, tc := range []struct{ name, tok string }{{"運用者", opTok}, {"自セッション", sessTok}} {
+		code, body, _ := getWithCookie(t, http.MethodGet, ts.URL+"/session/r1", tc.tok)
+		if code != http.StatusOK {
+			t.Fatalf("%sの端末画面 = %d: %s", tc.name, code, body)
+		}
+		for _, want := range []string{
+			`data-screen="terminal"`, `data-session="r1"`,
+			`id="session-details-open"`, `id="session-details-dialog"`,
+			`id="detail-loading"`, `id="detail-error"`, `id="detail-retry"`,
+			`id="detail-fields"`, `id="detail-name"`, `id="detail-state"`,
+			`id="detail-repo"`, `id="detail-agent"`, `id="detail-started"`,
+			`id="detail-run-id"`, `id="detail-version"`, `id="remote-fields"`,
+			`href="/sessions/r1/startup"`, `id="session-details-close"`,
+			`id="session-terminate"`, `data-terminate="r1"`, `data-name="alpha"`,
+			`id="terminate-dialog"`, `id="terminate-message"`,
+			`id="terminate-cancel"`, `id="terminate-confirm"`, `aria-haspopup="dialog"`,
+			`id="terminal"`, `/assets/xterm.js`, `id="approvals"`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%sの端末画面に %q が無い: %s", tc.name, want, body)
+			}
+		}
+		if strings.Contains(body, `href="/session/r1/detail"`) || strings.Contains(body, ">詳細</a>") {
+			t.Errorf("%sの端末画面に旧詳細画面へのリンクが残っている: %s", tc.name, body)
+		}
+	}
+}
+
+// TestSessionListLinksToTerminalAndUsesModal は一覧から「詳細」リンクを外し、
+// 行リンクが端末画面 (remote agent は構造化された操作画面) を指し、終了の
+// 確認モーダルを持つことを確かめる。
+func TestSessionListLinksToTerminalAndUsesModal(t *testing.T) {
+	s := newTestServer()
+	for _, sess := range []*Session{
+		mustTestSession(t, "r1", "alpha", "/repo/a", "opencode"),
+		mustTestSession(t, "r2", "remote-one", "/repo/r", "remote"),
+	} {
+		if err := s.reg.add(sess); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opTok, err := s.newLoginToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	code, body, _ := getWithCookie(t, http.MethodGet, ts.URL+"/", opTok)
+	if code != http.StatusOK {
+		t.Fatalf("一覧 = %d: %s", code, body)
+	}
+	for _, want := range []string{
+		`href="/session/r1"`, `href="/sessions/r2"`,
+		`data-terminate="r1"`, `data-terminate="r2"`,
+		`id="terminate-dialog"`, `id="terminate-cancel"`, `id="terminate-confirm"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("一覧に %q が無い: %s", want, body)
+		}
+	}
+	if strings.Contains(body, "/detail") || strings.Contains(body, ">詳細<") {
+		t.Errorf("一覧に旧詳細画面へのリンクが残っている: %s", body)
+	}
+}
+
+// TestLegacySessionDetailRedirects は旧 /session/<ID>/detail が認証を保ったまま
+// 端末画面 (remote agent は構造化された操作画面) へ転送されることを確かめる。
+func TestLegacySessionDetailRedirects(t *testing.T) {
+	s := newTestServer()
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	remote := mustTestSession(t, "r2", "remote-one", "/repo/r", "remote")
+	other := mustTestSession(t, "r3", "beta", "/repo/b", "codex")
+	for _, s0 := range []*Session{sess, remote, other} {
+		if err := s.reg.add(s0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opTok, err := s.newLoginToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessTok, ok := sess.Exchange(sess.secret)
+	if !ok {
+		t.Fatal("交換に失敗した")
+	}
+	otherTok, ok := other.Exchange(other.secret)
+	if !ok {
+		t.Fatal("交換に失敗した")
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	get := func(path, tok string) (int, string) {
+		req, err := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tok != "" {
+			req.AddCookie(&http.Cookie{Name: cookieName, Value: tok})
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode, resp.Header.Get("Location")
+	}
+	if code, _ := get("/session/r1/detail", ""); code != http.StatusUnauthorized {
+		t.Errorf("未認証の旧詳細 = %d, want 401", code)
+	}
+	if code, loc := get("/session/r1/detail", otherTok); code != http.StatusUnauthorized {
+		t.Errorf("別セッション Cookie の旧詳細 = %d (Location=%q), want 401", code, loc)
+	}
+	for _, tc := range []struct{ path, tok, want string }{
+		{"/session/r1/detail", opTok, "/session/r1"},
+		{"/session/r1/detail", sessTok, "/session/r1"},
+		{"/session/r2/detail", opTok, "/sessions/r2"},
+	} {
+		code, loc := get(tc.path, tc.tok)
+		if code != http.StatusFound || loc != tc.want {
+			t.Errorf("%s = %d Location=%q, want 302 %q", tc.path, code, loc, tc.want)
 		}
 	}
 }

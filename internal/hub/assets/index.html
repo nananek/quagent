@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="/assets/xterm.css">
 <link rel="stylesheet" href="/assets/app.css">
 </head>
-<body data-session="{{.ID}}">
+<body data-session="{{.ID}}" data-screen="terminal">
 <header>
   <h1 id="session-name">{{.Name}}</h1>
   <nav class="hub-nav" aria-label="画面の導線">
@@ -17,6 +17,10 @@
     <a href="/settings">設定</a>
     <span class="nav-current" aria-current="page">端末</span>
   </nav>
+  <div class="session-actions">
+    <button type="button" id="session-details-open" aria-haspopup="dialog">詳細</button>
+    <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}" aria-haspopup="dialog">終了</button>
+  </div>
   <span id="conn" class="conn">接続中…</span>
   <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
 </header>
@@ -37,6 +41,48 @@
     <div id="history-list" class="panel" hidden></div>
   </aside>
 </main>
+<dialog id="session-details-dialog" class="confirm-dialog details-dialog" aria-labelledby="session-details-title">
+  <h2 id="session-details-title">セッションの詳細</h2>
+  <p id="detail-loading" class="reason" role="status">セッションの詳細を読み込んでいます…</p>
+  <div id="detail-missing" hidden>
+    <p id="detail-missing-message" class="notice">対象のセッションが見つかりません。既に終了した可能性があります。</p>
+  </div>
+  <div id="detail-error" hidden>
+    <p id="detail-error-message" class="notice" role="alert"></p>
+    <button type="button" id="detail-retry">再読み込み</button>
+  </div>
+  <div id="detail-content" hidden>
+    <dl id="detail-fields">
+      <dt>名前</dt><dd id="detail-name"></dd>
+      <dt>状態</dt><dd id="detail-state"></dd>
+      <dt>リポジトリ</dt><dd id="detail-repo"></dd>
+      <dt>エージェント</dt><dd id="detail-agent"></dd>
+      <dt>開始時刻</dt><dd id="detail-started"></dd>
+      <dt>run の識別子</dt><dd id="detail-run-id"></dd>
+      <dt>登録プロトコル</dt><dd id="detail-version"></dd>
+    </dl>
+    <dl id="remote-fields" hidden>
+      <dt>ノード</dt><dd id="remote-hostname"></dd>
+      <dt>DNS</dt><dd id="remote-dns"></dd>
+      <dt>IP</dt><dd id="remote-ips"></dd>
+      <dt>SSH</dt><dd id="remote-ssh"></dd>
+    </dl>
+    <p class="op-link"><a href="/sessions/{{.ID}}/startup">起動ログを見る</a></p>
+  </div>
+  <div class="dialog-actions">
+    <button type="button" id="session-details-close">閉じる</button>
+  </div>
+</dialog>
+<dialog id="terminate-dialog" class="confirm-dialog" aria-labelledby="terminate-title">
+  <h2 id="terminate-title">エージェントを終了しますか？</h2>
+  <p id="terminate-message" class="reason"></p>
+  <p class="reason">終了すると VM も停止し、このセッションは登録から外れます。</p>
+  <p id="terminate-dialog-status" class="login-status" role="status" aria-live="polite"></p>
+  <div class="dialog-actions">
+    <button type="button" id="terminate-cancel">キャンセル</button>
+    <button type="button" id="terminate-confirm" class="danger">終了する</button>
+  </div>
+</dialog>
 <script src="/assets/xterm.js"></script>
 <script src="/assets/addon-fit.js"></script>
 <script src="/assets/app.js"></script>
