@@ -122,6 +122,7 @@ var mcpNotifyDetailFields = []struct {
 	{"session_name", "セッション", ""},
 	{"session_id", "セッション ID", ""},
 	{"agent", "エージェント", "既定 (opencode)"},
+	{"remote", "リモートログイン", ""},
 	{"image", "イメージ", "既定"},
 	{"branch", "ブランチ", "既定ブランチ"},
 	{"cpus", "CPU", "既定"},

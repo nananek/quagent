@@ -440,7 +440,8 @@
     set("detail-name", data.name || data.id);
     set("detail-state", stateLabel(data.state));
     set("detail-repo", data.repo);
-    set("detail-agent", data.agent === "remote" ? "remote agent" : data.agent);
+    set("detail-agent", data.agent === "none" ? "none (自動起動しない)" : data.agent);
+    set("detail-remote", data.remote_login === "true" ? "有効" : "無効");
     set("detail-started", formatDetailTime(data.started_at));
     set("detail-run-id", data.run_id || data.id);
     set("detail-version",
@@ -1754,6 +1755,7 @@
             body: JSON.stringify({
               urls: urls,
               agent: agentEl ? agentEl.value : "",
+              remote: checked("launch-remote"),
               image: imageEl ? imageEl.value : "",
               cpus: num("launch-cpus"),
               mem_mib: num("launch-mem"),

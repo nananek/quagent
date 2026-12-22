@@ -221,7 +221,7 @@ func startRemoteAccess(g vmGuest, cfg *config.Config, work string) (*remote.Acce
 	if err != nil {
 		return nil, err
 	}
-	logf("remote agent: ssh agent@%s (port %d, tailscale node %s)", access.Info.DNSName, access.Info.SSHPort, access.Info.Hostname)
+	logf("remote login: ssh agent@%s (port %d, tailscale node %s)", access.Info.DNSName, access.Info.SSHPort, access.Info.Hostname)
 	if len(access.Info.IPs) > 0 {
 		logf("remote agent: tailscale ip %s", strings.Join(access.Info.IPs, ", "))
 	}

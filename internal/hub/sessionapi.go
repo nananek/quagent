@@ -39,6 +39,7 @@ func sessionDetailInfo(sess *Session) map[string]string {
 		"name":           sess.Name,
 		"repo":           sess.Repo,
 		"agent":          sess.Agent,
+		"remote_login":   strconv.FormatBool(sess.Remote),
 		"state":          sess.State(),
 		"started_at":     started,
 		"hub_version":    strconv.Itoa(ProtocolVersion),
@@ -68,7 +69,7 @@ func sessionDetailInfo(sess *Session) map[string]string {
 // remote.json を読む。console.sock のパスは登録時に検証済みなので、その隣の
 // ファイルだけを対象にする。
 func remoteInfoForSession(sess *Session) (remote.Info, bool) {
-	if sess.Agent != "remote" || !validConsolePath(sess.Console) {
+	if !sess.Remote || !validConsolePath(sess.Console) {
 		return remote.Info{}, false
 	}
 	info, err := remote.ReadInfo(remote.InfoPath(filepath.Dir(sess.Console)))
@@ -95,7 +96,7 @@ type remoteHistoryEntry struct {
 // を解釈する。ファイルが無い古い run では空の一覧を返す。
 func remoteHistoryEntries(sess *Session) []remoteHistoryEntry {
 	entries := []remoteHistoryEntry{}
-	if sess.Agent != "remote" || !validConsolePath(sess.Console) {
+	if !sess.Remote || !validConsolePath(sess.Console) {
 		return entries
 	}
 	raw, err := os.ReadFile(filepath.Join(filepath.Dir(sess.Console), remoteHistoryFileName))

@@ -1,6 +1,6 @@
 # quagent
 
-quagent は、外向き通信をホスト側で厳格に遮断した使い捨て QEMU VM 上で、コーディングエージェント（opencode、Claude Code、agy、Codex）を自律かつ安全に動かすための実行環境です。外部エージェントに VM を提供する remote agent モードにも対応します。
+quagent は、外向き通信をホスト側で厳格に遮断した使い捨て QEMU VM 上で、コーディングエージェント（opencode、Claude Code、agy、Codex）を自律かつ安全に動かすための実行環境です。外部エージェントに VM を提供する remote login モードにも対応します。
 
 対象読者は、Linux 環境で各種コーディングエージェントを安全に動かしたい開発者です（Linux 基本コマンドと tmux の操作を前提とします）。初回は「特徴」から「基本操作」までを通して読み、それ以降は必要に応じて参照してください。疑問や不具合は [GitHub Issues](https://github.com/nananek/quagent/issues) へお寄せください。
 
@@ -10,7 +10,7 @@ quagent は、外向き通信をホスト側で厳格に遮断した使い捨て
 - [動作環境](#動作環境)
 - [インストール](#インストール)
 - [基本操作](#基本操作)
-- [実行モード](#実行モード)（本番コピー / リモートリポジトリ / remote agent / Web 遠隔操作）
+- [実行モード](#実行モード)（本番コピー / リモートリポジトリ / remote login / Web 遠隔操作）
 - [LLM 接続](#llm-接続)
 - [外部通信と承認](#外部通信と承認)
 - [セキュリティ機能](#セキュリティ機能)
@@ -72,7 +72,7 @@ quagent hub                    # Web 遠隔操作モードを起動 (Tailscale �
 ```
 
 - **対象ディレクトリの初期値:** TUI を実行したカレントディレクトリです。git 管理下なら toplevel を「git の履歴ごと」、そうでなければそのディレクトリを「そのままコピー」の初期値にします。前回の起動先は引き継ぎません（カレントディレクトリを取れないときだけ前回の値を使います）。
-- **複数リポジトリ:** CLI では `--repo` を繰り返し指定します。TUI では「対象ディレクトリ」に実行カレントとその直下のディレクトリがチェック項目として並ぶので、渡すものを選びます（git モードでは直下の git リポジトリを初期選択します）。CLI で複数の git リポジトリが直下に並ぶ親ディレクトリを 1 つ指定してまとめて渡すこともできます。1 つだけなら従来どおり `/work` 直下に、複数なら `/work/<ディレクトリ名>` に横並びに置きます。`--copy` で複数指定した場合も同じ並びになります。複数指定時の `--mount-tmp` は、全リポジトリが同じ親ディレクトリの下にあるときその親の `.tmp` と `/work/.tmp` を受け渡します。PR を作る場合は `create_pull_request` の `repo`（remote agent の CLI は `quagent pr create --repo`）でディレクトリ名を指定します。
+- **複数リポジトリ:** CLI では `--repo` を繰り返し指定します。TUI では「対象ディレクトリ」に実行カレントとその直下のディレクトリがチェック項目として並ぶので、渡すものを選びます（git モードでは直下の git リポジトリを初期選択します）。CLI で複数の git リポジトリが直下に並ぶ親ディレクトリを 1 つ指定してまとめて渡すこともできます。1 つだけなら従来どおり `/work` 直下に、複数なら `/work/<ディレクトリ名>` に横並びに置きます。`--copy` で複数指定した場合も同じ並びになります。複数指定時の `--mount-tmp` は、全リポジトリが同じ親ディレクトリの下にあるときその親の `.tmp` と `/work/.tmp` を受け渡します。PR を作る場合は `create_pull_request` の `repo`（remote login の CLI は `quagent pr create --repo`）でディレクトリ名を指定します。
 - **操作:** キーボードでもマウスでも操作できます。選択肢や「起動 / 戻る」のボタンはクリックで選べ、ホイールで一覧や説明を送れます。キーボードは Tab / ↑↓ で移動、Enter で決定、Space で複数選択の切り替え、a / n で複数選択の全選択 / 全解除、Esc で戻る、Ctrl-C で中断です。
 - **イメージの管理:** 初回起動時など利用可能なイメージが存在しない場合は、管理画面（ベースイメージの管理）へ案内されます。CPU コア数やメモリ容量の指定、不要イメージの一括削除（prune）が可能です。ビルドは毎回レシピから新しく焼き直します。
 - **対応エージェント:** `quagent run` では `--agent` オプション（TUI でも選択可）でエージェントを指定します。
@@ -80,8 +80,9 @@ quagent hub                    # Web 遠隔操作モードを起動 (Tailscale �
   - `claude` (Claude Code、`--dangerously-skip-permissions` 付与)
   - `agy` (Antigravity CLI、`--dangerously-skip-permissions` 付与)
   - `codex` (Codex CLI、`--dangerously-bypass-approvals-and-sandbox` 付与)
-  - `remote` (TUI 表記は `remote agent`。VM 内でエージェントを起動せず、Tailscale 経由の SSH で外部エージェントに VM を提供。後述)
+  - `none` (VM 内でエージェントを自動起動せず、API 中継も提供しない。remote login と組み合わせて使う)
   ※ VM による強固な隔離環境下で動作するため、エージェント側の実行前プロンプト確認はスキップして自律実行されます。
+  ※ remote login (Tailscale 経由の SSH) は `--remote` でエージェントの選択とは独立に有効化できます (後述)。旧 `remote` の指定は廃止したため、`--agent none --remote` へ移行してください。
 
 ### 画面構成
 
@@ -102,7 +103,7 @@ quagent hub                    # Web 遠隔操作モードを起動 (Tailscale �
 
 ## 実行モード
 
-通常は対象リポジトリを git の履歴ごと VM へ渡します。用途に応じて、git でないディレクトリをコピーする本番コピー、外部エージェントへ VM を提供する remote agent、ブラウザから操作する Web 遠隔操作（hub）を使えます。
+通常は対象リポジトリを git の履歴ごと VM へ渡します。用途に応じて、git でないディレクトリをコピーする本番コピー、外部エージェントへ VM を提供する remote login、ブラウザから操作する Web 遠隔操作（hub）を使えます。
 
 ### 本番コピー（`--copy`）
 
@@ -139,9 +140,9 @@ quagent run --copy --work-size 60G
 
 VM の中では `/work` がこのディレクトリのコピーになっています。あとはエージェントに「ネットワークは使わず、`/work` の compose で現行版を起動して動作確認し、新しいイメージに切り替えてマイグレーションと起動確認をして」と指示します。イメージを `images/` に置いた場合は、先に `docker load -i images/<名前>.tar` で読み込ませてください。
 
-### remote agent
+### remote login
 
-TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコーディングエージェントを起動せず、**VM ごとに ephemeral な Tailscale ノード**をホスト側で起動し、SSH 接続を vsock 経由で VM に中継します。外部エージェントは Tailscale 経由で SSH し、VM 内の `quagent` コマンドで MCP 相当の操作 (通信許可・ヘッダ緩和・PR 作成・外部ツールの呼び出し) を行います。上部ペインは開いているリポジトリと接続先の情報、コピーボタン、区切り線を固定表示し、その下の SSH で実行されたコマンド履歴だけがスクロールします。下部の承認コンソールは従来どおり使えます。
+remote login は、エージェント (API 中継) の選択とは独立した起動オプションです (CLI では `--remote`、TUI と hub では起動時の選択肢)。有効にすると、**VM ごとに ephemeral な Tailscale ノード**をホスト側で起動し、SSH 接続を vsock 経由で VM に中継します。外部エージェントは Tailscale 経由で SSH し、VM 内の `quagent` コマンドで MCP 相当の操作 (通信許可・ヘッダ緩和・PR 作成・外部ツールの呼び出し) を行います。エージェントとも組み合わせられ、SSH で入って VM 内で `opencode run` のようなヘッドレス実行もできます。`--agent none` と組み合わせると VM 内でエージェントを自動起動せず、上部ペインは開いているリポジトリと接続先の情報、コピーボタン、区切り線を固定表示し、その下の SSH で実行されたコマンド履歴だけがスクロールします。下部の承認コンソールは従来どおり使えます。
 
 - **上部ペイン:** SSH コマンド履歴はホイール、`↑`/`↓`、`j`/`k`、`PgUp`/`PgDn`、`g`/`G` でスクロールできます。2 秒ごとに再取得しますがスクロール位置を保ち、最下部を見ているときだけ新しい履歴に追随します。`[接続情報をコピー]` / `[SSHコマンドをコピー]` ボタンのクリック、または `c` / `s` キーで、ホスト側の接続情報をクリップボードへコピーできます。コピーは OSC 52 を使うため、tmux 経由では `set-clipboard on` が必要な場合があります (`q` では終了しません。終了は `Ctrl-C`)。
 - **前提:** ホストに `tailscale` と `tailscaled` が必要です (userspace-networking で root 不要)。Tailscale の auth key はホスト側の `tailscaled` にだけ渡し、VM には置きません。auth key にはタグ (例: `tag:quagent-vm`) と ephemeral 属性を付け (ephemeral な auth key を使い)、ACL でそのタグから SSH ポートだけを許可してください。コマンドの場所は `remote.tailscale_bin` / `remote.tailscaled_bin` で指定できます (どちらも任意で、省略すると PATH から探します)。Debian では `tailscaled` が `/usr/sbin/tailscaled` にあり、一般ユーザーの PATH に `/usr/sbin` が入っていないことがあるため、その場合は `remote.tailscaled_bin` に `"/usr/sbin/tailscaled"` を指定してください。
@@ -168,7 +169,7 @@ TUI のエージェント選択で `remote agent` を選ぶと、VM 内でコー
 - `tailscale_bin` と `tailscaled_bin` は任意です。省略すると `tailscale` / `tailscaled` を PATH から探します。上の例のパスは Debian での一例で、環境に無い場合はその項目を削除するか、実際のパス (例: `~/.local/bin/tailscaled`) に書き換えてください。
 - `tailscale` ノード名は `quagent-<run id>` の形になり、起動ログと上部ペインに `ssh agent@<node>.<tailnet>.ts.net` が表示されます。
 - `auth_key_command` で `pass` などから都度取り出すこともできます。OAuth クライアントからの auth key 発行には現在対応していません。
-- remote agent から通常のエージェントへ切り替えると同じ VM は使えますが、remote への切り替えは VM 起動時に選んだ場合のみです。
+- エージェント (API 中継) は同じ VM のまま切り替えられますが、remote login の有効・無効は VM 起動時に決めたまま変わりません。
 
 ### リモートリポジトリ（`--remote-repo`）
 
@@ -179,7 +180,7 @@ quagent run --remote-repo https://github.com/org/app.git \
             --remote-repo git@github.com:org/lib.git
 ```
 
-- **配置:** 1 つだけなら従来どおり `/work` 直下に、複数なら `/work/<名前>` に横並びに置きます（ローカルで `--repo` を複数指定したときと同じ並びです）。PR を作る場合は `create_pull_request` の `repo`（remote agent の CLI は `quagent pr create --repo`）でディレクトリ名を指定します。
+- **配置:** 1 つだけなら従来どおり `/work` 直下に、複数なら `/work/<名前>` に横並びに置きます（ローカルで `--repo` を複数指定したときと同じ並びです）。PR を作る場合は `create_pull_request` の `repo`（remote login の CLI は `quagent pr create --repo`）でディレクトリ名を指定します。
 - **許可ホスト（必須）:** 設定ファイルの `remote_repos.allowed_hosts` が空なら、リモートからのスポーン自体を拒否します。`--remote-repo` と `--repo` は併用できません。
 - **取得する ref:** v1 では各リモートの既定ブランチ（`origin/HEAD`）だけを bundle に載せます。`--local-head` とリモートの併用はできません（未 push のローカルコミットは対象外）。
 - **`.tmp` の受け渡し:** `--mount-tmp` はホストの作業ディレクトリが必要なので、リモート指定では使えません（終了時の `.tmp` 回収もありません）。`--copy` も併用できません。
@@ -473,7 +474,7 @@ VM 内のエージェントが端末経由でクリップボードへ書き込�
 
 - **安全なコミット再署名:** VM 内では一時的な使い捨て鍵でコミットが作成され、ホスト側がこれを取り込んで正規の鍵で再署名した上で push します（GitHub / Gitea のトークンや秘密鍵は VM に渡りません）。
 - **PR 作成の承認:** 既定で承認制（`--pr-approval`）となっており、push 前に承認コンソール上でブランチ名・マージ先・タイトル・本文の確認を求めます。
-- **複数リポジトリ:** 複数のリポジトリを `/work/<名前>` に渡した場合、`create_pull_request` の `repo` にそのディレクトリ名を渡します（remote agent では `quagent pr create --repo <名前>`）。承認コンソールにもリポジトリ名が表示されます。
+- **複数リポジトリ:** 複数のリポジトリを `/work/<名前>` に渡した場合、`create_pull_request` の `repo` にそのディレクトリ名を渡します（remote login では `quagent pr create --repo <名前>`）。承認コンソールにもリポジトリ名が表示されます。
 - **ドラフト PR:** `create_pull_request` の `draft` で制御します。`draft: true` は新規作成時にドラフトにし、既存 PR はドラフトに戻します。既存のドラフト PR をレビュー可能にするには `draft: false` を渡します。`draft` を省くと、新規作成は通常の PR、既存 PR は現在のドラフト状態を維持します。GitHub でドラフトを解除するには `gh` 2.32 以降が必要です。
 - **対応する PR サービス:** 既定は GitHub で `gh` CLI を使います。`config.json` の `pr.forge` に `"gitea"` を指定すると、Gitea / Forgejo の REST API で PR を作成・更新します（`gh` も `tea` も不要）。`"auto"` にすると、origin のホストが `pr.gitea.url` と同じリポジトリだけ Gitea、それ以外は GitHub になり、両方を 1 つの設定で併用できます。
 
@@ -505,7 +506,7 @@ GitHub と Gitea を併用する場合の設定例:
 
 ### 外部ツール連携（OpenAPI / MCP）
 
-OpenAPI 仕様で公開された外部サーバー（Open WebUI のツールサーバー等）と、外部の MCP サーバーを、エージェントから利用できます。どちらもホスト側が接続して呼び出しを中継するため、認証の秘密は VM に渡りません。通常のエージェントには組み込み MCP のツールとして、remote agent には VM 内の `quagent tool list/call` として渡ります。ツール名は `<設定キー>__<ツール名>` です。
+OpenAPI 仕様で公開された外部サーバー（Open WebUI のツールサーバー等）と、外部の MCP サーバーを、エージェントから利用できます。どちらもホスト側が接続して呼び出しを中継するため、認証の秘密は VM に渡りません。通常のエージェントには組み込み MCP のツールとして、remote login には VM 内の `quagent tool list/call` として渡ります。ツール名は `<設定キー>__<ツール名>` です。
 
 ```json
 "tool_servers": {
@@ -554,7 +555,7 @@ quagent run --tools all             # enabled に関係なく全部渡す
 quagent run --with-tool local-tools --without-tool public-tools
 ```
 
-TUI で起動する場合は「外部ツール」の項目で選びます（前回の選択が初期値になります）。同じ VM のままエージェントを再起動するときも、その場で選び直せます。remote agent では、渡されたツールだけが `quagent tool list` に現れます。
+TUI で起動する場合は「外部ツール」の項目で選びます（前回の選択が初期値になります）。同じ VM のままエージェントを再起動するときも、その場で選び直せます。remote login では、渡されたツールだけが `quagent tool list` に現れます。
 
 ```sh
 quagent tool list                                  # 渡されているツールの一覧

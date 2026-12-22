@@ -1,4 +1,4 @@
-# quagent remote agent の使い方
+# quagent remote login の使い方
 
 あなたは Tailscale 経由で quagent の使い捨て VM に SSH 接続し、その中で作業します。
 この VM は終了時に破棄されます。持ち帰れる成果物は、PR として提出したコミットか、

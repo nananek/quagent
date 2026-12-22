@@ -41,6 +41,9 @@ type Launch struct {
 	// LocalHead はブランチをローカルの先頭 (未 push のコミットを含む) で渡す。
 	LocalHead bool   `json:"local_head"`
 	Agent     string `json:"agent"`
+	// Remote は Tailscale 経由の remote login (SSH で VM へ入る) を有効にする。
+	// エージェントの選択 (API 中継) とは独立した軸。
+	Remote bool `json:"remote"`
 	// PRApproval は PR の作成を承認コンソールで確認してから push する。
 	PRApproval bool `json:"pr_approval"`
 	// Hub は Web 遠隔操作 (quagent hub) にこのセッションを登録する。
@@ -209,8 +212,8 @@ type AfterChoice struct {
 
 // agentLabel は TUI に出すエージェント名を返す。
 func agentLabel(a string) string {
-	if a == "remote" {
-		return "remote agent"
+	if a == "none" {
+		return "none (自動起動しない)"
 	}
 	return a
 }
@@ -517,6 +520,9 @@ func startForm(agents []string, tools []config.ExternalTool) (Launch, error) {
 	if l.Hub {
 		extras = append(extras, "hub")
 	}
+	if l.Remote {
+		extras = append(extras, "remote")
+	}
 	var prApproval []string
 	if l.PRApproval {
 		prApproval = append(prApproval, "pr")
@@ -570,6 +576,7 @@ func startForm(agents []string, tools []config.ExternalTool) (Launch, error) {
 		option{"VM の中で KVM を使えるようにする (入れ子の仮想化)", "nested", false},
 		option{"ブランチをローカルの先頭で渡す (未 push のコミットも渡る)", "local", false},
 		option{"Web 遠隔操作 (quagent hub) に登録する", "hub", false},
+		option{"remote login を有効にする (Tailscale 経由の SSH で VM へ入る)", "remote", false},
 	)
 	f.addConfirm("この設定で起動する?", "", &ok, "起動", "戻る")
 
@@ -619,6 +626,7 @@ func startForm(agents []string, tools []config.ExternalTool) (Launch, error) {
 	l.LocalHead = slices.Contains(extras, "local")
 	l.PRApproval = slices.Contains(prApproval, "pr")
 	l.Hub = slices.Contains(extras, "hub")
+	l.Remote = slices.Contains(extras, "remote")
 	savedTools, savedToolsSet := l.Tools, l.ToolsSet
 	if len(tools) > 0 {
 		l.Tools = toolSelection

@@ -78,7 +78,7 @@ func (rs *RunServer) handleConn(c net.Conn) {
 	dec := json.NewDecoder(c)
 	msg := registerMsg{
 		Type: "register", ID: rs.req.ID, Name: rs.req.Name, Repo: rs.req.Repo,
-		Agent: rs.req.Agent, Session: rs.req.Session, Console: rs.req.Console,
+		Agent: rs.req.Agent, Remote: rs.req.Remote, Session: rs.req.Session, Console: rs.req.Console,
 		ThemeFile: rs.req.ThemeFile, Version: rs.req.Version, Instance: rs.req.Instance,
 	}
 	if err := enc.Encode(msg); err != nil {

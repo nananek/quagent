@@ -113,10 +113,11 @@ func TestSessionOperationPageStructuredAndAuth(t *testing.T) {
 	}
 }
 
-// TestSessionOperationRemoteAgentStructured は remote agent セッションで xterm を
-// 強制せず、承認パネルと構造化された接続情報 (既存の remote.json) を出すことを
-// 確かめる。remote.json が無い古い run でも画面は壊れない。
-func TestSessionOperationRemoteAgentStructured(t *testing.T) {
+// TestSessionOperationRemoteLoginStructured は remote login のセッション
+// (agent=none) で xterm を強制せず、承認パネルと構造化された接続情報
+// (既存の remote.json) を出すことを確かめる。remote.json が無い run でも
+// 画面は壊れない。
+func TestSessionOperationRemoteLoginStructured(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	work := filepath.Join(paths.RunsDir(), "remote-run")
 	console := filepath.Join(work, "console.sock")
@@ -131,14 +132,16 @@ func TestSessionOperationRemoteAgentStructured(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := newTestServer()
-	sess, err := newSession("remote-run", "remote-repo", "/repo/r", "remote", "quagent-remote-run", console)
+	sess, err := newSession("remote-run", "remote-repo", "/repo/r", "none", "quagent-remote-run", console)
 	if err != nil {
 		t.Fatal(err)
 	}
+	sess.Remote = true
 	if err := s.reg.add(sess); err != nil {
 		t.Fatal(err)
 	}
-	old := mustTestSession(t, "old-remote", "old", "/repo/old", "remote")
+	old := mustTestSession(t, "old-remote", "old", "/repo/old", "none")
+	old.Remote = true
 	old.Console = "/tmp/not-under-runs/console.sock"
 	if err := s.reg.add(old); err != nil {
 		t.Fatal(err)
@@ -378,7 +381,7 @@ func TestStructuredUIAssets(t *testing.T) {
 	for _, want := range []string{
 		`id="detail-fields"`, `id="session-details-open"`, `id="session-terminate"`,
 		`id="terminal"`, `id="history-card"`, `id="approvals"`,
-		`id="history-dialog"`, `id="history-dialog-lines"`, `{{if eq .Agent "remote"}}`,
+		`id="history-dialog"`, `id="history-dialog-lines"`, `{{if eq .Remote "true"}}`,
 		"/assets/xterm.js", "/assets/app.js",
 	} {
 		if !strings.Contains(detail, want) {
@@ -499,7 +502,7 @@ func TestSessionListLinksToTerminalAndUsesModal(t *testing.T) {
 	s := newTestServer()
 	for _, sess := range []*Session{
 		mustTestSession(t, "r1", "alpha", "/repo/a", "opencode"),
-		mustTestSession(t, "r2", "remote-one", "/repo/r", "remote"),
+		mustTestSession(t, "r2", "remote-one", "/repo/r", "none"),
 	} {
 		if err := s.reg.add(sess); err != nil {
 			t.Fatal(err)
@@ -536,7 +539,8 @@ func TestSessionListLinksToTerminalAndUsesModal(t *testing.T) {
 func TestLegacySessionDetailRedirects(t *testing.T) {
 	s := newTestServer()
 	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
-	remote := mustTestSession(t, "r2", "remote-one", "/repo/r", "remote")
+	remote := mustTestSession(t, "r2", "remote-one", "/repo/r", "none")
+	remote.Remote = true
 	other := mustTestSession(t, "r3", "beta", "/repo/b", "codex")
 	for _, s0 := range []*Session{sess, remote, other} {
 		if err := s.reg.add(s0); err != nil {

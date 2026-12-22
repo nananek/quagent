@@ -137,7 +137,8 @@ func (s *Server) listExternalToolsOut() mcpExternalToolsOut {
 
 type mcpLaunchIn struct {
 	URLs          []string `json:"urls" jsonschema:"Remote repository URLs to run (https / ssh / file or scp form). Every URL must match the hub's allowed hosts."`
-	Agent         string   `json:"agent,omitempty" jsonschema:"Agent to run in the VM. Omit for the CLI default."`
+	Agent         string   `json:"agent,omitempty" jsonschema:"Agent relay to run in the VM (agy / claude / codex / opencode / none). none starts no agent and provides no API relay; it requires remote=true. Omit for the CLI default."`
+	Remote        bool     `json:"remote,omitempty" jsonschema:"Enable Tailscale remote login (SSH into the VM), independently of the agent relay. Required when agent is none."`
 	Branch        string   `json:"branch,omitempty" jsonschema:"Branch to check out in every repository (must exist in each). Omit for each repository default branch."`
 	Image         string   `json:"image,omitempty" jsonschema:"VM image recipe name. Omit for the CLI default."`
 	CPUs          int      `json:"cpus,omitempty" jsonschema:"Number of CPUs (0 = CLI default)."`
@@ -155,7 +156,7 @@ type mcpLaunchIn struct {
 // request は入力を launchRequest に写す。
 func (in mcpLaunchIn) request() launchRequest {
 	return launchRequest{
-		URLs: in.URLs, Agent: in.Agent, Branch: in.Branch, Image: in.Image, CPUs: in.CPUs, MemMiB: in.MemMiB,
+		URLs: in.URLs, Agent: in.Agent, Remote: in.Remote, Branch: in.Branch, Image: in.Image, CPUs: in.CPUs, MemMiB: in.MemMiB,
 		Tools: in.Tools, WithTools: in.WithTools, WithoutTools: in.WithoutTools,
 		Allow: in.Allow, LocalHead: in.LocalHead,
 		NestedVirt: in.NestedVirt, PRApprovalOff: in.PRApprovalOff,
@@ -572,6 +573,7 @@ func launchApprovalDetail(req launchRequest) map[string]any {
 	return map[string]any{
 		"urls":            req.URLs,
 		"agent":           req.Agent,
+		"remote":          req.Remote,
 		"branch":          req.Branch,
 		"image":           req.Image,
 		"cpus":            req.CPUs,
@@ -591,6 +593,12 @@ func launchApprovalDetail(req launchRequest) map[string]any {
 func validateLaunchFields(req launchRequest) error {
 	if req.Agent != "" && !validLaunchAgent(req.Agent) {
 		return errors.New("agent の値が不正")
+	}
+	if req.Agent == "remote" {
+		return errors.New("agent の \"remote\" は廃止されました。エージェントを自動起動しない場合は agent に \"none\" を指定し、remote login は remote: true で有効にしてください")
+	}
+	if req.Agent == "none" && !req.Remote {
+		return errors.New("agent が \"none\" のときは remote を true にしてください (API 中継も remote login も無い VM は起動できません)")
 	}
 	if req.Image != "" && !validLaunchAgent(req.Image) {
 		return errors.New("image の値が不正")
@@ -688,7 +696,7 @@ func (s *Server) executeLaunch(req launchRequest) map[string]any {
 	s.BeginStartupLog(launchID, launchDisplayName(refs[0], launchID))
 	s.noteLaunchImage(launchID, req.Image)
 	opts := launchOptions{
-		URLs: urls, Agent: req.Agent, Branch: req.Branch, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
+		URLs: urls, Agent: req.Agent, Remote: req.Remote, Branch: req.Branch, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
 		Tools: req.Tools, WithTools: req.WithTools, WithoutTools: req.WithoutTools,
 		Allow: req.Allow, LocalHead: req.LocalHead,
 		NestedVirt: req.NestedVirt, PRApprovalOff: req.PRApprovalOff,

@@ -152,12 +152,12 @@ func TestMCPNotifyRelayFlow(t *testing.T) {
 
 	// 起動の承認依頼が Discord へ届き、ボタンで承認される。
 	p := srv.beginMCPApproval(mcpActionLaunch, "tok", "run の起動: repo", map[string]any{
-		"repo": "https://example.com/r.git", "agent": "remote",
+		"repo": "https://example.com/r.git", "agent": "none", "remote": true,
 	})
 	up := fake.waitUpdate(t, "mcplaunch", func(m fakeNotifyMsg) bool {
 		return m.Type == "update" && m.Msg != nil && m.Msg.Type == "mcplaunch"
 	})
-	if up.Msg.Reason != "run の起動: repo" || !strings.Contains(up.Msg.Text, "エージェント: remote") {
+	if up.Msg.Reason != "run の起動: repo" || !strings.Contains(up.Msg.Text, "エージェント: none") || !strings.Contains(up.Msg.Text, "リモートログイン: 有効") {
 		t.Errorf("カード内容: %+v", up.Msg)
 	}
 	if up.Msg.DeadlineUnix <= 0 {
@@ -218,20 +218,20 @@ func TestMCPNotifyRelayFlow(t *testing.T) {
 func TestMCPNotifyDetailText(t *testing.T) {
 	got := mcpNotifyDetailText(map[string]any{
 		"urls":  []string{"https://github.com/nananek/quagent.git"},
-		"agent": "remote", "image": "", "cpus": 0, "mem_mib": 0,
+		"agent": "none", "remote": false, "image": "", "cpus": 0, "mem_mib": 0,
 		"tools": "", "allow": []string{}, "local_head": false,
 		"nested_virt": false, "pr_approval_off": false,
 	})
-	want := "リポジトリ: https://github.com/nananek/quagent.git\nエージェント: remote\nイメージ: 既定\nCPU: 既定\nメモリ: 既定\n外部ツール: 既定\n許可ドメイン: なし\nローカル HEAD: 使わない\nNested Virtualization: 無効\nPR 承認の省略: 省略しない"
+	want := "リポジトリ: https://github.com/nananek/quagent.git\nエージェント: none\nリモートログイン: 無効\nイメージ: 既定\nCPU: 既定\nメモリ: 既定\n外部ツール: 既定\n許可ドメイン: なし\nローカル HEAD: 使わない\nNested Virtualization: 無効\nPR 承認の省略: 省略しない"
 	if got != want {
 		t.Errorf("既定の文言: got %q, want %q", got, want)
 	}
 
 	got = mcpNotifyDetailText(map[string]any{
-		"agent": "remote", "branch": "feat/x", "cpus": 4, "mem_mib": 8192,
+		"agent": "claude", "remote": true, "branch": "feat/x", "cpus": 4, "mem_mib": 8192,
 		"allow": []string{"example.com", "api.example.com"}, "local_head": true,
 	})
-	want = "エージェント: remote\nブランチ: feat/x\nCPU: 4\nメモリ: 8 GiB\n許可ドメイン: example.com, api.example.com\nローカル HEAD: 使う"
+	want = "エージェント: claude\nリモートログイン: 有効\nブランチ: feat/x\nCPU: 4\nメモリ: 8 GiB\n許可ドメイン: example.com, api.example.com\nローカル HEAD: 使う"
 	if got != want {
 		t.Errorf("指定項目の整形: got %q, want %q", got, want)
 	}

@@ -77,25 +77,49 @@ if [ -f ~/.codex/env.sh ]; then
 fi
 codex --dangerously-bypass-approvals-and-sandbox ${CODEX_FLAGS:-}`,
 	},
-	"remote": {
-		description: "VM 内ではエージェントを自動起動しない。外部のエージェントが Tailscale 経由の SSH で接続して操作する",
-		setup:       setupRemoteAgent,
+	"none": {
+		description: "VM 内ではエージェントを自動起動せず、API 中継も提供しない (remote login と組み合わせて使う)",
+		setup:       setupNone,
 		entrypoint: `#!/bin/bash
-# quagent: remote agent モード (VM 内ではエージェントを自動起動しない)
+# quagent: エージェントを自動起動しない (API 中継なし)
 cd /work
-echo "remote agent モード。外部エージェントは SSH で接続する。使い方は quagent help を参照。"
+echo "エージェントは自動起動しません。必要なコマンドはこのシェルから実行してください。"
 exec bash -i`,
 	},
 }
 
-// RemoteAgent は remote agent モードを表すエージェント名。
+// NoneAgent は API 中継を提供しないことを表すエージェント名。エージェントを
+// 自動起動しない代わりに、remote login (runOpts.Remote) で VM へ入る。
+const NoneAgent = "none"
+
+// RemoteAgent は廃止した旧エージェント名。カタログには無く、指定されたら
+// 移行先を示すエラーを返すためにだけ残す。
 const RemoteAgent = "remote"
 
-// IsRemoteAgent はエージェントが remote agent モードかを返す。
+// IsRemoteAgent はエージェントが廃止した remote agent モードかを返す。
 func IsRemoteAgent(name string) bool { return name == RemoteAgent }
 
-// setupRemoteAgent は remote agent 用の CLI トークンとスキルを VM に置く。
-// LLM プロキシやエージェント個別の設定は書かない。
+// validateAgentSelection はエージェント (API 中継) と remote login の
+// 組み合わせを確かめる。廃止した remote は移行先を示して弾き、中継も
+// remote login も無い VM は意味を持たないので弾く。
+func validateAgentSelection(agent string, remote bool) error {
+	if IsRemoteAgent(agent) {
+		return fmt.Errorf("agent の %q は廃止した (エージェントを自動起動しない場合は %q を指定し、remote login は --remote で有効にする)", RemoteAgent, NoneAgent)
+	}
+	if agent == NoneAgent && !remote {
+		return fmt.Errorf("agent が %q のときは --remote が必要 (API 中継も remote login も無い VM は起動できない)", NoneAgent)
+	}
+	return nil
+}
+
+// setupNone は何もしない (エージェント個別の設定を書かない)。
+func setupNone(g vmGuest, cfg *config.Config, providers []string, token string) error {
+	return nil
+}
+
+// setupRemoteAgent は remote login で入ってきた利用者向けに、CLI トークンと
+// スキルを VM に置く。LLM プロキシやエージェント個別の設定は書かない。
+// エージェントの選択とは独立に、remote login が有効なときに呼ぶ。
 func setupRemoteAgent(g vmGuest, cfg *config.Config, providers []string, token string) error {
 	if err := g.writeFile("~/.quagent/skills/remote-agent/SKILL.md", []byte(guestcli.Skill)); err != nil {
 		return fmt.Errorf("remote agent のスキルを書けない: %w", err)

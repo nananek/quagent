@@ -337,9 +337,9 @@ func TestInitialAgentChoice(t *testing.T) {
 	}
 }
 
-func TestAgentLabelRemote(t *testing.T) {
-	opts := agentRestartOptions([]string{"opencode", "remote"})
-	if opts[0].label != "opencode" || opts[1].label != "remote agent" || opts[1].value != "remote" {
+func TestAgentLabelNone(t *testing.T) {
+	opts := agentRestartOptions([]string{"opencode", "none"})
+	if opts[0].label != "opencode" || opts[1].label != "none (自動起動しない)" || opts[1].value != "none" {
 		t.Fatalf("opts = %+v", opts)
 	}
 }

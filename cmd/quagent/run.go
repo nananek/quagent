@@ -73,8 +73,11 @@ type runOpts struct {
 	// LocalHead は checkout 中のブランチをローカルの先頭 (未 push のコミットを含む) で
 	// VM に渡す。既定では upstream (fetch 済みの先頭) で渡す。
 	LocalHead bool
-	// Agent は VM 内で動かすエージェント (agents のキー)。
+	// Agent は VM 内で動かすエージェント (agents のキー)。API 中継の選択。
 	Agent string
+	// Remote は Tailscale 経由の remote login (SSH で VM へ入る) を有効にする。
+	// エージェントの選択 (API 中継) とは独立した軸。
+	Remote bool
 	// PRApproval は PR の作成を承認コンソールで確認してから push する。
 	PRApproval bool
 	// Tools はこのセッションへ渡す外部ツールサーバー名の明示選択。
@@ -262,6 +265,9 @@ func run(o runOpts) error {
 	if o.Agent == "" {
 		o.Agent = DefaultAgent
 	}
+	if err := validateAgentSelection(o.Agent, o.Remote); err != nil {
+		return err
+	}
 	// VM の中のコマンドにかける一枚 (seccomp / Landlock)。未指定なら既定で有効。
 	sb := cfg.Sandbox
 	if sb == nil {
@@ -274,8 +280,12 @@ func run(o runOpts) error {
 	if !ok {
 		return fmt.Errorf("不明なエージェント %q (使えるもの: %s)", o.Agent, strings.Join(agentNames(), ", "))
 	}
-	remoteMode := IsRemoteAgent(o.Agent)
-	if remoteMode {
+	// remoteLogin は remote login の有効化、noRelay は API 中継を提供しない
+	// (エージェントを自動起動しない) こと。旧 remote agent モードは、この
+	// 2 つの組み合わせ (noRelay かつ remoteLogin) に分解した。
+	remoteLogin := o.Remote
+	noRelay := o.Agent == NoneAgent
+	if remoteLogin {
 		if _, err := cfg.Remote.AuthKey(); err != nil {
 			return err
 		}
@@ -503,7 +513,7 @@ func run(o runOpts) error {
 		logf("Content Guard (DLP) のため HTTPS を使い捨て CA で TLS 終端する")
 	}
 	var providers []string
-	if !remoteMode {
+	if !noRelay {
 		cfg.Providers = cfg.EffectiveProviders()
 		providers, err = authproxy.Register(svc.Mux, cfg.Providers, logger, func(s string) {
 			select {
@@ -521,7 +531,7 @@ func run(o runOpts) error {
 	// 窓口の追加の合言葉にする。再起動で agy に切り替えるときもこれを使う。
 	// agy 起動時の一時 egress の開放と初推論成功時の取り消しは agyEgress で管理する。
 	var agyEgress *agyEgressController
-	if !remoteMode && cfg.Agy.Subscription {
+	if !noRelay && cfg.Agy.Subscription {
 		minter := antigravity.NewMinter(agyRefreshSource(cfg))
 		seed, err := minter.Token()
 		if err != nil {
@@ -583,7 +593,7 @@ func run(o runOpts) error {
 		providers = append(providers, antigravity.ProviderID)
 	}
 	var codexEgress *codexEgressController
-	if !remoteMode && cfg.Codex.Subscription {
+	if !noRelay && cfg.Codex.Subscription {
 		minter := codex.NewMinter(codexRefreshSource(cfg))
 		seed, err := minter.Token()
 		if err != nil {
@@ -629,7 +639,7 @@ func run(o runOpts) error {
 		}
 		providers = append(providers, codex.ProviderID)
 	}
-	if !remoteMode && len(providers) == 0 {
+	if !noRelay && len(providers) == 0 {
 		logf("認証プロキシの provider が未設定 (%s)。VM から LLM API は使えない", config.Path())
 	}
 	if err := svc.Start(); err != nil {
@@ -738,7 +748,7 @@ func run(o runOpts) error {
 	rootFiles := cliWrapperWriteFile()
 	remoteCmd := ""
 	sshOffCmd := maskCmd(sshUnits())
-	if remoteMode {
+	if remoteLogin {
 		rootFiles += "\n" + remoteSSHDWriteFile() + "\n" + remoteHistoryWriteFile()
 		remoteCmd = "  - [sh, /usr/local/sbin/quagent-remote-sshd.sh]\n"
 		sshOffCmd = maskCmd(remoteMaskUnits())
@@ -749,7 +759,7 @@ func run(o runOpts) error {
 		extraFiles = rootFiles
 	}
 	remoteArg := ""
-	if remoteMode {
+	if remoteLogin {
 		remoteArg = `, "remote"`
 	}
 
@@ -1024,7 +1034,7 @@ runcmd:
 	if out, err := g.sh("cloud-init status --wait", nil); err != nil {
 		return fmt.Errorf("cloud-init が失敗: %v: %s", err, out)
 	}
-	if remoteMode {
+	if remoteLogin {
 		if err := checkRemoteSSH(g); err != nil {
 			return err
 		}
@@ -1076,7 +1086,12 @@ runcmd:
 	if err := ag.setup(g, cfg, providers, svc.Token); err != nil {
 		return err
 	}
-	if !remoteMode {
+	if remoteLogin {
+		if err := setupRemoteAgent(g, cfg, providers, svc.Token); err != nil {
+			return err
+		}
+	}
+	if !noRelay {
 		if err := setupHistory(g); err != nil {
 			return err
 		}
@@ -1099,15 +1114,15 @@ runcmd:
 			_ = remoteAccess.Close(context.Background())
 		}
 	}()
-	if remoteMode {
+	if remoteLogin {
 		if err := startRemote(); err != nil {
 			return err
 		}
 	}
 
 	if !o.Interactive {
-		if remoteMode {
-			logf("remote agent を非対話で起動している。終了するには SIGINT / SIGTERM を送る")
+		if noRelay {
+			logf("エージェントを自動起動しない VM を非対話で起動している。終了するには SIGINT / SIGTERM を送る")
 			stop := make(chan os.Signal, 1)
 			signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 			defer signal.Stop(stop)
@@ -1133,7 +1148,7 @@ runcmd:
 	hubSessURL := ""  // フォーク後に案内するセッション画面の URL
 	var hubErr error
 	if o.Hub {
-		req := hubRequest(session, work, repoName, hubRepoDisplay(targets), o.Agent, themeFile, hub.NewInstanceID())
+		req := hubRequest(session, work, repoName, hubRepoDisplay(targets), o.Agent, o.Remote, themeFile, hub.NewInstanceID())
 		runSrv, err := hub.ListenRun(paths.RunSocket(work), req, func(s string) { logf("%s", s) })
 		if err != nil {
 			logf("hub 用の待ち受け socket を作れない: %v", err)
@@ -1215,7 +1230,7 @@ runcmd:
 	cur := o.Agent
 	for {
 		var agent []string
-		if IsRemoteAgent(cur) {
+		if cur == NoneAgent && remoteLogin {
 			if err := startRemote(); err != nil {
 				return err
 			}
@@ -1274,14 +1289,6 @@ runcmd:
 			continue
 		}
 		applyNextTools()
-		if IsRemoteAgent(cur) && !IsRemoteAgent(next) {
-			// remote agent を離れるときは Tailscale ノードとゲストの CLI トークンを片付ける。
-			if remoteAccess != nil {
-				_ = remoteAccess.Close(context.Background())
-				remoteAccess = nil
-			}
-			_, _ = g.sh("rm -f ~/.quagent/remote-token", nil)
-		}
 		if next == "agy" {
 			agyEgress.Open()
 		} else {
@@ -1447,21 +1454,10 @@ func (c *agyEgressController) Revoke() {
 // ここへのシンボリックリンクで、作業ユーザーが VM を破棄せずに差し替えられる。
 var entrypointPath = "/home/" + vm.GuestUser + "/.quagent-entrypoint.sh"
 
-// restartChoices は再起動で選べるエージェントを返す。remote agent は boot 時に
-// sshd を loopback 限定で起動した VM でしか使えないため、remote で起動していない
-// VM の選択肢からは外す。
+// restartChoices は再起動で選べるエージェント (API 中継の選択肢) を返す。
+// remote login は起動時の設定のままで、エージェントの切り替えでは変わらない。
 func restartChoices(current string) []string {
-	names := agentNames()
-	if IsRemoteAgent(current) {
-		return names
-	}
-	out := make([]string, 0, len(names))
-	for _, n := range names {
-		if !IsRemoteAgent(n) {
-			out = append(out, n)
-		}
-	}
-	return out
+	return agentNames()
 }
 
 // switchAgent は動いている VM のまま、エージェントの設定と /entrypoint.sh だけを next のものに差し替える。
@@ -1699,12 +1695,13 @@ func holdWindowName(pane string) func() {
 
 // hubRequest は hub への登録内容を組み立てる。登録プロトコルの版と、
 // 二重登録を識別するための run インスタンス ID を含める。
-func hubRequest(session, work, name, repo, agent, themeFile, instance string) hub.Request {
+func hubRequest(session, work, name, repo, agent string, remote bool, themeFile, instance string) hub.Request {
 	return hub.Request{
 		ID:        filepath.Base(work),
 		Name:      name,
 		Repo:      repo,
 		Agent:     agent,
+		Remote:    remote,
 		Session:   session,
 		Console:   filepath.Join(work, "console.sock"),
 		ThemeFile: themeFile,
@@ -1736,7 +1733,7 @@ func hubSessionURL(reg *hub.Registration, id, agent string) string {
 		return ""
 	}
 	path := "/session/" + id
-	if agent == "remote" {
+	if agent == NoneAgent {
 		path = "/sessions/" + id
 	}
 	return u[:i] + path
@@ -1749,7 +1746,7 @@ func hubRegister(session, work, repo, agent, themeFile string) (*hub.Registratio
 }
 
 func hubRegisterAs(session, work, name, repo, agent, themeFile string) (*hub.Registration, error) {
-	req := hubRequest(session, work, name, repo, agent, themeFile, hub.NewInstanceID())
+	req := hubRequest(session, work, name, repo, agent, false, themeFile, hub.NewInstanceID())
 	return hubDial(req)
 }
 
