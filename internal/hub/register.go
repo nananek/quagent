@@ -267,6 +267,10 @@ func (s *Server) handleRegister(c net.Conn) {
 		reject(err.Error())
 		return
 	}
+	// 登録中のセッションには常設の承認コンソール中継を張り、ブラウザが開いて
+	// いなくても承認待ちを hub の一覧に集める。同じ run の別経路の接続では
+	// 既存の中継を再利用する。
+	s.startTracker(actual)
 	// hub 側で起動ログを記録していたセッションが登録されたら、起動成功として
 	// running へ遷移させる (起動ログ画面はこれを監視してセッション画面へ移る)。
 	// hub が起動した run なら launch ID のログをセッション ID のキーへ移す。
@@ -277,6 +281,7 @@ func (s *Server) handleRegister(c net.Conn) {
 	defer func() {
 		if actual.releaseConn() {
 			s.reg.removeIf(actual.ID, actual)
+			s.stopTracker(actual)
 			s.logf("セッションの登録が切れた: %s", actual.Name)
 		}
 	}()

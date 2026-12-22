@@ -560,6 +560,12 @@ func (s *Server) renderSettings(w http.ResponseWriter) {
 	})
 }
 
+// renderApprovals は承認待ちの画面を返す。一覧は JS が /api/approvals から取る。
+func (s *Server) renderApprovals(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = approvalsTemplate.Execute(w, map[string]string{"Host": s.displayHost()})
+}
+
 // sessionListEntry はセッション一覧の 1 行分。詳細は端末画面のダイアログに
 // 移したため、行き先は端末画面 (remote agent は構造化された操作画面) だけにする。
 type sessionListEntry struct {

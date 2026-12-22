@@ -95,6 +95,12 @@ type Server struct {
 	mcpTokens     *mcpTokenStore
 	mcpTokensErr  error
 
+	// 承認待ちは全セッションぶんを hub のメモリに集める。セッションごとの
+	// 常設の中継 (trackers) が console.sock から申請と決着を運んでくる。
+	approvals  *approvalRegistry
+	trackersMu sync.Mutex
+	trackers   map[string]*sessionTracker
+
 	done             chan struct{}
 	closeOnce        sync.Once
 	connsMu          sync.Mutex
@@ -125,6 +131,8 @@ func New(cfg Config) *Server {
 		limits:           newRateLimiter(),
 		loginLimits:      newRateLimiterWith(passwordLoginWindow, passwordLoginMaxFails),
 		allowedHosts:     map[string]bool{},
+		approvals:        newApprovalRegistry(),
+		trackers:         map[string]*sessionTracker{},
 		done:             make(chan struct{}),
 		conns:            map[net.Conn]struct{}{},
 		discovered:       map[string]bool{},
@@ -209,6 +217,7 @@ func (s *Server) Serve(registerSock string) error {
 // Close は待ち受けを止める。再発見した run との接続も閉じる。
 func (s *Server) Close() {
 	s.closeOnce.Do(func() { close(s.done) })
+	s.closeTrackers()
 	if s.httpSrv != nil {
 		_ = s.httpSrv.Close()
 	}
@@ -256,6 +265,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/launch/options", s.handleLaunchOptions)
 	mux.HandleFunc("/api/terminal", s.handleTerminal)
 	mux.HandleFunc("/api/console", s.handleConsole)
+	mux.HandleFunc("/api/approvals", s.handleApprovalsAPI)
+	mux.HandleFunc("/api/approvals/decide", s.handleApprovalDecision)
 	mux.HandleFunc("/api/webauthn/login/begin", s.handleLoginBegin)
 	mux.HandleFunc("/api/webauthn/login/finish", s.handleLoginFinish)
 	mux.HandleFunc("/api/webauthn/register/begin", s.handleRegisterBegin)
@@ -271,6 +282,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/session/", s.handleSessionPage)
 	mux.HandleFunc("/sessions/", s.handleSessionDetailPage)
 	mux.HandleFunc("/settings", s.handleSettings)
+	mux.HandleFunc("/approvals", s.handleApprovalsPage)
 	// /account は旧アカウント・パスキー設定画面の別名 (同じ設定画面を返す)。
 	mux.HandleFunc("/account", s.handleSettings)
 	mux.HandleFunc("/", s.handleIndex)
@@ -285,6 +297,7 @@ var assetContentType = map[string]string{
 	"login.js":      "text/javascript; charset=utf-8",
 	"passkey.js":    "text/javascript; charset=utf-8",
 	"mcp-tokens.js": "text/javascript; charset=utf-8",
+	"approvals.js":  "text/javascript; charset=utf-8",
 	"theme.js":      "text/javascript; charset=utf-8",
 	"xterm.js":      "text/javascript; charset=utf-8",
 	"xterm.css":     "text/css; charset=utf-8",
