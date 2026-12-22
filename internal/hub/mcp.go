@@ -632,6 +632,7 @@ func (s *Server) executeLaunch(req launchRequest) map[string]any {
 		return map[string]any{"status": mcpStatusError, "error": "同時に起動できる件数の上限に達している"}
 	}
 	s.BeginStartupLog(launchID, launchDisplayName(refs[0], launchID))
+	s.noteLaunchImage(launchID, req.Image)
 	opts := launchOptions{
 		URLs: urls, Agent: req.Agent, Branch: req.Branch, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
 		Tools: req.Tools, WithTools: req.WithTools, WithoutTools: req.WithoutTools,

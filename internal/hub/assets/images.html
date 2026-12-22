@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<title>quagent — イメージ</title>
+<script src="/assets/theme.js"></script>
+<link rel="stylesheet" href="/assets/app.css">
+</head>
+<body data-screen="images">
+<header>
+  <span class="hub-brand" title="この hub のホスト名">{{.Host}}</span>
+  <nav class="hub-nav" aria-label="画面の導線">
+    <a href="/">セッション一覧</a>
+    <a href="/approvals">承認待ち</a>
+    <a href="/images" class="active" aria-current="page">イメージ</a>
+    <a href="/settings">設定</a>
+  </nav>
+  <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
+</header>
+<main class="settings-main">
+  <section id="images-panel" aria-labelledby="images-title">
+    <h2 id="images-title">イメージ</h2>
+    <p class="reason">run が使うベースイメージの一覧です。更新 (焼き込み) は数分かかります。同時に実行できる更新は 1 件だけです。最新のイメージと使用中のイメージは削除できません。</p>
+    <p id="images-status" class="reason" role="status">イメージを読み込んでいます…</p>
+    <p id="images-error" class="notice" role="alert" hidden></p>
+    <div id="images-list"></div>
+  </section>
+  <section id="image-build-panel" aria-labelledby="image-build-title" hidden>
+    <h2 id="image-build-title">更新の進捗</h2>
+    <p id="image-build-status" class="reason" role="status" aria-live="polite"></p>
+    <pre id="image-build-log" tabindex="0" aria-label="更新の進捗ログ"></pre>
+  </section>
+</main>
+<dialog id="image-remove-dialog" class="confirm-dialog" aria-labelledby="image-remove-title">
+  <h2 id="image-remove-title">イメージを削除しますか？</h2>
+  <p id="image-remove-message" class="reason"></p>
+  <p class="reason">削除したイメージは元に戻せません。</p>
+  <div class="dialog-actions">
+    <button type="button" id="image-remove-cancel">キャンセル</button>
+    <button type="button" id="image-remove-confirm" class="danger">削除する</button>
+  </div>
+</dialog>
+<script src="/assets/app.js"></script>
+<script src="/assets/images.js"></script>
+</body>
+</html>

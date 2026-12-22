@@ -51,6 +51,9 @@ const (
 type launchState struct {
 	sessionID  string
 	registered bool
+	// imagePath はこの launch が使うベースイメージ。イメージ管理画面の
+	// 使用中表示と削除ガードに使う (起動時点の最新を記録する)。
+	imagePath string
 }
 
 type launchAlias struct {
@@ -125,6 +128,42 @@ func (s *Server) reserveLaunch(launchID string) bool {
 	}
 	s.launches.states[launchID] = &launchState{}
 	return true
+}
+
+// noteLaunchImage は launch が使うベースイメージを記録する。その時点の最新を
+// 引く (子プロセスも同じ最新を使う)。引けないときは何も記録しない。
+func (s *Server) noteLaunchImage(launchID, recipe string) {
+	if recipe == "" {
+		recipe = image.DefaultRecipe
+	}
+	img, err := image.Latest(recipe)
+	if err != nil {
+		return
+	}
+	if s.launches == nil {
+		return
+	}
+	s.launches.mu.Lock()
+	defer s.launches.mu.Unlock()
+	if st := s.launches.states[launchID]; st != nil {
+		st.imagePath = img.Path
+	}
+}
+
+// launchImageInUse は指定したイメージを、起動中または登録中の launch が使って
+// いるかを返す。hub 以外の経路で起動した run のイメージは分からない。
+func (s *Server) launchImageInUse(path string) bool {
+	if s.launches == nil || path == "" {
+		return false
+	}
+	s.launches.mu.Lock()
+	defer s.launches.mu.Unlock()
+	for _, st := range s.launches.states {
+		if st.imagePath == path {
+			return true
+		}
+	}
+	return false
 }
 
 // newLaunchID は "launch-" + 乱数 16 バイトの 16 進文字列を発行する。
@@ -289,6 +328,7 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.BeginStartupLog(launchID, launchDisplayName(refs[0], launchID))
+	s.noteLaunchImage(launchID, req.Image)
 	launcher := s.cfg.LaunchProcess
 	if launcher == nil {
 		launcher = defaultLaunchProcess
