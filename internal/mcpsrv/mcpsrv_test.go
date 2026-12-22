@@ -451,3 +451,62 @@ func TestDescribeRelaxation(t *testing.T) {
 		t.Errorf("接続許可のクールダウンが消えた: %q", net.Message)
 	}
 }
+
+// TestCreatePullRequestBranchUsage は create_pull_request の応答にブランチの
+// 使用状況が載ることと、上限エラーが区別できる文面で返ることを確かめる。
+func TestCreatePullRequestBranchUsage(t *testing.T) {
+	call := func(t *testing.T, pub testPublisher) *mcp.CallToolResult {
+		t.Helper()
+		h := Handler(nil, pub, func(string) {}, nil)
+		srv := httptest.NewServer(h)
+		defer srv.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.1.0"}, nil)
+		session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp", DisableStandaloneSSE: true}, nil)
+		if err != nil {
+			t.Fatalf("client.Connect failed: %v", err)
+		}
+		defer session.Close()
+		res, err := session.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "create_pull_request",
+			Arguments: map[string]any{"branch": "feature", "title": "t", "body": "b"},
+		})
+		if err != nil {
+			t.Fatalf("CallTool failed: %v", err)
+		}
+		return res
+	}
+
+	// 成功時は使用状況が構造化出力に載る。
+	res := call(t, testPublisher{res: pr.Result{Created: true, URL: "https://example.com/pr/1", BranchesUsed: 3, BranchesLimit: 10, BranchesRemaining: 7}})
+	if res.IsError {
+		t.Fatalf("create_pull_request returned error: %v", res.Content)
+	}
+	var out pr.Result
+	raw, _ := json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("構造化出力を読めない: %v", err)
+	}
+	if out.BranchesUsed != 3 || out.BranchesLimit != 10 || out.BranchesRemaining != 7 {
+		t.Errorf("使用状況が返っていない: %+v", out)
+	}
+
+	// 上限エラーは通常のエラーと区別できる文面で返る。
+	res = call(t, testPublisher{
+		res: pr.Result{BranchesUsed: 10, BranchesLimit: 10, BranchesRemaining: 0},
+		err: &pr.BranchLimitError{Limit: 10},
+	})
+	if !res.IsError {
+		t.Fatalf("上限エラーが成功扱いになった: %v", res.Content)
+	}
+	var text string
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			text += tc.Text
+		}
+	}
+	if !strings.Contains(text, "上限") {
+		t.Errorf("上限エラーと分からない文面: %s", text)
+	}
+}

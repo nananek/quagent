@@ -454,6 +454,7 @@ func runPR(args []string, o Options) error {
 		fmt.Fprintf(o.Stdout, "repo: %s\n", res.Repo)
 	}
 	fmt.Fprintf(o.Stdout, "PR を%s: %s%s\nbranch: %s\nbase: %s\nsigned: %d commits\n", verb, res.URL, state, res.Branch, res.Base, res.Signed)
+	fmt.Fprintf(o.Stdout, "branches: %d/%d (残り %d)\n", res.BranchesUsed, res.BranchesLimit, res.BranchesRemaining)
 	return nil
 }
 

@@ -307,12 +307,14 @@ func Handler(m *access.Manager, pub PRPublisher, logf func(string), tools *extto
 			"Commit your work on a non-protected branch first. " +
 			"The host fetches the branch, signs the commits, pushes it and opens the PR (you have no forge credentials and cannot push yourself). " +
 			"Call again with the same branch after adding commits to update the PR. Do not rewrite already-published commits. " +
-			"Set draft=true to create a draft PR or turn an existing PR back into a draft. Set draft=false to mark an existing draft PR ready for review; omit draft to keep its current state.",
+			"Set draft=true to create a draft PR or turn an existing PR back into a draft. Set draft=false to mark an existing draft PR ready for review; omit draft to keep its current state. " +
+			"The result always reports branches_used, branches_limit and branches_remaining for this run (at most 10 distinct branches per run). " +
+			"When branches_remaining is 0, a new branch is rejected with a branch limit error; updating an existing branch still works.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in prIn) (*mcp.CallToolResult, pr.Result, error) {
 		res, err := pub.Publish(pr.Request{Repo: in.Repo, Branch: in.Branch, Title: in.Title, Body: in.Body, Base: in.Base, Draft: in.Draft})
 		if err != nil {
 			logf("PR の作成に失敗 (" + in.Branch + "): " + err.Error())
-			return nil, pr.Result{}, err
+			return nil, res, err
 		}
 		verb := "更新"
 		if res.Created {

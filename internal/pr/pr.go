@@ -64,6 +64,21 @@ type Result struct {
 	Signed  int    `json:"signed"`  // 今回署名し直したコミット数
 	Created bool   `json:"created"` // PR を新しく作った
 	Draft   bool   `json:"draft"`   // 依頼後の PR のドラフト状態
+	// BranchesUsed / BranchesLimit / BranchesRemaining は、この run で PR に
+	// したブランチ数・上限・残り。失敗した依頼でも現在の値を返す。
+	BranchesUsed      int `json:"branches_used"`
+	BranchesLimit     int `json:"branches_limit"`
+	BranchesRemaining int `json:"branches_remaining"`
+}
+
+// BranchLimitError は 1 回の run で PR にできるブランチ数の上限に
+// 達したことを示す。通常の失敗と区別できるよう専用の型にしている。
+type BranchLimitError struct {
+	Limit int
+}
+
+func (e *BranchLimitError) Error() string {
+	return fmt.Sprintf("1 回の run で PR にできるブランチは %d 本まで (上限に達したため新しいブランチは作れない。既存ブランチの更新は可能)", e.Limit)
 }
 
 // Publisher は 1 つの run の PR 作成を担う。
@@ -238,9 +253,23 @@ func (p *Publisher) defaultBase() string {
 
 // Publish はブランチを取り込み、VM で作ったコミットだけを署名し直して push し、
 // PR を作る (既にあれば更新)。
+// Publish は依頼を処理し、結果へこの run のブランチ使用状況 (使った数・
+// 上限・残り) を必ず含めて返す。失敗した依頼でも現在の使用状況が分かる。
 func (p *Publisher) Publish(req Request) (Result, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	res, err := p.publish(req)
+	res.BranchesUsed = len(p.branches)
+	res.BranchesLimit = maxBranches
+	res.BranchesRemaining = maxBranches - len(p.branches)
+	if res.BranchesRemaining < 0 {
+		res.BranchesRemaining = 0
+	}
+	return res, err
+}
+
+// publish は Publish の実体 (p.mu を持った状態で呼ぶ)。
+func (p *Publisher) publish(req Request) (Result, error) {
 	if err := p.CheckBranch(req.Branch); err != nil {
 		return Result{}, err
 	}
@@ -265,7 +294,7 @@ func (p *Publisher) Publish(req Request) (Result, error) {
 		return Result{}, fmt.Errorf("base が不正: %q", base)
 	}
 	if !p.branches[req.Branch] && len(p.branches) >= maxBranches {
-		return Result{}, fmt.Errorf("1 回の run で PR にできるブランチは %d 本まで", maxBranches)
+		return Result{}, &BranchLimitError{Limit: maxBranches}
 	}
 	// 承認制なら、取り込みや push の前に人が確認する。拒否・時間切れなら何もしない。
 	if p.Approve != nil {
