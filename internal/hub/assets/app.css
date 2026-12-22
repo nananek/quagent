@@ -103,7 +103,7 @@ header h1 {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* ログイン後の全画面に置く共通ナビゲーション (セッション一覧 / アカウント・パスキー)。
+/* ログイン後の全画面に置く共通ナビゲーション (セッション一覧 / 設定)。
    いまいる画面は active と aria-current="page" で示す。 */
 .hub-nav {
   display: flex;
@@ -202,22 +202,7 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: row; }
 }
 #session-list .session-row-actions a:hover,
 #session-list .session-row-actions a:focus-visible { border-color: var(--accent); }
-/* パスキー登録 (セッション一覧画面の右側。パスワードでもパスキーでも同じ画面)。 */
-#passkey-panel {
-  flex: 0 0 20rem;
-  max-width: 45%;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: .45rem;
-  padding: .75rem;
-  border-left: 1px solid var(--line);
-  background: var(--surface);
-  overflow-y: auto;
-}
-#passkey-panel h2 { margin: 0; font-size: .9rem; }
-#passkey-panel .reason { margin: 0; color: var(--muted); font-size: .8rem; }
-#passkey-panel [hidden] { display: none; }
+/* 設定画面のパスキーセクション。 */
 #passkey-panel .passkey-error { padding: 0; font-size: .8rem; }
 #passkey-list {
   list-style: none;
@@ -236,7 +221,14 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: row; }
   border-radius: .5rem;
   background: var(--card);
 }
+#passkey-list .passkey-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
 #passkey-list .passkey-name { font-weight: 600; overflow-wrap: anywhere; }
+#passkey-list .passkey-toggle { padding: .2rem .45rem; font-size: .74rem; }
 #passkey-list .passkey-meta {
   display: flex;
   flex-direction: column;
@@ -351,34 +343,67 @@ main.login-main {
 .login-sep { width: 100%; margin: .35rem 0; border: 0; border-top: 1px solid var(--line); }
 .login-status { min-height: 1.2em; margin: .15rem 0 0; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
 .login-status.ng { color: var(--ng); }
-/* アカウント・パスキー設定の画面。パスキーパネルは一覧画面の右側と同じ部品を使う。 */
-main.account-main,
+/* 設定画面。セクションは縦に並べ、将来のセクション追加は <section> を足すだけにする。 */
+main.settings-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: .75rem;
+}
+main.settings-main > * {
+  width: 100%;
+  max-width: 42rem;
+}
+main.settings-main > .reason { margin: 0; color: var(--muted); font-size: .8rem; }
+main.settings-main > section {
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
+  padding: .75rem .9rem;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+  background: var(--card);
+}
+main.settings-main > section > h2 { margin: 0; font-size: .95rem; }
+main.settings-main .reason { margin: 0; color: var(--muted); font-size: .8rem; }
+main.settings-main code { background: var(--code-bg); padding: .05rem .25rem; border-radius: .25rem; }
+/* 削除などの確認ダイアログ (native <dialog>)。 */
+dialog.confirm-dialog {
+  max-width: min(26rem, calc(100vw - 2rem));
+  padding: .9rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: .6rem;
+  background: var(--card);
+  color: var(--fg);
+}
+dialog.confirm-dialog::backdrop { background: rgba(0, 0, 0, .55); }
+dialog.confirm-dialog h2 { margin: 0 0 .45rem; font-size: .95rem; }
+dialog.confirm-dialog .reason { margin: 0 0 .35rem; color: var(--muted); font-size: .8rem; overflow-wrap: anywhere; }
+dialog.confirm-dialog .dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: .5rem;
+  margin-top: .75rem;
+}
 main.detail-main {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   padding: 1rem;
-  align-items: flex-start;
-  justify-content: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
 }
-#account-pane,
 #session-detail {
   width: 100%;
   max-width: 42rem;
   display: flex;
   flex-direction: column;
   gap: .75rem;
-}
-#account-pane h2 { margin: 0; font-size: .95rem; }
-#account-pane .reason { margin: 0; color: var(--muted); font-size: .8rem; }
-#account-pane code { background: var(--code-bg); padding: .05rem .25rem; border-radius: .25rem; }
-#account-pane #passkey-panel {
-  flex: 0 0 auto;
-  max-width: none;
-  padding: .75rem .9rem;
-  border: 1px solid var(--line);
-  border-radius: .6rem;
-  background: var(--card);
 }
 #session-detail .reason { margin: 0; color: var(--muted); font-size: .85rem; }
 #detail-fields {
@@ -416,7 +441,6 @@ main.detail-main {
   main { flex-direction: column; }
   #terminal-wrap { flex: 1 1 55%; }
   #approvals { flex: 1 1 45%; max-width: none; border-left: 0; border-top: 1px solid var(--line); }
-  #passkey-panel { flex: 0 0 auto; max-width: none; border-left: 0; border-top: 1px solid var(--line); }
   header { flex-wrap: wrap; }
   .hub-nav { order: 3; width: 100%; }
 }

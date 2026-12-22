@@ -277,10 +277,18 @@ func TestPasskeyRegisterAndLogin(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("ログイン後の / = %d: %s", status, page)
 	}
-	for _, want := range []string{"repo-one", `href="/session/r1"`, `id="passkey-register"`} {
+	for _, want := range []string{"repo-one", `href="/session/r1"`, `href="/settings"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("セッション一覧に %q が無い: %s", want, page)
 		}
+	}
+	// パスキー管理は設定画面に集約した。
+	status, page = getBodyStatus(t, lc, ts.URL+"/settings")
+	if status != http.StatusOK {
+		t.Fatalf("ログイン後の /settings = %d: %s", status, page)
+	}
+	if !strings.Contains(page, `id="passkey-register"`) {
+		t.Errorf("設定画面にパスキー登録ボタンが無い: %s", page)
 	}
 	status, page = getBodyStatus(t, lc, ts.URL+"/session/r1")
 	if status != http.StatusOK {
@@ -376,12 +384,17 @@ func TestSessionPageAssets(t *testing.T) {
 	list := readAsset(t, "assets/sessions.html")
 	for _, want := range []string{
 		"session-list", "{{.Name}}", "{{.Href}}",
-		// ログイン済みの運用者がパスキーを登録する導線 (パスワードでもパスキーでも同じ一覧画面)。
-		`id="passkey-register"`, "パスキーを登録", `id="register-status"`,
-		"/assets/passkey.js", "/assets/app.js",
+		// パスキー管理は設定画面へ移したので、一覧画面には設定への導線だけを置く。
+		`href="/settings"`, "/assets/app.js",
 	} {
 		if !strings.Contains(list, want) {
 			t.Errorf("sessions.html に %s が無い", want)
+		}
+	}
+	// パスキー管理を一覧画面に置かない (設定画面へ集約する回帰ガード)。
+	for _, unwanted := range []string{`id="passkey-panel"`, `id="passkey-register"`, "/assets/passkey.js"} {
+		if strings.Contains(list, unwanted) {
+			t.Errorf("sessions.html に %s がある (パスキー管理は設定画面に集約する)", unwanted)
 		}
 	}
 	if strings.Contains(list, "<script>") || strings.Contains(list, "<script type") || strings.Contains(list, "<style") {
@@ -434,28 +447,42 @@ func TestPasskeyRegisterAssets(t *testing.T) {
 	}
 }
 
-// TestPasskeyManagementAssets はセッション一覧画面のパスキーパネルが、読み込み中・
-// 未登録の案内・登録済みの一覧・追加登録の導線・エラー表示を持つことを確かめる。
+// TestPasskeyManagementAssets は設定画面のパスキーセクションが、読み込み中・
+// 未登録の案内・登録済みの一覧・追加登録の導線・エラー表示・削除の確認ダイアログを
+// 持つことを確かめる。
 func TestPasskeyManagementAssets(t *testing.T) {
-	list := readAsset(t, "assets/sessions.html")
+	list := readAsset(t, "assets/settings.html")
 	for _, want := range []string{
+		`<section id="passkey-panel"`, `<h2 id="passkey-title">パスキー</h2>`,
 		`id="passkey-loading"`, "パスキーを読み込んでいます",
 		`id="passkey-error"`,
 		`id="passkey-empty"`, "パスキーはまだ登録されていません",
 		`id="passkey-list"`, "登録済みのパスキー",
 		`id="passkey-list-wrap"`,
 		"追加で登録",
+		// 削除は確認ダイアログで確定してから実行する (行に常時表示しない)。
+		`<dialog id="passkey-delete-dialog"`,
+		`id="passkey-delete-message"`,
+		`id="passkey-delete-cancel"`, "キャンセル",
+		`id="passkey-delete-confirm"`, "削除する",
+		`href="/settings"`, `aria-current="page"`, ">設定</a>",
+		"/assets/passkey.js", "/assets/app.js",
 	} {
 		if !strings.Contains(list, want) {
-			t.Errorf("sessions.html に %s が無い", want)
+			t.Errorf("settings.html に %s が無い", want)
 		}
+	}
+	if strings.Contains(list, "<script>") || strings.Contains(list, "<script type") || strings.Contains(list, "<style") {
+		t.Error("settings.html にインラインの script/style がある (CSP に反する)")
 	}
 
 	appJS := readAsset(t, "assets/app.js")
 	for _, want := range []string{
 		"loadPasskeys", "applyPasskeyList", "renderRow",
 		`fetch("/api/passkeys"`, `fetch("/api/passkeys/delete"`, `fetch("/api/passkeys/rename"`,
-		"名前変更", "削除", "window.confirm", "window.prompt",
+		"名前変更", "削除…", "削除する", "操作", "passkey-delete-dialog",
+		"showModal", "closeDeleteDialog", "openDeleteDialog",
+		"window.confirm", "window.prompt",
 		"追加で登録", "パスキーを登録",
 		"登録: ", "最終使用: ", "まだ使われていません",
 		"パスキーの一覧を取得できませんでした",

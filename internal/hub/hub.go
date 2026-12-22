@@ -234,7 +234,9 @@ func (s *Server) routes() http.Handler {
 	}
 	mux.HandleFunc("/session/", s.handleSessionPage)
 	mux.HandleFunc("/sessions/", s.handleSessionDetailPage)
-	mux.HandleFunc("/account", s.handleAccount)
+	mux.HandleFunc("/settings", s.handleSettings)
+	// /account は旧アカウント・パスキー設定画面の別名 (同じ設定画面を返す)。
+	mux.HandleFunc("/account", s.handleSettings)
 	mux.HandleFunc("/", s.handleIndex)
 	return s.securityHeaders(s.checkHost(mux))
 }
