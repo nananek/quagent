@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nananek/quagent/internal/config"
+	"github.com/nananek/quagent/internal/image"
 	"github.com/nananek/quagent/internal/paths"
 )
 
@@ -51,7 +52,10 @@ type Config struct {
 	// LaunchProcess は run の子プロセスを起動する。nil なら同じ実行ファイルを
 	// quagent run --remote-repo ... で起動する既定実装を使う (テスト用の差し替え)。
 	LaunchProcess func(launchID string, opts launchOptions) (output io.ReadCloser, wait func() error, err error)
-	Logger        func(string)
+	// ImageBuild はベースイメージを焼く。nil なら image.Build を使う
+	// (テスト用の差し替え)。
+	ImageBuild func(r image.Recipe, o image.BuildOpts, progress io.Writer) (image.Image, error)
+	Logger     func(string)
 	// DiscoverInterval は run の state (RunsDir) を走査して socket を再発見する
 	// 間隔。0 なら既定値 (console.sock の再接続と同じ 2 秒) を使う。
 	DiscoverInterval time.Duration
@@ -84,6 +88,10 @@ type Server struct {
 
 	// 起動中の launch と launch ID -> セッション ID の別名。
 	launches *launchTracker
+
+	// イメージの焼き込みは同時に 1 件だけ。状態と進捗ログはメモリに保持する。
+	imageBuildMu sync.Mutex
+	imageBuild   *imageBuildState
 
 	limits      *rateLimiter
 	loginLimits *rateLimiter
@@ -281,6 +289,9 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/launch/options", s.handleLaunchOptions)
 	mux.HandleFunc("/api/terminal", s.handleTerminal)
 	mux.HandleFunc("/api/console", s.handleConsole)
+	mux.HandleFunc("/api/images", s.handleImagesAPI)
+	mux.HandleFunc("/api/images/build", s.handleImageBuild)
+	mux.HandleFunc("/api/images/remove", s.handleImageRemove)
 	mux.HandleFunc("/api/approvals", s.handleApprovalsAPI)
 	mux.HandleFunc("/api/approvals/decide", s.handleApprovalDecision)
 	mux.HandleFunc("/api/webauthn/login/begin", s.handleLoginBegin)
@@ -298,6 +309,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/session/", s.handleSessionPage)
 	mux.HandleFunc("/sessions/", s.handleSessionDetailPage)
 	mux.HandleFunc("/settings", s.handleSettings)
+	mux.HandleFunc("/images", s.handleImagesPage)
 	mux.HandleFunc("/approvals", s.handleApprovalsPage)
 	mux.Handle("/mcp", s.handleMCP())
 	// /startup/<ID> は起動ログ画面の短い別名 (MCP の launch_run が返す URL)。

@@ -857,6 +857,32 @@ main.startup-main {
    セッション画面の承認パネル (.card) をそのまま使う。 */
 #approvals-list .empty { margin: .25rem 0; }
 #approvals-list .card .status { color: var(--muted); }
+
+/* イメージ管理画面 */
+#image-build-log {
+  margin: 0;
+  padding: .75rem;
+  min-height: 8rem;
+  max-height: 55vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--code-bg);
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: .8rem;
+}
+.image-list { list-style: none; margin: .4rem 0 0; padding: 0; }
+.image-row {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .45rem;
+  padding: .3rem 0;
+}
+.image-meta { font-size: .82rem; word-break: break-all; }
+.image-row .badge {
+  font-size: .7rem; color: var(--muted);
+  border: 1px solid var(--line); border-radius: 1rem; padding: .05rem .45rem;
+}
+.image-refresh { display: inline-flex; align-items: center; gap: .3rem; font-size: .8rem; color: var(--muted); }
 #approvals-list .card .status.ng { color: var(--ng); }
 #approvals-list .question-form {
   display: flex;
