@@ -26,6 +26,7 @@
   <span class="sub-nav-state" id="subnav-state"></span>
   <div class="session-toolbar" role="toolbar" aria-label="セッションの補助操作">
     <button type="button" id="session-details-open" aria-haspopup="dialog">詳細</button>
+    <button type="button" id="session-log-open" aria-haspopup="dialog">ログ</button>
     {{if ne .Agent "remote"}}<a class="toolbar-link" href="/session/{{.ID}}">端末を開く</a>{{end}}
     <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}" aria-haspopup="dialog">エージェントを終了</button>
   </div>
@@ -109,6 +110,21 @@
   </div>
 </dialog>
 {{end}}
+<dialog id="session-log-dialog" class="confirm-dialog details-dialog" aria-labelledby="session-log-title">
+  <h2 id="session-log-title">ログ</h2>
+  <h3>ホストの記録 (host.log)</h3>
+  <p class="reason">エージェントがホストへ求めた操作の監査ログです。VM の中からは改変できません。</p>
+  <div id="session-log-host" class="log-lines" tabindex="0" aria-label="ホストの記録"></div>
+  <div id="session-log-run-section" hidden>
+    <h3>run の出力 (run.log)</h3>
+    <p class="reason">ヘッドレスで動く run の標準出力です。</p>
+    <div id="session-log-run" class="log-lines" tabindex="0" aria-label="run の出力"></div>
+  </div>
+  <p id="session-log-status" class="reason" role="status"></p>
+  <div class="dialog-actions">
+    <button type="button" id="session-log-close">閉じる</button>
+  </div>
+</dialog>
 <dialog id="terminate-dialog" class="confirm-dialog" aria-labelledby="terminate-title">
   <h2 id="terminate-title">エージェントを終了しますか？</h2>
   <p id="terminate-message" class="reason"></p>

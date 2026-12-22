@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -125,6 +126,75 @@ func remoteHistoryEntries(sess *Session) []remoteHistoryEntry {
 	return entries
 }
 
+// sessionLogTailLines はログ表示で返す末尾の行数、sessionLogTailBytes は
+// 読み取り量の上限 (末尾から読む)。
+const sessionLogTailLines = 200
+const sessionLogTailBytes = 256 << 10
+
+// sessionLogs はセッション画面のログ表示へ返す、run の作業ディレクトリにある
+// ホスト側ログの末尾。
+type sessionLogs struct {
+	HostLog []string `json:"host_log"`
+	RunLog  []string `json:"run_log"`
+}
+
+// sessionLogFiles は全セッションが持つ host.log (エージェントがホストへ求めた
+// 操作の監査ログ) と、ヘッドレスな run だけが持つ run.log (run の標準出力) の
+// 末尾を返す。ファイルが無いものは空の一覧になる。
+func sessionLogFiles(sess *Session) sessionLogs {
+	out := sessionLogs{HostLog: []string{}, RunLog: []string{}}
+	if !validConsolePath(sess.Console) {
+		return out
+	}
+	dir := filepath.Dir(sess.Console)
+	out.HostLog = tailLogFile(filepath.Join(dir, "host.log"))
+	out.RunLog = tailLogFile(filepath.Join(dir, "run.log"))
+	return out
+}
+
+// tailLogFile はログファイルの末尾 (最大 sessionLogTailBytes バイト) を読み、
+// 末尾 sessionLogTailLines 行を返す。行は画面へ出せる形に無害化する。
+func tailLogFile(path string) []string {
+	lines := []string{}
+	f, err := os.Open(path)
+	if err != nil {
+		return lines
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return lines
+	}
+	var start int64
+	if info.Size() > sessionLogTailBytes {
+		start = info.Size() - sessionLogTailBytes
+	}
+	buf := make([]byte, info.Size()-start)
+	if _, err := f.ReadAt(buf, start); err != nil && !errors.Is(err, io.EOF) {
+		return lines
+	}
+	text := string(buf)
+	if start > 0 {
+		// 途中から読んだ先頭の行は欠けているので捨てる。
+		i := strings.IndexByte(text, '\n')
+		if i < 0 {
+			return lines
+		}
+		text = text[i+1:]
+	}
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if line == "" {
+			continue
+		}
+		lines = append(lines, console.Sanitize(line))
+	}
+	if len(lines) > sessionLogTailLines {
+		lines = lines[len(lines)-sessionLogTailLines:]
+	}
+	return lines
+}
+
 // sessionAPIPath は /api/sessions/<ID>[/terminate] (と /api/session/ の別名) から
 // ID と操作名を取り出す。不正なパスなら ok=false。
 func sessionAPIPath(path string) (id, action string, ok bool) {
@@ -139,7 +209,7 @@ func sessionAPIPath(path string) (id, action string, ok bool) {
 		return "", "", false
 	}
 	if raw, suffix, found := strings.Cut(rest, "/"); found {
-		if suffix != "terminate" && suffix != "history" {
+		if suffix != "terminate" && suffix != "history" && suffix != "logs" {
 			return "", "", false
 		}
 		id, err := url.PathUnescape(raw)
@@ -212,6 +282,17 @@ func (s *Server) handleSessionAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, map[string]any{"entries": remoteHistoryEntries(sess)})
+	case "logs":
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			http.Error(w, "GET で呼んでください", http.StatusMethodNotAllowed)
+			return
+		}
+		sess, ok := s.authSessionByID(w, r, id)
+		if !ok {
+			return
+		}
+		writeJSON(w, sessionLogFiles(sess))
 	case "terminate":
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")

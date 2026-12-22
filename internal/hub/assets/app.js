@@ -808,6 +808,68 @@
     if (detailsDialog && detailsCloseBtn) {
       detailsCloseBtn.addEventListener("click", () => detailsDialog.close());
     }
+    // ログダイアログ。host.log (全セッション) と run.log (ヘッドレスな run)
+    // の末尾を API から取り、開いている間は定期的に更新する。
+    const logDialog = document.getElementById("session-log-dialog");
+    const logOpenBtn = document.getElementById("session-log-open");
+    const logCloseBtn = document.getElementById("session-log-close");
+    const logHostEl = document.getElementById("session-log-host");
+    const logRunEl = document.getElementById("session-log-run");
+    const logRunSection = document.getElementById("session-log-run-section");
+    const logStatusEl = document.getElementById("session-log-status");
+    let logTimer = null;
+    function renderLogLines(el, lines, emptyText) {
+      if (!el) return;
+      const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
+      el.replaceChildren();
+      if (!lines || lines.length === 0) {
+        if (emptyText) {
+          const p = document.createElement("p");
+          p.className = "reason";
+          p.textContent = emptyText;
+          el.appendChild(p);
+        }
+        return;
+      }
+      lines.forEach((line) => {
+        const div = document.createElement("div");
+        div.textContent = line;
+        el.appendChild(div);
+      });
+      if (atBottom) el.scrollTop = el.scrollHeight;
+    }
+    async function loadSessionLog() {
+      try {
+        const res = await fetch("/api/sessions/" + encodeURIComponent(id) + "/logs", {
+          credentials: "same-origin",
+        });
+        if (!res.ok) {
+          if (logStatusEl) logStatusEl.textContent = "ログを取得できませんでした (" + res.status + ")";
+          return;
+        }
+        const data = await res.json();
+        renderLogLines(logHostEl, data.host_log, "ホストの記録はまだありません。");
+        if (logRunSection) logRunSection.hidden = !(data.run_log && data.run_log.length > 0);
+        renderLogLines(logRunEl, data.run_log, "");
+        if (logStatusEl) logStatusEl.textContent = "";
+      } catch (e) {
+        if (logStatusEl) logStatusEl.textContent = "ログを取得できませんでした (通信エラー)。";
+      }
+    }
+    if (logDialog && logOpenBtn) {
+      logOpenBtn.addEventListener("click", () => {
+        if (!logDialog.open) logDialog.showModal();
+        loadSessionLog();
+        if (logTimer) clearInterval(logTimer);
+        logTimer = setInterval(loadSessionLog, 3000);
+      });
+      logDialog.addEventListener("close", () => {
+        if (logTimer) { clearInterval(logTimer); logTimer = null; }
+      });
+    }
+    if (logDialog && logCloseBtn) {
+      logCloseBtn.addEventListener("click", () => logDialog.close());
+    }
     const startupDialog = document.getElementById("startup-dialog");
     const startupOpenBtn = document.getElementById("startup-open");
     const startupCloseBtn = document.getElementById("startup-dialog-close");
