@@ -134,10 +134,58 @@ func newLaunchID() (string, error) {
 	return launchIDPrefix + hex.EncodeToString(b), nil
 }
 
-// launchRequest は POST /api/launch の入力。
+// launchRequest は POST /api/launch の入力。CLI の quagent run にある
+// リモート起動で意味のある選択肢を、Web からも指定できるようにする。
+// 0 や空は「CLI の既定」を表す。
 type launchRequest struct {
-	URLs  []string `json:"urls"`
-	Agent string   `json:"agent"`
+	URLs          []string `json:"urls"`
+	Agent         string   `json:"agent"`
+	CPUs          int      `json:"cpus"`
+	MemMiB        int      `json:"mem_mib"`
+	Tools         string   `json:"tools"`
+	Allow         []string `json:"allow"`
+	LocalHead     bool     `json:"local_head"`
+	NestedVirt    bool     `json:"nested_virt"`
+	PRApprovalOff bool     `json:"pr_approval_off"`
+}
+
+// launchOptions は検証済みの起動選択肢。子プロセス起動関数へ渡す。
+type launchOptions struct {
+	URLs          []string
+	Agent         string
+	CPUs          int
+	MemMiB        int
+	Tools         string
+	Allow         []string
+	LocalHead     bool
+	NestedVirt    bool
+	PRApprovalOff bool
+}
+
+// validLaunchTools は tools の値 (空 / all / none / カンマ区切りの名前) を確かめる。
+func validLaunchTools(v string) bool {
+	if v == "" || v == "all" || v == "none" {
+		return true
+	}
+	for _, name := range strings.Split(v, ",") {
+		if !validLaunchAgent(strings.TrimSpace(name)) {
+			return false
+		}
+	}
+	return true
+}
+
+// validLaunchDomain は allow のドメイン 1 件を確かめる。
+func validLaunchDomain(v string) bool {
+	if v == "" || len(v) > 253 || strings.ContainsAny(v, " /\\:?#@[]!") {
+		return false
+	}
+	for _, r := range v {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '*') {
+			return false
+		}
+	}
+	return true
 }
 
 type launchResponse struct {
@@ -172,6 +220,28 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	if req.Agent != "" && !validLaunchAgent(req.Agent) {
 		http.Error(w, "agent の値が不正", http.StatusBadRequest)
 		return
+	}
+	if req.CPUs < 0 || req.CPUs > 64 {
+		http.Error(w, "cpus の値が不正", http.StatusBadRequest)
+		return
+	}
+	if req.MemMiB < 0 || (req.MemMiB > 0 && req.MemMiB < 256) || req.MemMiB > 262144 {
+		http.Error(w, "mem_mib の値が不正", http.StatusBadRequest)
+		return
+	}
+	if !validLaunchTools(req.Tools) {
+		http.Error(w, "tools の値が不正", http.StatusBadRequest)
+		return
+	}
+	if len(req.Allow) > 32 {
+		http.Error(w, "allow は 32 件までです", http.StatusBadRequest)
+		return
+	}
+	for _, d := range req.Allow {
+		if !validLaunchDomain(d) {
+			http.Error(w, "allow のドメインが不正: "+d, http.StatusBadRequest)
+			return
+		}
 	}
 	if len(req.URLs) == 0 {
 		http.Error(w, "リモート URL を 1 つ以上指定してください", http.StatusBadRequest)
@@ -221,7 +291,12 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	if launcher == nil {
 		launcher = defaultLaunchProcess
 	}
-	output, wait, err := launcher(launchID, urls, req.Agent)
+	opts := launchOptions{
+		URLs: urls, Agent: req.Agent, CPUs: req.CPUs, MemMiB: req.MemMiB,
+		Tools: req.Tools, Allow: req.Allow, LocalHead: req.LocalHead,
+		NestedVirt: req.NestedVirt, PRApprovalOff: req.PRApprovalOff,
+	}
+	output, wait, err := launcher(launchID, opts)
 	if err != nil || output == nil || wait == nil {
 		if output != nil {
 			_ = output.Close()
@@ -350,19 +425,41 @@ func (s *Server) noteLaunchRegistration(launchID, sessionID string) {
 }
 
 // defaultLaunchProcess は同じ実行ファイルを quagent run --remote-repo ... で
-// 起動する。シェルを介さず exec.Command に引数を直接渡す。
-func defaultLaunchProcess(launchID string, urls []string, agent string) (io.ReadCloser, func() error, error) {
+// 起動する。シェルを介さず exec.Command に引数を直接渡す。指定のあった
+// 選択肢だけを引数へ足し、残りは CLI の既定に任せる。
+func defaultLaunchProcess(launchID string, opts launchOptions) (io.ReadCloser, func() error, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, nil, err
 	}
-	args := make([]string, 0, 2+2*len(urls)+1)
+	args := make([]string, 0, 2+2*len(opts.URLs)+12)
 	args = append(args, "run")
-	for _, u := range urls {
+	for _, u := range opts.URLs {
 		args = append(args, "--remote-repo", u)
 	}
-	if agent != "" {
-		args = append(args, "--agent", agent)
+	if opts.Agent != "" {
+		args = append(args, "--agent", opts.Agent)
+	}
+	if opts.CPUs > 0 {
+		args = append(args, "--cpus", strconv.Itoa(opts.CPUs))
+	}
+	if opts.MemMiB > 0 {
+		args = append(args, "--mem", strconv.Itoa(opts.MemMiB))
+	}
+	if opts.Tools != "" {
+		args = append(args, "--tools", opts.Tools)
+	}
+	if len(opts.Allow) > 0 {
+		args = append(args, "--allow", strings.Join(opts.Allow, " "))
+	}
+	if opts.LocalHead {
+		args = append(args, "--local-head")
+	}
+	if opts.NestedVirt {
+		args = append(args, "--nested-virt")
+	}
+	if opts.PRApprovalOff {
+		args = append(args, "--pr-approval=false")
 	}
 	args = append(args, "--hub")
 	cmd := exec.Command(exe, args...)
@@ -883,4 +980,27 @@ func remoteRepoAllowed(ref remoteRepoRef, rules []remoteRepoRule) bool {
 		}
 	}
 	return false
+}
+
+// handleLaunchOptions は起動フォームの材料 (許可ホストと設定済みの既定 URL)
+// を返す (GET /api/launch/options)。運用者だけが読める。
+func (s *Server) handleLaunchOptions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "GET だけです", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.requireOperator(w, r) {
+		return
+	}
+	pol := s.cfg.RemoteRepos
+	resp := struct {
+		AllowedHosts []string `json:"allowed_hosts"`
+		DefaultURLs  []string `json:"default_urls"`
+	}{[]string{}, []string{}}
+	if pol != nil {
+		resp.AllowedHosts = append(resp.AllowedHosts, pol.AllowedHosts...)
+		resp.DefaultURLs = append(resp.DefaultURLs, pol.URLs...)
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(resp)
 }

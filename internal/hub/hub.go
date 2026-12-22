@@ -47,7 +47,7 @@ type Config struct {
 	RemoteRepos *config.RemoteReposPolicy
 	// LaunchProcess は run の子プロセスを起動する。nil なら同じ実行ファイルを
 	// quagent run --remote-repo ... で起動する既定実装を使う (テスト用の差し替え)。
-	LaunchProcess func(launchID string, urls []string, agent string) (output io.ReadCloser, wait func() error, err error)
+	LaunchProcess func(launchID string, opts launchOptions) (output io.ReadCloser, wait func() error, err error)
 	Logger        func(string)
 	// DiscoverInterval は run の state (RunsDir) を走査して socket を再発見する
 	// 間隔。0 なら既定値 (console.sock の再接続と同じ 2 秒) を使う。
@@ -244,6 +244,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/session/", s.handleSessionAPI)
 	mux.HandleFunc("/api/startup/", s.handleStartupAPI)
 	mux.HandleFunc("/api/launch", s.handleLaunch)
+	mux.HandleFunc("/api/launch/options", s.handleLaunchOptions)
 	mux.HandleFunc("/api/terminal", s.handleTerminal)
 	mux.HandleFunc("/api/console", s.handleConsole)
 	mux.HandleFunc("/api/webauthn/login/begin", s.handleLoginBegin)
