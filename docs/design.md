@@ -425,7 +425,8 @@ hub はセッションの `console.sock` へ `{"type":"ui"}` として接続し�
 
 ### 5. 画面の導線・セッション操作画面・終了操作
 
-- **共通ヘッダ:** ログイン後の画面 (セッション一覧 `/`、アカウント・パスキー設定 `/account`、端末 `/session/<ID>`、セッション操作画面 `/sessions/<ID>`、起動ログ `/sessions/<ID>/startup`) に共通のナビゲーションを置き、セッション一覧とアカウント・パスキー設定へのリンク、現在位置 (`active` / `aria-current="page"`) を示します。既存の Cookie・WebAuthn (RP ID / Origin)・tsnet の `base_url` 導出は変えません。
+- **共通ヘッダ:** ログイン後の画面 (セッション一覧 `/`、設定 `/settings`、端末 `/session/<ID>`、セッション操作画面 `/sessions/<ID>`、起動ログ `/sessions/<ID>/startup`) に共通のナビゲーションを置き、セッション一覧と設定へのリンク、現在位置 (`active` / `aria-current="page"`) を示します。旧 `/account` は同じ設定画面を返す別名として残します。既存の Cookie・WebAuthn (RP ID / Origin)・tsnet の `base_url` 導出は変えません。
+- **設定画面:** `/settings` は運用者認証を必須にし、`<section>` と見出しで区切ったセクションを縦に並べます (将来のセクション追加は `<section>` を足すだけ)。現在のセクションはパスキーのみで、登録・一覧・名前変更・削除をここに集約します。削除は行に常時表示せず、行の「操作」を開いて「削除…」を選び、パスキー名を示す確認ダイアログ (`<dialog>`) で確定してから `POST /api/passkeys/delete` を呼びます。
 - **セッション操作画面:** `/sessions/<ID>` (旧 `/session/<ID>/detail`、ワンタイム URL 交換後の `/`) は端末一色ではなく、概要 (メタデータと状態)、操作 (既存の終了操作と端末画面へのリンク)、端末 (xterm.js のコンポーネント)、承認パネル (既存の承認待ち / ログ / 履歴) をセクションに分けた構造化 Web 画面です。`GET /api/sessions/<ID>` (既存の `/api/session?session=<ID>` も同じ内容) がリポジトリ、状態 (`running` / `terminating`)、開始時刻 (`started_at`)、run の識別子、エージェント種別、登録プロトコルの版と確認結果 (`hub_version` / `run_version` / `version_status`) を返します。画面は読み込み中・対象なし (404)・取得失敗 (通信エラー/5xx) を出し分けます。操作画面は運用者とそのセッションの Cookie だけが開けます。
 - **remote agent:** エージェント種別が `remote` のセッションでは操作画面に xterm を強制せず、承認パネルと接続情報 (既存の `remote.json` があれば `remote_hostname` / `remote_dns` / `remote_ips` / `remote_ssh` を API に含める) を表示し、既存の状態表示 TUI は端末画面へのリンクから開けるようにします。`remote.json` が無い古い run では接続情報の項目を出さないだけでエラーにしません。
 - **端末の排他利用:** 非 remote agent の端末 (xterm.js) は 1 つのブラウザセッション (Cookie) だけが保持します。同じブラウザの複数タブは同じ保持者として扱いますが、別のブラウザセッションから接続した場合は WebSocket をカスタムコード `4001` と理由で閉じ、画面に「別のブラウザで使用中」の案内と再接続ボタンを出します (無言で失敗させません)。既存の同時接続数の上限 (`maxViewersPerSession`) は従来どおり併用します。

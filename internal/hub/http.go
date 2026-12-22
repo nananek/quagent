@@ -501,8 +501,8 @@ func (s *Server) handleSessionDetailPage(w http.ResponseWriter, r *http.Request)
 	s.renderSessionDetail(w, sess)
 }
 
-// handleAccount はログイン済みの運用者にアカウント・パスキー設定画面を返す。
-func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
+// handleSettings はログイン済みの運用者に設定画面を返す。旧 /account も同じ画面を返す。
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
 		http.Error(w, "GET で呼んでください", http.StatusMethodNotAllowed)
@@ -511,7 +511,7 @@ func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
 	kind, _ := s.authenticate(r)
 	switch kind {
 	case authOperator:
-		s.renderAccount(w)
+		s.renderSettings(w)
 	case authNone:
 		s.renderLogin(w, http.StatusUnauthorized)
 	default:
@@ -536,10 +536,10 @@ func (s *Server) renderSessionDetail(w http.ResponseWriter, sess *Session) {
 	})
 }
 
-// renderAccount はアカウント・パスキー設定画面を返す。
-func (s *Server) renderAccount(w http.ResponseWriter) {
+// renderSettings は設定画面を返す。
+func (s *Server) renderSettings(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = accountTemplate.Execute(w, map[string]string{
+	_ = settingsTemplate.Execute(w, map[string]string{
 		"Username": s.cfg.Operator.Username,
 	})
 }

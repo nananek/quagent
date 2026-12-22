@@ -117,10 +117,10 @@
 
   initTheme();
 
-  // --- パスキー管理 (セッション一覧画面) ---
-  // ログイン済みの運用者 (パスワードでもパスキーでも同じ一覧画面) が、この端末の
-  // パスキーを一覧・追加・名前変更・削除する。begin の応答変換と finish の本文
-  // 組み立てはログイン側と共有する passkey.js (window.quagentPasskey) を使う。
+  // --- パスキー管理 (設定画面のパスキーセクション) ---
+  // ログイン済みの運用者が、この端末のパスキーを一覧・追加・名前変更・削除する。
+  // begin の応答変換と finish の本文組み立てはログイン側と共有する
+  // passkey.js (window.quagentPasskey) を使う。
   function errorBody(res) {
     return res.text().then((text) => {
       const t = String(text || "").trim();
@@ -166,8 +166,25 @@
       return n;
     }
 
+    // 削除は一覧の行に常時表示しない。行の「操作」を開いて「削除…」を選び、
+    // パスキー名を確認するダイアログで確定してから API を呼ぶ。
+    const deleteDialog = document.getElementById("passkey-delete-dialog");
+    const deleteMessage = document.getElementById("passkey-delete-message");
+    const deleteCancel = document.getElementById("passkey-delete-cancel");
+    const deleteConfirm = document.getElementById("passkey-delete-confirm");
+    let pendingDelete = null;
+    let deleteBusy = false;
+
+    function closeDeleteDialog() {
+      pendingDelete = null;
+      deleteBusy = false;
+      if (deleteConfirm) deleteConfirm.disabled = false;
+      if (deleteDialog && typeof deleteDialog.close === "function" && deleteDialog.open) {
+        deleteDialog.close();
+      }
+    }
+
     async function deletePasskey(item) {
-      if (!window.confirm("パスキー「" + item.name + "」を削除しますか？\n削除すると、このパスキーではログインできなくなります。")) return;
       setStatus("パスキーを削除しています…", true);
       try {
         const res = await fetch("/api/passkeys/delete", {
@@ -185,7 +202,42 @@
         await loadPasskeys();
       } catch (e) {
         setStatus("パスキーを削除できませんでした (通信エラー)。", false);
+      } finally {
+        closeDeleteDialog();
       }
+    }
+
+    function openDeleteDialog(item) {
+      if (!deleteDialog || typeof deleteDialog.showModal !== "function") {
+        if (!window.confirm("パスキー「" + item.name + "」を削除しますか？\n削除すると、このパスキーではログインできなくなります。")) return;
+        deletePasskey(item);
+        return;
+      }
+      pendingDelete = item;
+      deleteBusy = false;
+      if (deleteConfirm) deleteConfirm.disabled = false;
+      if (deleteMessage) {
+        deleteMessage.textContent = "パスキー「" + (item.name || "パスキー") + "」を削除します。";
+      }
+      deleteDialog.showModal();
+    }
+
+    if (deleteCancel) {
+      deleteCancel.addEventListener("click", () => closeDeleteDialog());
+    }
+    if (deleteConfirm) {
+      deleteConfirm.addEventListener("click", () => {
+        if (deleteBusy || !pendingDelete) return;
+        deleteBusy = true;
+        deleteConfirm.disabled = true;
+        deletePasskey(pendingDelete);
+      });
+    }
+    if (deleteDialog) {
+      deleteDialog.addEventListener("cancel", (ev) => {
+        ev.preventDefault();
+        closeDeleteDialog();
+      });
     }
 
     async function renamePasskey(item) {
@@ -218,7 +270,13 @@
 
     function renderRow(item) {
       const li = el("li", "passkey-row");
-      li.appendChild(el("span", "passkey-name", item.name || "パスキー"));
+      const head = el("div", "passkey-head");
+      head.appendChild(el("span", "passkey-name", item.name || "パスキー"));
+      const toggleBtn = el("button", "passkey-toggle", "操作");
+      toggleBtn.type = "button";
+      toggleBtn.setAttribute("aria-expanded", "false");
+      head.appendChild(toggleBtn);
+      li.appendChild(head);
       const meta = el("div", "passkey-meta");
       meta.appendChild(el("span", null, "登録: " + formatPasskeyTime(item.created_at)));
       meta.appendChild(el("span", null, "最終使用: " + (item.last_used_at ? formatPasskeyTime(item.last_used_at) : "まだ使われていません")));
@@ -227,15 +285,20 @@
       }
       li.appendChild(meta);
       const actions = el("div", "passkey-actions");
+      actions.hidden = true;
       const renameBtn = el("button", null, "名前変更");
       renameBtn.type = "button";
       renameBtn.addEventListener("click", () => renamePasskey(item));
-      const deleteBtn = el("button", "danger", "削除");
+      const deleteBtn = el("button", "danger", "削除…");
       deleteBtn.type = "button";
-      deleteBtn.addEventListener("click", () => deletePasskey(item));
+      deleteBtn.addEventListener("click", () => openDeleteDialog(item));
       actions.appendChild(renameBtn);
       actions.appendChild(deleteBtn);
       li.appendChild(actions);
+      toggleBtn.addEventListener("click", () => {
+        actions.hidden = !actions.hidden;
+        toggleBtn.setAttribute("aria-expanded", actions.hidden ? "false" : "true");
+      });
       return li;
     }
 
