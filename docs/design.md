@@ -393,6 +393,7 @@ hub と run の境界は**寛容 (lenient)** です。hub は run を探しに�
 - **総当たり対策:** シークレットは定数時間比較し、交換試行はレート制限します。不一致時は一律同じ応答を返し、シークレットをログに残しません。
 - **DNS リバインディング対策:** 許可したホスト名（`base_url` のホスト）以外の `Host` ヘッダのリクエストは拒否します。
 - **WebSocket の Origin:** `Origin` があれば、`base_url`（または実際の待ち受け）の `scheme://host:port` と一致するものだけを許します。Cookie はポートに紐づかないため、ホスト名だけで比べると同一ホストの別ポートのページから Cookie 付きで接続できてしまいます。
+- **状態を変更する POST の Origin:** 運用者 Cookie に依拠して状態を変更する POST (セッション終了、パスキーの削除・名前変更、パスキー登録の開始) は、WebSocket と同じ基準で `Origin` があれば許可した基点とポートまで照合し、一致しなければ拒否します。ログイン前の経路 (パスキーログインの開始、パスワードログイン) は認証 Cookie に依拠しないため対象外です。WebAuthn の finish (ログイン・登録) は、ライブラリが clientData の Origin を RPOrigins と照合するため重ねません (許可する基点の集合が異なります)。
 - **待ち受け:** 既定では Tailscale の IP にだけバインドし、`0.0.0.0` にはバインドしません。トランスポートは Tailscale (WireGuard) が暗号化します。`tailscale serve` で HTTPS を前置する構成も可能で、その場合は `base_url` を `https://…` にし、Cookie に `Secure` を付けます。
 
 ### 3. 端末の中継: tmux control mode

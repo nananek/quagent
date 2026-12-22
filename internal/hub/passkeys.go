@@ -70,6 +70,9 @@ func (s *Server) handlePasskeyDelete(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePost(w, r) {
 		return
 	}
+	if !s.checkOrigin(w, r) {
+		return
+	}
 	if !s.requireOperator(w, r) {
 		return
 	}
@@ -106,6 +109,9 @@ func (s *Server) handlePasskeyDelete(w http.ResponseWriter, r *http.Request) {
 // (POST /api/passkeys/rename)。
 func (s *Server) handlePasskeyRename(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePost(w, r) {
+		return
+	}
+	if !s.checkOrigin(w, r) {
 		return
 	}
 	if !s.requireOperator(w, r) {
