@@ -359,6 +359,14 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 		return nil, s.listExternalToolsOut(), nil
 	})
 
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_resources",
+		Description: "Get the hub host's resource usage: CPU percent and load average, memory totals and usage, and disk totals / free space for the filesystems holding the hub state directory and the operator's home. Same information as the hub's resources page. Values that cannot be measured are omitted.",
+		Annotations: readOnly,
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, hostResources, error) {
+		return nil, collectHostResources(), nil
+	})
+
 	return srv
 }
 

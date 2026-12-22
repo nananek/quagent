@@ -31,3 +31,6 @@ var imagesTemplate = template.Must(template.ParseFS(assetsFS, "assets/images.htm
 
 // approvalsTemplate は全セッションの承認待ちを並べる画面。
 var approvalsTemplate = template.Must(template.ParseFS(assetsFS, "assets/approvals.html"))
+
+// resourcesTemplate はホストのリソース状況を表示する画面。
+var resourcesTemplate = template.Must(template.ParseFS(assetsFS, "assets/resources.html"))
