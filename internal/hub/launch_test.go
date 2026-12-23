@@ -3,6 +3,7 @@ package hub
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -441,5 +442,52 @@ func TestLaunchValidationBranch(t *testing.T) {
 	}
 	if fake.lastOpts.Branch != "feat/x" {
 		t.Errorf("branch が起動側へ渡っていない: %q", fake.lastOpts.Branch)
+	}
+}
+
+// TestLaunchCapacityLimit は登録待ちの上限に達しているとき 429 と決められた
+// 文言を返し、子プロセスを起動しないことを確かめる。
+func TestLaunchCapacityLimit(t *testing.T) {
+	fake := &fakeLaunchProcess{}
+	s := newLaunchTestServer(t, fake, []string{"github.com"})
+	for i := 0; i < maxPendingLaunches; i++ {
+		if !s.reserveLaunch(fmt.Sprintf("launch-pending-%d", i)) {
+			t.Fatalf("上限前の予約 %d 件目が通らない", i+1)
+		}
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	oc := operatorClient(t, ts)
+
+	resp, body := postLaunch(t, oc, ts.URL, `{"urls":["https://github.com/org/repo.git"]}`, nil)
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Errorf("上限超過の起動 = %d, want 429: %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(string(body), "同時に起動できる件数の上限に達している") {
+		t.Errorf("上限超過の文言 = %q, want 同時に起動できる件数の上限に達している", body)
+	}
+	if got := fake.calls.Load(); got != 0 {
+		t.Errorf("上限超過なのに起動が呼ばれた: %d 回", got)
+	}
+}
+
+// TestLaunchSpawnFailure は子プロセスを起動できないとき 502 と決められた
+// 文言を返すことを確かめる。
+func TestLaunchSpawnFailure(t *testing.T) {
+	fake := &fakeLaunchProcess{}
+	s := newLaunchTestServer(t, fake, []string{"github.com"})
+	s.cfg.LaunchProcess = func(string, launchOptions) (io.ReadCloser, func() error, error) {
+		return nil, nil, errors.New("boom")
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	oc := operatorClient(t, ts)
+
+	resp, body := postLaunch(t, oc, ts.URL, `{"urls":["https://github.com/org/repo.git"]}`, nil)
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Errorf("起動失敗 = %d, want 502: %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(string(body), "子プロセスを起動できない") {
+		t.Errorf("起動失敗の文言 = %q, want 子プロセスを起動できない", body)
 	}
 }

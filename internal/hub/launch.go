@@ -245,6 +245,26 @@ type launchResponse struct {
 	StartupURL string `json:"startup_url"`
 }
 
+// launchErrorStage は起動処理が失敗した段階。HTTP ステータスと MCP の結果は
+// 経路ごとのアダプタがこの段階から組み立てる。
+type launchErrorStage string
+
+const (
+	launchStageValidation launchErrorStage = "validation"
+	launchStageID         launchErrorStage = "id"
+	launchStageCapacity   launchErrorStage = "capacity"
+	launchStageSpawn      launchErrorStage = "spawn"
+)
+
+// launchError は起動コアが返す失敗。文言は Web の平文応答と MCP の
+// status=error の error にそのまま使う。
+type launchError struct {
+	stage   launchErrorStage
+	message string
+}
+
+func (e *launchError) Error() string { return e.message }
+
 // handleLaunch はリモートリポジトリから run を起動する (POST /api/launch)。
 func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	if !s.requirePost(w, r) {
@@ -261,68 +281,20 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "リクエストを読めない", http.StatusBadRequest)
 		return
 	}
-	if err := validateLaunchFields(req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	rules, err := s.launchRepoRules()
+	launchID, err := s.startLaunch(req)
 	if err != nil {
-		s.logf("remote_repos.allowed_hosts を解釈できない: %v", err)
-		http.Error(w, "リモートリポジトリの許可ホスト設定が不正", http.StatusBadRequest)
-		return
-	}
-	if len(rules) == 0 {
-		http.Error(w, "remote_repos.allowed_hosts が空なのでリモートリポジトリを起動できない", http.StatusBadRequest)
-		return
-	}
-	urls := make([]string, 0, len(req.URLs))
-	refs := make([]remoterepo.Ref, 0, len(req.URLs))
-	for _, raw := range req.URLs {
-		trimmed, ref, err := validateLaunchURL(raw)
-		if err != nil {
-			http.Error(w, fmt.Sprintf("リモート URL が不正: %s: %v", remoterepo.RedactURL(raw), err), http.StatusBadRequest)
-			return
+		status := http.StatusBadRequest
+		switch err.stage {
+		case launchStageID:
+			status = http.StatusInternalServerError
+		case launchStageCapacity:
+			status = http.StatusTooManyRequests
+		case launchStageSpawn:
+			status = http.StatusBadGateway
 		}
-		if !remoterepo.Allowed(ref, rules) {
-			http.Error(w, fmt.Sprintf("リモート URL は許可されていない: %s", remoterepo.RedactURL(trimmed)), http.StatusBadRequest)
-			return
-		}
-		urls = append(urls, trimmed)
-		refs = append(refs, ref)
-	}
-
-	launchID, err := newLaunchID()
-	if err != nil {
-		http.Error(w, "launch ID を発行できない", http.StatusInternalServerError)
+		http.Error(w, err.Error(), status)
 		return
 	}
-	if !s.reserveLaunch(launchID) {
-		http.Error(w, "同時に起動できる件数の上限に達している", http.StatusTooManyRequests)
-		return
-	}
-	s.BeginStartupLog(launchID, launchDisplayName(refs[0], launchID))
-	s.noteLaunchImage(launchID, req.Image)
-	launcher := s.cfg.LaunchProcess
-	if launcher == nil {
-		launcher = defaultLaunchProcess
-	}
-	opts := launchOptions{
-		URLs: urls, Agent: req.Agent, Remote: req.Remote, Branch: req.Branch, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
-		Tools: req.Tools, WithTools: req.WithTools, WithoutTools: req.WithoutTools,
-		Allow: req.Allow, LocalHead: req.LocalHead,
-		NestedVirt: req.NestedVirt, PRApprovalOff: req.PRApprovalOff,
-	}
-	output, wait, err := launcher(launchID, opts)
-	if err != nil || output == nil || wait == nil {
-		if output != nil {
-			_ = output.Close()
-		}
-		s.failLaunch(launchID, "子プロセスを起動できなかった")
-		s.logf("起動に失敗した (%s)", launchID)
-		http.Error(w, "子プロセスを起動できない", http.StatusBadGateway)
-		return
-	}
-	go s.streamLaunch(launchID, output, wait)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(launchResponse{
@@ -330,6 +302,41 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 		State:      StartupStateStarting,
 		StartupURL: "/api/startup/" + url.PathEscape(launchID),
 	})
+}
+
+// startLaunch は検証から子プロセスの起動・監視開始までの共通実行コア。
+// 入力の再検証を含むため、MCP の承認後にもそのまま呼べる。
+func (s *Server) startLaunch(req launchRequest) (string, *launchError) {
+	urls, refs, err := s.checkLaunchRequest(req)
+	if err != nil {
+		return "", &launchError{stage: launchStageValidation, message: err.Error()}
+	}
+	launchID, err := newLaunchID()
+	if err != nil {
+		return "", &launchError{stage: launchStageID, message: "launch ID を発行できない"}
+	}
+	if !s.reserveLaunch(launchID) {
+		return "", &launchError{stage: launchStageCapacity, message: "同時に起動できる件数の上限に達している"}
+	}
+	s.BeginStartupLog(launchID, launchDisplayName(refs[0], launchID))
+	s.noteLaunchImage(launchID, req.Image)
+	opts := launchOptions{
+		URLs: urls, Agent: req.Agent, Remote: req.Remote, Branch: req.Branch, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
+		Tools: req.Tools, WithTools: req.WithTools, WithoutTools: req.WithoutTools,
+		Allow: req.Allow, LocalHead: req.LocalHead,
+		NestedVirt: req.NestedVirt, PRApprovalOff: req.PRApprovalOff,
+	}
+	output, wait, err := s.launchProcess()(launchID, opts)
+	if err != nil || output == nil || wait == nil {
+		if output != nil {
+			_ = output.Close()
+		}
+		s.failLaunch(launchID, "子プロセスを起動できなかった")
+		s.logf("起動に失敗した (%s)", launchID)
+		return "", &launchError{stage: launchStageSpawn, message: "子プロセスを起動できない"}
+	}
+	go s.streamLaunch(launchID, output, wait)
+	return launchID, nil
 }
 
 // streamLaunch は子プロセスの出力を起動ログへ流し、終わったら wait を呼ぶ。

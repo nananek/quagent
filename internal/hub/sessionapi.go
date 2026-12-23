@@ -287,17 +287,31 @@ func (s *Server) handleSessionAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		// 既に終了要求済みなら quit を送り直さず状態だけ返す。記録と確認を
 		// 1 つの操作にして、同時に来た 2 本目の要求も quit を送らない。
-		if sess.MarkTerminating() {
-			if err := terminateSession(sess); err != nil {
-				sess.ClearTerminating()
-				s.logf("セッションを終了できない (%s): %v", sess.Name, err)
-				http.Error(w, "エージェントを終了できない", http.StatusBadGateway)
-				return
-			}
+		sent, err := s.requestTerminate(sess)
+		if err != nil {
+			http.Error(w, "エージェントを終了できない", http.StatusBadGateway)
+			return
+		}
+		if sent {
 			s.logf("セッションの終了を要求: %s", sess.Name)
 		}
 		writeJSON(w, sessionDetailInfo(sess))
 	}
+}
+
+// requestTerminate はセッションの終了要求を送る共通実行コア。既に終了要求済み
+// なら quit を送り直さず sent=false を返す。送信に失敗したら記録を取り消して
+// 再試行できるようにする。
+func (s *Server) requestTerminate(sess *Session) (sent bool, err error) {
+	if !sess.MarkTerminating() {
+		return false, nil
+	}
+	if err := terminateSession(sess); err != nil {
+		sess.ClearTerminating()
+		s.logf("セッションを終了できない (%s): %v", sess.Name, err)
+		return false, err
+	}
+	return true, nil
 }
 
 // checkOrigin は状態を変更するリクエストの Origin を、許可した基点

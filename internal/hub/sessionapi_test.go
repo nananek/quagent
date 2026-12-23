@@ -150,6 +150,89 @@ func TestTerminateSecondRequestDoesNotSendQuitAgain(t *testing.T) {
 	}
 }
 
+func postTerminateResponse(t *testing.T, ts *httptest.Server, id, cookieTok, origin string) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/sessions/"+id+"/terminate", nil)
+	if cookieTok != "" {
+		req.AddCookie(&http.Cookie{Name: cookieName, Value: cookieTok})
+	}
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, string(body)
+}
+
+// TestTerminateMissingSession は存在しないセッションへの終了要求が 404 と
+// 決められた文言を返すことを確かめる。
+func TestTerminateMissingSession(t *testing.T) {
+	s, _, opTok, _ := sessionAPITestSetup(t)
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	code, body := postTerminateResponse(t, ts, "r404", opTok, "")
+	if code != http.StatusNotFound {
+		t.Errorf("存在しないセッションの終了 = %d, want 404: %s", code, body)
+	}
+	if !strings.Contains(body, "セッションが終了している") {
+		t.Errorf("存在しないセッションの終了の文言 = %q, want セッションが終了している", body)
+	}
+}
+
+// TestTerminateSendFailure は quit を送れなかったときに 502 と決められた
+// 文言を返し、終了要求済みの記録を取り消して再試行できることを確かめる。
+func TestTerminateSendFailure(t *testing.T) {
+	s, _, opTok, _ := sessionAPITestSetup(t)
+	sess, ok := s.reg.get("r1")
+	if !ok {
+		t.Fatal("セッションが見つからない")
+	}
+	sess.Console = filepath.Join(t.TempDir(), "missing.sock")
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	for i := 1; i <= 2; i++ {
+		code, body := postTerminateResponse(t, ts, "r1", opTok, "")
+		if code != http.StatusBadGateway {
+			t.Errorf("%d 回目の終了 = %d, want 502: %s", i, code, body)
+		}
+		if !strings.Contains(body, "エージェントを終了できない") {
+			t.Errorf("%d 回目の終了の文言 = %q, want エージェントを終了できない", i, body)
+		}
+	}
+}
+
+// TestTerminateAlreadyTerminating は既に終了要求済みのセッションへ来た
+// 終了要求が quit を送らず 200 とセッション詳細を返すことを確かめる。
+func TestTerminateAlreadyTerminating(t *testing.T) {
+	s, ch, opTok, _ := sessionAPITestSetup(t)
+	sess, ok := s.reg.get("r1")
+	if !ok {
+		t.Fatal("セッションが見つからない")
+	}
+	if !sess.MarkTerminating() {
+		t.Fatal("終了要求済みにできない")
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	code, body := postTerminateResponse(t, ts, "r1", opTok, "")
+	if code != http.StatusOK {
+		t.Errorf("終了要求済みの終了 = %d, want 200: %s", code, body)
+	}
+	if !strings.Contains(body, `"id":"r1"`) {
+		t.Errorf("終了要求済みの応答にセッション詳細が無い: %s", body)
+	}
+	if quitReceived(ch) {
+		t.Error("終了要求済みの終了で quit が送られた")
+	}
+}
+
 // TestSessionAPIAuth は詳細・終了 API の認証と認可を確かめる。未認証と
 // 別セッションの Cookie は 401、運用者と自セッションは詳細を読める。
 func TestSessionAPIAuth(t *testing.T) {
