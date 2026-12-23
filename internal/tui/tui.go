@@ -16,6 +16,7 @@ import (
 	"github.com/nananek/quagent/internal/access"
 	"github.com/nananek/quagent/internal/config"
 	"github.com/nananek/quagent/internal/console"
+	"github.com/nananek/quagent/internal/hub"
 	"github.com/nananek/quagent/internal/image"
 	"github.com/nananek/quagent/internal/paths"
 	"github.com/nananek/quagent/internal/proxycache"
@@ -86,7 +87,7 @@ func saveBuildSettings(s BuildSettings) {
 }
 
 func loadLast() Launch {
-	l := Launch{Recipe: image.DefaultRecipe, CPUs: 4, MemMiB: 8192, PRApproval: true}
+	l := Launch{Recipe: image.DefaultRecipe, CPUs: hub.DefaultLaunchCPUs, MemMiB: hub.DefaultLaunchMemMiB, PRApproval: hub.DefaultLaunchPRApproval}
 	if b, err := os.ReadFile(lastPath()); err == nil {
 		_ = json.Unmarshal(b, &l)
 	}
