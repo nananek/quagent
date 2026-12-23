@@ -1603,6 +1603,35 @@
         const res = await fetch("/api/launch/options", { credentials: "same-origin" });
         if (!res.ok) return;
         const data = await res.json();
+        const launchDefaults = (data.defaults && typeof data.defaults === "object") ? data.defaults : {};
+        const agentList = Array.isArray(data.agents) ? data.agents : [];
+        if (agentEl && agentList.length > 0) {
+          agentEl.textContent = "";
+          let selectedAgent = "";
+          agentList.forEach((a) => {
+            const opt = document.createElement("option");
+            opt.value = a.name;
+            opt.textContent = a.label || a.name;
+            if (a.default) selectedAgent = a.name;
+            agentEl.appendChild(opt);
+          });
+          if (!selectedAgent) selectedAgent = launchDefaults.agent || "";
+          if (selectedAgent) agentEl.value = selectedAgent;
+        }
+        if (Number.isFinite(launchDefaults.cpus)) {
+          const cpusEl = document.getElementById("launch-cpus");
+          if (cpusEl) cpusEl.value = String(launchDefaults.cpus);
+        }
+        if (Number.isFinite(launchDefaults.mem_mib)) {
+          const memEl = document.getElementById("launch-mem");
+          if (memEl) memEl.value = String(launchDefaults.mem_mib);
+        }
+        const remoteEl = document.getElementById("launch-remote");
+        if (remoteEl && typeof launchDefaults.remote === "boolean") remoteEl.checked = launchDefaults.remote;
+        const nestedEl = document.getElementById("launch-nested");
+        if (nestedEl && typeof launchDefaults.nested_virt === "boolean") nestedEl.checked = launchDefaults.nested_virt;
+        const prEl = document.getElementById("launch-pr-approval");
+        if (prEl && typeof launchDefaults.pr_approval === "boolean") prEl.checked = launchDefaults.pr_approval;
         const defaults = Array.isArray(data.default_urls) ? data.default_urls : [];
         if (presetsEl && defaults.length > 0) {
           presetsEl.hidden = false;

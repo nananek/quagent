@@ -18,6 +18,7 @@ import (
 	"github.com/nananek/quagent/internal/guestcli"
 	"github.com/nananek/quagent/internal/hostsandbox"
 	"github.com/nananek/quagent/internal/hostsvc"
+	"github.com/nananek/quagent/internal/hub"
 	"github.com/nananek/quagent/internal/image"
 	"github.com/nananek/quagent/internal/netns"
 	"github.com/nananek/quagent/internal/paths"
@@ -232,8 +233,8 @@ func cmdRun(args []string) error {
 	var remoteRepos stringListFlag
 	fs.Var(&remoteRepos, "remote-repo", "リモートリポジトリの URL (繰り返し指定可。1 件なら /work、複数なら /work/<名前> に横並び。設定 remote_repos.allowed_hosts で許可したホストのみ)")
 	branch := fs.String("branch", "", "リモートリポジトリで checkout するブランチ (既定: 各リポジトリの既定ブランチ。複数を指定したときは全てに同じブランチ)")
-	cpus := fs.Int("cpus", 4, "VM の CPU 数")
-	mem := fs.Int("mem", 8192, "VM のメモリ (MiB)")
+	cpus := fs.Int("cpus", hub.DefaultLaunchCPUs, "VM の CPU 数")
+	mem := fs.Int("mem", hub.DefaultLaunchMemMiB, "VM のメモリ (MiB)")
 	recipe := fs.String("image", image.DefaultRecipe, "使うベースイメージのレシピ (quagent image recipes)")
 	agent := fs.String("agent", DefaultAgent, "VM 内で動かすエージェント ("+strings.Join(agentNames(), " / ")+")")
 	remoteLogin := fs.Bool("remote", false, "Tailscale 経由の remote login (SSH で VM へ入る) を有効にする。エージェントの選択とは独立")
@@ -242,7 +243,7 @@ func cmdRun(args []string) error {
 	mountTmp := fs.Bool("mount-tmp", false, "repo の .tmp と VM の /work/.tmp (64 MiB) を受け渡す (起動時にコピー、終了時に回収)")
 	localHead := fs.Bool("local-head", false, "checkout 中のブランチをローカルの先頭 (未 push のコミットを含む) で渡す。既定は upstream の先頭")
 	nested := fs.Bool("nested-virt", false, "VM の中で KVM を使えるようにする (VM の中で VM を動かすとき)")
-	prApproval := fs.Bool("pr-approval", true, "PR の作成を承認コンソールで確認してから push する (既定: true)")
+	prApproval := fs.Bool("pr-approval", hub.DefaultLaunchPRApproval, "PR の作成を承認コンソールで確認してから push する (既定: true)")
 	allow := fs.String("allow", "", "egress を許すドメイン (空白区切り)。LLM API は認証プロキシ経由なので不要")
 	tools := fs.String("tools", "", "このセッションへ渡す外部ツール (tool_servers / mcp_servers の名前をカンマ区切り、all で全部、none で無し)。未指定なら設定の enabled")
 	var withTools, withoutTools stringListFlag

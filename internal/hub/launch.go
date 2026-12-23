@@ -33,6 +33,13 @@ const (
 	// LaunchIDEnv は hub が起動した run へ launch ID を伝える環境変数。
 	LaunchIDEnv = "QUAGENT_LAUNCH_ID"
 
+	// DefaultLaunchCPUs は起動フォームの CPU の既定値 (CLI の --cpus 既定と揃える)。
+	DefaultLaunchCPUs = 4
+	// DefaultLaunchMemMiB は起動フォームのメモリ (MiB) の既定値 (CLI の --mem 既定と揃える)。
+	DefaultLaunchMemMiB = 8192
+	// DefaultLaunchPRApproval は PR の作成を承認制にするかどうかの既定値。
+	DefaultLaunchPRApproval = true
+
 	maxLaunchBodyBytes = 64 << 10
 	maxLaunchURLs      = 8
 	maxLaunchURLRunes  = 2048
@@ -618,6 +625,18 @@ func launchDisplayName(ref remoterepo.Ref, fallback string) string {
 	return name
 }
 
+// launchAgentDisplayOrder は起動フォームに出すエージェントの表示順。
+// ここに無いエージェントはカタログ順のまま末尾へ足す。
+var launchAgentDisplayOrder = []string{"opencode", "claude", "codex", "agy", "none"}
+
+// launchAgentLabel は起動フォームに出すエージェントの表示ラベルを返す。
+func launchAgentLabel(name string) string {
+	if name == "none" {
+		return "none (自動起動しない)"
+	}
+	return name
+}
+
 // handleLaunchOptions は起動フォームの材料 (許可ホストと設定済みの既定 URL)
 // を返す (GET /api/launch/options)。運用者だけが読める。
 func (s *Server) handleLaunchOptions(w http.ResponseWriter, r *http.Request) {
@@ -638,19 +657,74 @@ func (s *Server) handleLaunchOptions(w http.ResponseWriter, r *http.Request) {
 		Label string `json:"label"`
 		Built bool   `json:"built"`
 	}
+	type agentOption struct {
+		Name    string `json:"name"`
+		Label   string `json:"label"`
+		Default bool   `json:"default"`
+	}
+	type launchDefaults struct {
+		Agent      string `json:"agent"`
+		CPUs       int    `json:"cpus"`
+		MemMiB     int    `json:"mem_mib"`
+		Remote     bool   `json:"remote"`
+		NestedVirt bool   `json:"nested_virt"`
+		PRApproval bool   `json:"pr_approval"`
+	}
+	defaultAgent := ""
+	for _, a := range s.cfg.Agents {
+		if a.Default {
+			defaultAgent = a.Name
+			break
+		}
+	}
 	resp := struct {
 		AllowedHosts  []string       `json:"allowed_hosts"`
 		DefaultURLs   []string       `json:"default_urls"`
 		Tools         []toolOption   `json:"tools"`
 		Recipes       []recipeOption `json:"recipes"`
 		DefaultRecipe string         `json:"default_recipe"`
-	}{[]string{}, []string{}, []toolOption{}, []recipeOption{}, image.DefaultRecipe}
+		Agents        []agentOption  `json:"agents"`
+		Defaults      launchDefaults `json:"defaults"`
+	}{
+		AllowedHosts:  []string{},
+		DefaultURLs:   []string{},
+		Tools:         []toolOption{},
+		Recipes:       []recipeOption{},
+		DefaultRecipe: image.DefaultRecipe,
+		Agents:        []agentOption{},
+		Defaults: launchDefaults{
+			Agent:      defaultAgent,
+			CPUs:       DefaultLaunchCPUs,
+			MemMiB:     DefaultLaunchMemMiB,
+			Remote:     false,
+			NestedVirt: false,
+			PRApproval: DefaultLaunchPRApproval,
+		},
+	}
 	if pol != nil {
 		resp.AllowedHosts = append(resp.AllowedHosts, pol.AllowedHosts...)
 		resp.DefaultURLs = append(resp.DefaultURLs, pol.URLs...)
 	}
 	for _, t := range s.cfg.ExternalTools {
 		resp.Tools = append(resp.Tools, toolOption{Name: t.Name, Enabled: t.Enabled})
+	}
+	usedAgents := make(map[string]bool, len(s.cfg.Agents))
+	for _, name := range launchAgentDisplayOrder {
+		for _, a := range s.cfg.Agents {
+			if a.Name != name || usedAgents[a.Name] {
+				continue
+			}
+			resp.Agents = append(resp.Agents, agentOption{Name: a.Name, Label: launchAgentLabel(a.Name), Default: a.Default})
+			usedAgents[a.Name] = true
+			break
+		}
+	}
+	for _, a := range s.cfg.Agents {
+		if usedAgents[a.Name] {
+			continue
+		}
+		resp.Agents = append(resp.Agents, agentOption{Name: a.Name, Label: launchAgentLabel(a.Name), Default: a.Default})
+		usedAgents[a.Name] = true
 	}
 	if recipes, err := image.Recipes(); err == nil {
 		for _, r := range recipes {
