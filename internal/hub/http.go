@@ -226,6 +226,12 @@ func (s *Server) handleConsole(w http.ResponseWriter, r *http.Request) {
 	var overflowOnce sync.Once
 	overflow := make(chan struct{})
 	bridge := newConsoleBridge(sess.Console, func(m console.Msg) {
+		if opts := console.DecisionOptionsFor(m); opts != nil {
+			m.Decisions = opts
+			if decideType, ok := console.DecisionTypeFor(m.Type); ok {
+				m.DecideType = decideType
+			}
+		}
 		if !browserVisible(m) {
 			return
 		}

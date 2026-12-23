@@ -1356,6 +1356,23 @@
     return d;
   }
 
+  function appendDecisionButtons(card, m) {
+    if (!Array.isArray(m.decisions) || m.decisions.length === 0) return;
+    card.appendChild(el("div", "row"));
+    for (const d of m.decisions) {
+      const cls = d.style || null;
+      if (d.status === "question") {
+        button(card, d.label, cls, () => {
+          const q = prompt("エージェントへの質問・指示");
+          if (q) decide(m.decide_type, m.id, "question", null, q);
+        });
+      } else {
+        button(card, d.label, cls, () =>
+          decide(m.decide_type, m.id, d.status, d.kind || null, null, m.batch_revision || null));
+      }
+    }
+  }
+
   function renderApproval(m) {
     switch (m.type) {
       case "request": {
@@ -1363,15 +1380,7 @@
         const card = makeCard(key, m, "接続先の申請");
         card.appendChild(domainList(m.domains));
         if (m.reason) card.appendChild(el("div", "reason", "理由: " + m.reason));
-        card.appendChild(el("div", "row"));
-        button(card, "今回だけ", "primary", () => decide("decide", m.id, "approved", "once"));
-        button(card, "このセッション中", null, () => decide("decide", m.id, "approved", "session"));
-        button(card, "今後ずっと", null, () => decide("decide", m.id, "approved", "always"));
-        button(card, "拒否", "danger", () => decide("decide", m.id, "denied"));
-        button(card, "質問", null, () => {
-          const q = prompt("エージェントへの質問・指示");
-          if (q) decide("decide", m.id, "question", null, q);
-        });
+        appendDecisionButtons(card, m);
         break;
       }
       case "relaxrequest": {
@@ -1383,9 +1392,7 @@
         if (m.relax_methods && m.relax_methods.length) detail.push("メソッド: " + m.relax_methods.join(", "));
         if (m.allow_body) detail.push("リクエストボディの送信を許可");
         if (detail.length) card.appendChild(el("div", "reason", detail.join("\n")));
-        card.appendChild(el("div", "row"));
-        button(card, "許可", "primary", () => decide("relaxdecide", m.id, "approved"));
-        button(card, "拒否", "danger", () => decide("relaxdecide", m.id, "denied"));
+        appendDecisionButtons(card, m);
         break;
       }
       case "prrequest": {
@@ -1393,18 +1400,14 @@
         const card = makeCard(key, m, "PR の作成: " + m.branch + " → " + m.base);
         card.appendChild(el("div", "reason", m.title || ""));
         if (m.body) card.appendChild(el("div", "reason", m.body));
-        card.appendChild(el("div", "row"));
-        button(card, "作成", "primary", () => decide("prdecide", m.id, "approved"));
-        button(card, "中止", "danger", () => decide("prdecide", m.id, "denied"));
+        appendDecisionButtons(card, m);
         break;
       }
       case "dockerrequest": {
         const key = "docker:" + m.id;
         const card = makeCard(key, m, "Docker イメージの取得");
         card.appendChild(el("div", "reason", m.docker_registry + "/" + m.docker_repository + ":" + m.docker_reference));
-        card.appendChild(el("div", "row"));
-        button(card, "取得", "primary", () => decide("dockerdecide", m.id, "approved"));
-        button(card, "拒否", "danger", () => decide("dockerdecide", m.id, "denied"));
+        appendDecisionButtons(card, m);
         break;
       }
       case "batchrequest": {
@@ -1414,9 +1417,7 @@
           const card = makeCard(key, m, "メタデータ参照の許可 (" + (m.batch_ecosystem || "") + ")");
           card.appendChild(el("div", "reason",
             "依存関係の解決のため、上流レジストリへパッケージ情報を問い合わせます。取得した名前はログに残ります。"));
-          card.appendChild(el("div", "row"));
-          button(card, "この run 中許可", "primary", () => decide("batchdecide", m.id, "approved", "session", null, m.batch_revision));
-          button(card, "拒否", "danger", () => decide("batchdecide", m.id, "denied", null, null, m.batch_revision));
+          appendDecisionButtons(card, m);
           break;
         }
         const card = makeCard(key, m, "パッケージの一括取得 (" + (m.batch_ecosystem || "") + ", " + n + " 件)");
@@ -1424,19 +1425,14 @@
           const names = m.batch_items.map((i) => i.name + (i.version ? "@" + i.version : "")).join(", ");
           card.appendChild(el("div", "reason", names));
         }
-        card.appendChild(el("div", "row"));
-        button(card, "取得", "primary", () => decide("batchdecide", m.id, "approved", "once", null, m.batch_revision));
-        button(card, "この run 中まとめて許可", null, () => decide("batchdecide", m.id, "approved", "session", null, m.batch_revision));
-        button(card, "拒否", "danger", () => decide("batchdecide", m.id, "denied", null, null, m.batch_revision));
+        appendDecisionButtons(card, m);
         break;
       }
       case "clip": {
         const key = "clip:" + m.id;
         const card = makeCard(key, m, "クリップボードへの書き込み (" + (m.size || 0) + " バイト)");
         if (m.text) card.appendChild(el("div", "reason", m.text));
-        card.appendChild(el("div", "row"));
-        button(card, "コピー", "primary", () => decide("clipdecide", m.id, "approved"));
-        button(card, "拒否", "danger", () => decide("clipdecide", m.id, "denied"));
+        appendDecisionButtons(card, m);
         break;
       }
       // 決着

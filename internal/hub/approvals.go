@@ -56,14 +56,15 @@ var runSettlementKinds = map[string]string{
 
 // approvalView は承認待ち一覧の 1 件。API の JSON の形でもある。
 type approvalView struct {
-	ID          string         `json:"id"`
-	Source      string         `json:"source"`
-	SessionID   string         `json:"session_id"`
-	SessionName string         `json:"session_name"`
-	Kind        string         `json:"kind"`
-	RequestedAt string         `json:"requested_at"`
-	Deadline    string         `json:"deadline,omitempty"`
-	Summary     map[string]any `json:"summary"`
+	ID          string                   `json:"id"`
+	Source      string                   `json:"source"`
+	SessionID   string                   `json:"session_id"`
+	SessionName string                   `json:"session_name"`
+	Kind        string                   `json:"kind"`
+	RequestedAt string                   `json:"requested_at"`
+	Deadline    string                   `json:"deadline,omitempty"`
+	Summary     map[string]any           `json:"summary"`
+	Decisions   []console.DecisionOption `json:"decisions,omitempty"`
 	// requestedAt は一覧の並び順に使う元の時刻 (JSON には出さない)。
 	requestedAt time.Time
 }
@@ -353,6 +354,7 @@ func (r *approvalRegistry) list() []approvalView {
 			RequestedAt: e.requestedAt.UTC().Format(time.RFC3339),
 			Deadline:    formatDeadline(e.deadline),
 			Summary:     runApprovalSummary(e.msg),
+			Decisions:   console.DecisionOptionsFor(e.msg),
 			requestedAt: e.requestedAt,
 		})
 	}
@@ -369,6 +371,7 @@ func (r *approvalRegistry) list() []approvalView {
 				"summary":    p.summary,
 				"detail":     p.detail,
 			},
+			Decisions:   console.MCPDecisionOptions(),
 			requestedAt: p.requestedAt,
 		})
 	}
