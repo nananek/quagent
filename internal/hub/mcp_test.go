@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -438,6 +439,154 @@ func TestMCPLaunchRunRejectsInvalidInput(t *testing.T) {
 	if fake.calls.Load() != 0 {
 		t.Errorf("起動が呼ばれた: %d 回", fake.calls.Load())
 	}
+}
+
+// TestLaunchApprovalDetailFields は承認詳細が全 14 キーを実値のまま返し、
+// note を含めないこと、slice の nil (JSON null) と明示した空 (JSON []) を
+// 区別することを固定する。
+func TestLaunchApprovalDetailFields(t *testing.T) {
+	keys := []string{
+		"urls", "agent", "remote", "branch", "image", "cpus", "mem_mib",
+		"tools", "with_tools", "without_tools", "allow", "local_head",
+		"nested_virt", "pr_approval_off",
+	}
+	checkKeys := func(t *testing.T, got map[string]any) {
+		t.Helper()
+		if len(got) != len(keys) {
+			t.Fatalf("詳細のキー数 = %d (%v), want %d", len(got), got, len(keys))
+		}
+		for _, k := range keys {
+			if _, ok := got[k]; !ok {
+				t.Errorf("詳細に %q が無い: %v", k, got)
+			}
+		}
+		if _, ok := got["note"]; ok {
+			t.Errorf("launchApprovalDetail が note を含んでいる: %v", got)
+		}
+	}
+	rawValues := func(t *testing.T, got map[string]any) map[string]string {
+		t.Helper()
+		raw, err := json.Marshal(got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		res := map[string]string{}
+		for k, v := range out {
+			res[k] = string(v)
+		}
+		return res
+	}
+
+	t.Run("全項目ゼロ", func(t *testing.T) {
+		got := launchApprovalDetail(launchRequest{})
+		checkKeys(t, got)
+		for _, k := range keys {
+			v := got[k]
+			switch k {
+			case "urls", "with_tools", "without_tools", "allow":
+				if !reflect.DeepEqual(v, []string(nil)) {
+					t.Errorf("%s = %#v, want nil slice", k, v)
+				}
+			case "agent", "branch", "image", "tools":
+				if v != "" {
+					t.Errorf("%s = %#v, want 空文字", k, v)
+				}
+			case "remote", "local_head", "nested_virt", "pr_approval_off":
+				if v != false {
+					t.Errorf("%s = %#v, want false", k, v)
+				}
+			case "cpus", "mem_mib":
+				if v != 0 {
+					t.Errorf("%s = %#v, want 0", k, v)
+				}
+			}
+		}
+		raw := rawValues(t, got)
+		for _, k := range []string{"urls", "with_tools", "without_tools", "allow"} {
+			if raw[k] != "null" {
+				t.Errorf("未指定の %s の JSON = %s, want null", k, raw[k])
+			}
+		}
+	})
+
+	t.Run("全項目指定とsliceの区別", func(t *testing.T) {
+		req := launchRequest{
+			URLs:          []string{"https://github.com/org/a.git", "https://github.com/org/b.git"},
+			Agent:         "claude",
+			Remote:        true,
+			Branch:        "feat/x",
+			Image:         "arch",
+			CPUs:          4,
+			MemMiB:        8192,
+			Tools:         "all",
+			WithTools:     []string{"github"},
+			WithoutTools:  []string{},
+			Allow:         []string{"example.com"},
+			LocalHead:     true,
+			NestedVirt:    true,
+			PRApprovalOff: true,
+		}
+		got := launchApprovalDetail(req)
+		checkKeys(t, got)
+		want := map[string]any{
+			"urls":            []string{"https://github.com/org/a.git", "https://github.com/org/b.git"},
+			"agent":           "claude",
+			"remote":          true,
+			"branch":          "feat/x",
+			"image":           "arch",
+			"cpus":            4,
+			"mem_mib":         8192,
+			"tools":           "all",
+			"with_tools":      []string{"github"},
+			"without_tools":   []string{},
+			"allow":           []string{"example.com"},
+			"local_head":      true,
+			"nested_virt":     true,
+			"pr_approval_off": true,
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("詳細 = %#v, want %#v", got, want)
+		}
+		raw := rawValues(t, got)
+		if raw["with_tools"] != `["github"]` {
+			t.Errorf("with_tools の JSON = %s", raw["with_tools"])
+		}
+		if raw["without_tools"] != "[]" {
+			t.Errorf("明示した空の without_tools の JSON = %s, want []", raw["without_tools"])
+		}
+	})
+}
+
+// TestMCPLaunchRunNoteOnlyWhenNonEmpty は MCP の note が非空のときだけ
+// 承認詳細へ追加されることを固定する。
+func TestMCPLaunchRunNoteOnlyWhenNonEmpty(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	shortenMCPApprovalWait(t, 2*time.Second)
+	s, token, _ := mcpLaunchTestServer(t)
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	result := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result <- callMCPTool(t, session, "launch_run", map[string]any{
+			"urls": []string{"https://github.com/org/repo.git"},
+			"note": "   ",
+		})
+	}()
+	view := waitMCPApproval(t, s)
+	detail, _ := view.Summary["detail"].(map[string]any)
+	if v, ok := detail["note"]; ok {
+		t.Errorf("空に正規化される note が承認詳細に追加された: %#v", v)
+	}
+	if !s.approvals.decideMCP(view.ID, approvalDecidedByWeb, false) {
+		t.Fatal("拒否の判断が通らない")
+	}
+	<-result
 }
 
 // TestMCPLaunchRunDenied は拒否された起動が実行されないことを確かめる。

@@ -237,6 +237,119 @@ func TestMCPNotifyDetailText(t *testing.T) {
 	}
 }
 
+// TestMCPNotifyDetailTextPinned は Discord 本文の全文を主要ケースで固定する。
+func TestMCPNotifyDetailTextPinned(t *testing.T) {
+	t.Run("MCP launch_run の全項目未指定", func(t *testing.T) {
+		detail := launchApprovalDetail(launchRequest{
+			URLs: []string{"https://github.com/nananek/quagent.git"},
+		})
+		want := "リポジトリ: https://github.com/nananek/quagent.git\n" +
+			"エージェント: 既定 (opencode)\n" +
+			"リモートログイン: 無効\n" +
+			"イメージ: 既定\n" +
+			"ブランチ: 既定ブランチ\n" +
+			"CPU: 既定\n" +
+			"メモリ: 既定\n" +
+			"外部ツール: 既定\n" +
+			"追加するツール: なし\n" +
+			"除外するツール: なし\n" +
+			"許可ドメイン: なし\n" +
+			"ローカル HEAD: 使わない\n" +
+			"Nested Virtualization: 無効\n" +
+			"PR 承認の省略: 省略しない"
+		if got := mcpNotifyDetailText(detail); got != want {
+			t.Errorf("全項目未指定の本文 = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("全項目指定", func(t *testing.T) {
+		detail := launchApprovalDetail(launchRequest{
+			URLs:          []string{"https://github.com/org/a.git", "https://github.com/org/b.git"},
+			Agent:         "claude",
+			Remote:        true,
+			Branch:        "feat/x",
+			Image:         "arch",
+			CPUs:          4,
+			MemMiB:        8192,
+			Tools:         "all",
+			WithTools:     []string{"github"},
+			WithoutTools:  []string{"docs"},
+			Allow:         []string{"example.com", "api.example.com"},
+			LocalHead:     true,
+			NestedVirt:    true,
+			PRApprovalOff: true,
+		})
+		want := "リポジトリ: https://github.com/org/a.git\n" +
+			"https://github.com/org/b.git\n" +
+			"エージェント: claude\n" +
+			"リモートログイン: 有効\n" +
+			"イメージ: arch\n" +
+			"ブランチ: feat/x\n" +
+			"CPU: 4\n" +
+			"メモリ: 8 GiB\n" +
+			"外部ツール: all\n" +
+			"追加するツール: github\n" +
+			"除外するツール: docs\n" +
+			"許可ドメイン: example.com, api.example.com\n" +
+			"ローカル HEAD: 使う\n" +
+			"Nested Virtualization: 有効\n" +
+			"PR 承認の省略: 省略する"
+		if got := mcpNotifyDetailText(detail); got != want {
+			t.Errorf("全項目指定の本文 = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("terminate 系", func(t *testing.T) {
+		got := mcpNotifyDetailText(map[string]any{
+			"repo":         "/repo/a",
+			"session_name": "alpha",
+			"session_id":   "r1",
+		})
+		want := "リポジトリ: /repo/a\nセッション: alpha\nセッション ID: r1"
+		if got != want {
+			t.Errorf("terminate の本文 = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("未知キーは辞書順で末尾", func(t *testing.T) {
+		got := mcpNotifyDetailText(map[string]any{
+			"urls":  []string{"https://github.com/nananek/quagent.git"},
+			"zeta":  "最後",
+			"alpha": "先頭",
+			"empty": "",
+		})
+		want := "リポジトリ: https://github.com/nananek/quagent.git\nalpha: 先頭\nzeta: 最後"
+		if got != want {
+			t.Errorf("未知キーの本文 = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("note を含む", func(t *testing.T) {
+		detail := launchApprovalDetail(launchRequest{
+			URLs: []string{"https://github.com/nananek/quagent.git"},
+		})
+		detail["note"] = "調査用に使います"
+		want := "リポジトリ: https://github.com/nananek/quagent.git\n" +
+			"エージェント: 既定 (opencode)\n" +
+			"リモートログイン: 無効\n" +
+			"イメージ: 既定\n" +
+			"ブランチ: 既定ブランチ\n" +
+			"CPU: 既定\n" +
+			"メモリ: 既定\n" +
+			"外部ツール: 既定\n" +
+			"追加するツール: なし\n" +
+			"除外するツール: なし\n" +
+			"許可ドメイン: なし\n" +
+			"ローカル HEAD: 使わない\n" +
+			"Nested Virtualization: 無効\n" +
+			"PR 承認の省略: 省略しない\n" +
+			"備考: 調査用に使います"
+		if got := mcpNotifyDetailText(detail); got != want {
+			t.Errorf("note 付きの本文 = %q, want %q", got, want)
+		}
+	})
+}
+
 // TestMCPNotifyRelayQuestion は Discord の質問が承認レジストリへ質問として
 // 届き、決着が質問文つきで Discord のカードへ返ることを確かめる。
 func TestMCPNotifyRelayQuestion(t *testing.T) {

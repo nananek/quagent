@@ -113,29 +113,38 @@ func (r *mcpNotifyRelay) Created(view approvalView) {
 	r.bridge.Observe(msg)
 }
 
-// mcpNotifyDetailFields は詳細の表示順と見出し。ここに無いキーは元の
-// 名前のまま後ろへ出す。
-var mcpNotifyDetailFields = []struct {
+type mcpNotifyDetailField struct {
 	key, label, zero string
-}{
-	{"urls", "リポジトリ", ""},
-	{"repo", "リポジトリ", ""},
-	{"session_name", "セッション", ""},
-	{"session_id", "セッション ID", ""},
-	{"agent", "エージェント", "既定 (opencode)"},
-	{"remote", "リモートログイン", ""},
-	{"image", "イメージ", "既定"},
-	{"branch", "ブランチ", "既定ブランチ"},
-	{"cpus", "CPU", "既定"},
-	{"mem_mib", "メモリ", "既定"},
-	{"tools", "外部ツール", "既定"},
-	{"with_tools", "追加するツール", "なし"},
-	{"without_tools", "除外するツール", "なし"},
-	{"allow", "許可ドメイン", "なし"},
-	{"local_head", "ローカル HEAD", ""},
-	{"nested_virt", "Nested Virtualization", ""},
-	{"pr_approval_off", "PR 承認の省略", ""},
-	{"note", "備考", ""},
+	format           launchValueFormat
+}
+
+// mcpNotifyDetailFields は詳細の表示順と見出し。起動 14 項目は
+// launchFieldMetas から導き、非起動キーを挟んで表示順に並べる。
+// ここに無いキーは元の名前のまま後ろへ出す。
+var mcpNotifyDetailFields = buildMCPNotifyDetailFields()
+
+func buildMCPNotifyDetailFields() []mcpNotifyDetailField {
+	type ordered struct {
+		order int
+		field mcpNotifyDetailField
+	}
+	entries := []ordered{
+		{2, mcpNotifyDetailField{key: "repo", label: "リポジトリ"}},
+		{3, mcpNotifyDetailField{key: "session_name", label: "セッション"}},
+		{4, mcpNotifyDetailField{key: "session_id", label: "セッション ID"}},
+		{18, mcpNotifyDetailField{key: "note", label: "備考"}},
+	}
+	for _, m := range launchFieldMetas {
+		entries = append(entries, ordered{m.notifyOrder, mcpNotifyDetailField{
+			key: m.key, label: m.label, zero: m.zero, format: m.format,
+		}})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].order < entries[j].order })
+	fields := make([]mcpNotifyDetailField, len(entries))
+	for i, e := range entries {
+		fields[i] = e.field
+	}
+	return fields
 }
 
 // mcpNotifyDetailText は承認の詳細をカード本文向けの行へ整える。未指定を
@@ -153,7 +162,7 @@ func mcpNotifyDetailText(detail map[string]any) string {
 			continue
 		}
 		seen[f.key] = true
-		s := mcpNotifyDetailValue(f.key, v)
+		s := mcpNotifyDetailValueAs(f.format, f.key, v)
 		if s == "" {
 			s = f.zero
 		}
@@ -179,6 +188,32 @@ func mcpNotifyDetailText(detail map[string]any) string {
 // mcpNotifyDetailValue は値をカード向けの文字列にする。未指定を意味する
 // ゼロ値は空を返す。
 func mcpNotifyDetailValue(key string, v any) string {
+	return mcpNotifyDetailValueAs(launchValueAuto, key, v)
+}
+
+func mcpNotifyDetailValueAs(format launchValueFormat, key string, v any) string {
+	switch format {
+	case launchValueString:
+		if t, ok := v.(string); ok {
+			return strings.TrimSpace(t)
+		}
+	case launchValueBool:
+		if t, ok := v.(bool); ok {
+			return mcpNotifyBoolText(key, t)
+		}
+	case launchValueInt, launchValueMemMiB:
+		if n, ok := mcpNotifyInt(v); ok {
+			return mcpNotifyNumberValue(key, n)
+		}
+	case launchValueList, launchValueURLList:
+		if parts, ok := mcpNotifyListParts(v); ok {
+			return mcpNotifyListValue(key, parts)
+		}
+	}
+	return mcpNotifyDetailValueAuto(key, v)
+}
+
+func mcpNotifyDetailValueAuto(key string, v any) string {
 	switch t := v.(type) {
 	case nil:
 		return ""
@@ -195,6 +230,30 @@ func mcpNotifyDetailValue(key string, v any) string {
 			return mcpNotifyNumberValue(key, int64(t))
 		}
 		return fmt.Sprintf("%v", t)
+	case []string, []any:
+		if parts, ok := mcpNotifyListParts(t); ok {
+			return mcpNotifyListValue(key, parts)
+		}
+	}
+	return fmt.Sprintf("%v", v)
+}
+
+func mcpNotifyInt(v any) (int64, bool) {
+	switch t := v.(type) {
+	case int:
+		return int64(t), true
+	case int64:
+		return t, true
+	case float64:
+		if t == float64(int64(t)) {
+			return int64(t), true
+		}
+	}
+	return 0, false
+}
+
+func mcpNotifyListParts(v any) ([]string, bool) {
+	switch t := v.(type) {
 	case []string:
 		parts := make([]string, 0, len(t))
 		for _, e := range t {
@@ -202,7 +261,7 @@ func mcpNotifyDetailValue(key string, v any) string {
 				parts = append(parts, s)
 			}
 		}
-		return mcpNotifyListValue(key, parts)
+		return parts, true
 	case []any:
 		parts := make([]string, 0, len(t))
 		for _, e := range t {
@@ -210,9 +269,9 @@ func mcpNotifyDetailValue(key string, v any) string {
 				parts = append(parts, s)
 			}
 		}
-		return mcpNotifyListValue(key, parts)
+		return parts, true
 	}
-	return fmt.Sprintf("%v", v)
+	return nil, false
 }
 
 // mcpNotifyBoolText は真偽値の項目を、項目の意味に沿った文言にする。
