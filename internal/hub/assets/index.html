@@ -1,21 +1,12 @@
-<!doctype html>
-<html lang="ja">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark light">
-<title>quagent</title>
-<script src="/assets/theme.js"></script>
-<link rel="stylesheet" href="/assets/xterm.css">
-<link rel="stylesheet" href="/assets/app.css">
-</head>
-<body data-session="{{.ID}}" data-screen="terminal">
-<header>
-  <span class="hub-brand" title="この hub のホスト名">{{.Host}}</span>
-{{template "hub-nav" "index"}}
-  <span id="conn" class="conn">接続中…</span>
-  <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
-</header>
+{{template "hub-layout" .}}
+{{- define "page-title"}}quagent{{end -}}
+{{- define "page-head-extra"}}<link rel="stylesheet" href="/assets/xterm.css">
+{{end -}}
+{{- define "page-body-attrs"}} data-session="{{.ID}}" data-screen="terminal"{{end -}}
+{{- define "page-nav"}}{{template "hub-nav" "index"}}{{end -}}
+{{- define "page-header-extra"}}  <span id="conn" class="conn">接続中…</span>
+{{end -}}
+{{define "page-main" -}}
 <div class="sub-nav" aria-label="セッションの情報と操作">
   <span class="sub-nav-name" id="session-name">{{.Name}}</span>
   <div class="session-toolbar" role="toolbar" aria-label="セッションの補助操作">
@@ -44,22 +35,8 @@
     <button type="button" id="detail-retry">再読み込み</button>
   </div>
   <div id="detail-content" hidden>
-    <dl id="detail-fields">
-      <dt>名前</dt><dd id="detail-name"></dd>
-      <dt>状態</dt><dd id="detail-state"></dd>
-      <dt>リポジトリ</dt><dd id="detail-repo"></dd>
-      <dt>エージェント</dt><dd id="detail-agent"></dd>
-      <dt>remote login</dt><dd id="detail-remote"></dd>
-      <dt>開始時刻</dt><dd id="detail-started"></dd>
-      <dt>run の識別子</dt><dd id="detail-run-id"></dd>
-      <dt>登録プロトコル</dt><dd id="detail-version"></dd>
-    </dl>
-    <dl id="remote-fields" hidden>
-      <dt>ノード</dt><dd id="remote-hostname"></dd>
-      <dt>DNS</dt><dd id="remote-dns"></dd>
-      <dt>IP</dt><dd id="remote-ips"></dd>
-      <dt>SSH</dt><dd id="remote-ssh"></dd>
-    </dl>
+{{template "detail-fields"}}
+{{template "remote-fields"}}
     <p class="op-link"><a href="/sessions/{{.ID}}/startup">起動ログを見る</a></p>
   </div>
   <div class="dialog-actions">
@@ -71,5 +48,4 @@
 <script src="/assets/addon-fit.js"></script>
 <script src="/assets/hub-ui.js"></script>
 <script src="/assets/app.js"></script>
-</body>
-</html>
+{{end -}}

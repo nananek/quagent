@@ -378,8 +378,9 @@ func TestTerminalLeaseOneBrowserSession(t *testing.T) {
 // インラインコードを持たず、必要な要素と JS の分岐を持つことを確かめる。
 func TestStructuredUIAssets(t *testing.T) {
 	detail := readAsset(t, "assets/session_detail.html")
+	// detail-fields は共通 partial へ移ったため、存在は dialog_fields_test.go の描画検査で確認する。
 	for _, want := range []string{
-		`id="detail-fields"`, `id="session-details-open"`, `id="session-terminate"`,
+		`id="session-details-open"`, `id="session-terminate"`,
 		`id="terminal"`, `id="history-card"`, `id="approvals"`,
 		`id="history-dialog"`, `id="history-dialog-lines"`, `{{if eq .Remote "true"}}`,
 		"/assets/xterm.js", "/assets/app.js",
@@ -403,11 +404,11 @@ func TestStructuredUIAssets(t *testing.T) {
 		}
 	}
 	index := readAsset(t, "assets/index.html")
+	// detail-fields と各項目、remote-fields は共通 partial へ移ったため、
+	// 存在は dialog_fields_test.go の描画検査で確認する。
 	for _, want := range []string{
 		`id="session-details-open"`, `id="session-details-dialog"`,
-		`id="detail-fields"`, `id="detail-name"`, `id="detail-repo"`,
-		`id="detail-agent"`, `id="detail-started"`, `id="detail-run-id"`,
-		`id="detail-version"`, `id="remote-fields"`, `href="/sessions/{{.ID}}/startup"`,
+		`href="/sessions/{{.ID}}/startup"`,
 		`id="session-terminate"`, `aria-haspopup="dialog"`,
 	} {
 		if !strings.Contains(index, want) {

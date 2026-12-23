@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/nananek/quagent/internal/paths"
+	"github.com/nananek/quagent/internal/remote"
 )
 
 // TestRemoteHistoryEndpoint は remote login のセッション (agent=none) の
@@ -22,7 +23,7 @@ func TestRemoteHistoryEndpoint(t *testing.T) {
 	}
 	defer os.RemoveAll(work)
 	log := "1735689600\tls -la\n1735689605\tgit status\n"
-	if err := os.WriteFile(filepath.Join(work, remoteHistoryFileName), []byte(log), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(work, remote.HistoryFileName), []byte(log), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sess, err := newSession("hist-run", "hist", "/repo/h", "none", "quagent-hist-run", filepath.Join(work, "console.sock"))
