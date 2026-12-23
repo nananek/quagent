@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/nananek/quagent/internal/remoterepo"
+)
 
 func TestStripURLCredentials(t *testing.T) {
 	cases := map[string]string{
@@ -14,8 +18,8 @@ func TestStripURLCredentials(t *testing.T) {
 		"https://user:secret@github.com/nananek/q@2.git": "https://github.com/nananek/q@2.git",
 	}
 	for in, want := range cases {
-		if got := stripURLCredentials(in); got != want {
-			t.Errorf("stripURLCredentials(%q) = %q, want %q", in, got, want)
+		if got := remoterepo.StripURLCredentials(in); got != want {
+			t.Errorf("StripURLCredentials(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
