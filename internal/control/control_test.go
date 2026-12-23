@@ -18,6 +18,30 @@ import (
 	"github.com/nananek/quagent/internal/pr"
 )
 
+// TestDescribeMessagesDoNotExposeTimeouts は、/cli の承認結果の文言に
+// 設定可能な時間の値や固定の分数を含めないことを確かめる。
+func TestDescribeMessagesDoNotExposeTimeouts(t *testing.T) {
+	msgs := []string{
+		describeNet(access.Result{Status: access.Denied}).Message,
+		describeNet(access.Result{Status: access.TimedOut}).Message,
+		describeRelaxation(access.Result{Status: access.Denied}).Message,
+		describeRelaxation(access.Result{Status: access.TimedOut}).Message,
+	}
+	for _, msg := range msgs {
+		for _, forbidden := range []string{"10 minutes", "10m0s", "2m0s", "30s", "10 分"} {
+			if strings.Contains(msg, forbidden) {
+				t.Errorf("文言に時間の値 %q が含まれている: %q", forbidden, msg)
+			}
+		}
+	}
+	if denied := describeNet(access.Result{Status: access.Denied}).Message; !strings.Contains(denied, "cooldown") {
+		t.Errorf("拒否文言にクールダウンの案内が無い: %q", denied)
+	}
+	if timedOut := describeNet(access.Result{Status: access.TimedOut}).Message; !strings.Contains(timedOut, "did not respond in time") {
+		t.Errorf("タイムアウト文言が変わっている: %q", timedOut)
+	}
+}
+
 type fakeApplier struct{}
 
 func (fakeApplier) SetGrants([]netns.Grant) error                         { return nil }

@@ -78,6 +78,31 @@ func TestDescribe(t *testing.T) {
 	}
 }
 
+// TestApprovalDescriptionsDoNotExposeTimeouts は、承認まわりの説明文に
+// 設定可能な時間の値や固定の分数を含めないことを確かめる。
+func TestApprovalDescriptionsDoNotExposeTimeouts(t *testing.T) {
+	msgs := []string{
+		describe(access.Result{Status: access.Denied}).Message,
+		describe(access.Result{Status: access.TimedOut}).Message,
+		describeRelaxation(access.Result{Status: access.Denied}).Message,
+		describeRelaxation(access.Result{Status: access.TimedOut}).Message,
+		instructions,
+	}
+	for _, msg := range msgs {
+		for _, forbidden := range []string{"10 minutes", "10m0s", "2m0s", "30s", "10 分"} {
+			if strings.Contains(msg, forbidden) {
+				t.Errorf("文言に時間の値 %q が含まれている: %q", forbidden, msg)
+			}
+		}
+	}
+	if denied := describe(access.Result{Status: access.Denied}).Message; !strings.Contains(denied, "cooldown") {
+		t.Errorf("拒否文言にクールダウンの案内が無い: %q", denied)
+	}
+	if timedOut := describe(access.Result{Status: access.TimedOut}).Message; !strings.Contains(timedOut, "did not respond in time") {
+		t.Errorf("タイムアウト文言が変わっている: %q", timedOut)
+	}
+}
+
 func TestNonNil(t *testing.T) {
 	var nilSlice []string
 	if got := nonNil(nilSlice); got == nil || len(got) != 0 {
@@ -439,7 +464,7 @@ func TestDescribeRelaxation(t *testing.T) {
 	}
 
 	denied := describeRelaxation(access.Result{Status: access.Denied})
-	if strings.Contains(denied.Message, "10 minutes") {
+	if strings.Contains(denied.Message, "cooldown") {
 		t.Errorf("緩和に無いクールダウンを書いている: %q", denied.Message)
 	}
 
@@ -447,7 +472,7 @@ func TestDescribeRelaxation(t *testing.T) {
 	if net := describe(access.Result{Status: access.Pending}); !strings.Contains(net.Message, "wait_network_access") {
 		t.Errorf("接続許可が wait_network_access を案内しない: %q", net.Message)
 	}
-	if net := describe(access.Result{Status: access.Denied}); !strings.Contains(net.Message, "10 minutes") {
+	if net := describe(access.Result{Status: access.Denied}); !strings.Contains(net.Message, "cooldown") {
 		t.Errorf("接続許可のクールダウンが消えた: %q", net.Message)
 	}
 }

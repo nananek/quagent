@@ -334,7 +334,7 @@ func describeWith(r access.Result, requestCmd, waitCmd string, cooldown bool) De
 		}
 	case access.Denied:
 		if cooldown {
-			out.Message = "Denied by the reviewer. These domains cannot be requested again for 10 minutes; find another way or explain to the user."
+			out.Message = "Denied by the reviewer. These domains cannot be requested again until the cooldown ends; find another way or explain to the user."
 		} else {
 			out.Message = "Denied by the reviewer. Find another way or explain to the user."
 		}
@@ -342,10 +342,10 @@ func describeWith(r access.Result, requestCmd, waitCmd string, cooldown bool) De
 		out.Message = fmt.Sprintf("The reviewer has a question instead of a decision. Answer it in the reason of a new %s call.", requestCmd)
 	case access.TimedOut:
 		if cooldown {
-			out.Message = fmt.Sprintf("Denied because the reviewer did not respond within %s (timeout, not an explicit denial). "+
-				"These domains cannot be requested again for %s.", access.DecisionTimeout, access.DenyCooldown)
+			out.Message = "Denied because the reviewer did not respond in time (timeout, not an explicit denial). " +
+				"These domains cannot be requested again until the cooldown ends."
 		} else {
-			out.Message = fmt.Sprintf("Denied because the reviewer did not respond within %s (timeout, not an explicit denial).", access.DecisionTimeout)
+			out.Message = "Denied because the reviewer did not respond in time (timeout, not an explicit denial)."
 		}
 	case access.Pending:
 		out.Message = fmt.Sprintf("Still waiting for the reviewer. Call %s with this request_id to keep waiting.", waitCmd)

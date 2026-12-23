@@ -118,11 +118,26 @@ type client struct {
 	enc *json.Encoder
 }
 
+// Option は Server の構築時オプション。
+type Option func(*Server)
+
+// WithDecisionTimeout は承認待ちタイムアウトを指定する。
+// 設定可能範囲外の値は採用せず既定値を残す。
+func WithDecisionTimeout(d time.Duration) Option {
+	return func(s *Server) {
+		if d >= access.MinDecisionTimeout && d <= access.MaxDecisionTimeout {
+			s.decisionTimeout = d
+		}
+	}
+}
+
 // Server は本体側。申請と DNS の拒否を UI に流し、UI の判断を Manager に渡す。
 type Server struct {
 	m    *access.Manager
 	sock string
 	l    net.Listener
+
+	decisionTimeout time.Duration
 
 	// Quit は UI から終了の指示が来ると閉じる。
 	Quit     chan struct{}
@@ -219,7 +234,7 @@ type dockerRequest struct {
 }
 
 // NewServer は sock で待ち受ける Server を作る。
-func NewServer(m *access.Manager, sock string) (*Server, error) {
+func NewServer(m *access.Manager, sock string, opts ...Option) (*Server, error) {
 	_ = os.Remove(sock)
 	l, err := net.Listen("unix", sock)
 	if err != nil {
@@ -230,8 +245,14 @@ func NewServer(m *access.Manager, sock string) (*Server, error) {
 		return nil, err
 	}
 	s := &Server{m: m, sock: sock, l: l, Quit: make(chan struct{}),
-		clients: map[*client]bool{}, shown: map[int]bool{}, shownRelax: map[int]bool{},
+		decisionTimeout: access.DecisionTimeout,
+		clients:         map[*client]bool{}, shown: map[int]bool{}, shownRelax: map[int]bool{},
 		notified: map[string]bool{}}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(s)
+		}
+	}
 	m.Log = s.Log
 	go s.accept()
 	go s.watch()
@@ -383,10 +404,10 @@ func (s *Server) SetApprovalObserver(o ApprovalObserver) {
 	pendingRelax := s.m.PendingRelaxations()
 	var msgs []Msg
 	for _, r := range pending {
-		msgs = append(msgs, requestMsg(r))
+		msgs = append(msgs, s.requestMsg(r))
 	}
 	for _, r := range pendingRelax {
-		msgs = append(msgs, relaxRequestMsg(r))
+		msgs = append(msgs, s.relaxRequestMsg(r))
 	}
 	s.mu.Lock()
 	s.observer = o
@@ -402,17 +423,17 @@ func (s *Server) SetApprovalObserver(o ApprovalObserver) {
 	s.mu.Unlock()
 	s.prMu.Lock()
 	for _, r := range s.prPending {
-		msgs = append(msgs, prRequestMsg(r))
+		msgs = append(msgs, s.prRequestMsg(r))
 	}
 	s.prMu.Unlock()
 	s.dockerMu.Lock()
 	for _, r := range s.dockerPending {
-		msgs = append(msgs, dockerRequestMsg(r))
+		msgs = append(msgs, s.dockerRequestMsg(r))
 	}
 	s.dockerMu.Unlock()
 	s.batchMu.Lock()
 	for _, r := range s.batchPending {
-		msgs = append(msgs, batchRequestMsg(r))
+		msgs = append(msgs, s.batchRequestMsg(r))
 	}
 	s.batchMu.Unlock()
 	for _, m := range msgs {
@@ -540,40 +561,40 @@ func (s *Server) register(cl *client) {
 	}
 	s.backlog = nil
 	for _, r := range s.m.Pending() {
-		_ = s.send(cl, requestMsg(r))
+		_ = s.send(cl, s.requestMsg(r))
 	}
 	for _, r := range s.m.PendingRelaxations() {
-		_ = s.send(cl, relaxRequestMsg(r))
+		_ = s.send(cl, s.relaxRequestMsg(r))
 	}
 	if s.clip.pending != nil {
 		_ = s.send(cl, clipMsg(s.clip.pending))
 	}
 	s.prMu.Lock()
 	for _, r := range s.prPending {
-		_ = s.send(cl, prRequestMsg(r))
+		_ = s.send(cl, s.prRequestMsg(r))
 	}
 	s.prMu.Unlock()
 	s.dockerMu.Lock()
 	for _, r := range s.dockerPending {
-		_ = s.send(cl, dockerRequestMsg(r))
+		_ = s.send(cl, s.dockerRequestMsg(r))
 	}
 	s.dockerMu.Unlock()
 	s.batchMu.Lock()
 	for _, r := range s.batchPending {
-		_ = s.send(cl, batchRequestMsg(r))
+		_ = s.send(cl, s.batchRequestMsg(r))
 	}
 	s.batchMu.Unlock()
 	s.clients[cl] = true
 }
 
-func requestMsg(r *access.Request) Msg {
-	deadline := r.Created.Add(access.DecisionTimeout)
+func (s *Server) requestMsg(r *access.Request) Msg {
+	deadline := r.Created.Add(s.decisionTimeout)
 	return Msg{Type: "request", ID: r.ID, Domains: r.Domains, Reason: r.Reason,
 		Deadline: deadline.Format("15:04:05"), DeadlineUnix: deadline.Unix()}
 }
 
-func relaxRequestMsg(r *access.RelaxRequest) Msg {
-	deadline := r.Created.Add(access.DecisionTimeout)
+func (s *Server) relaxRequestMsg(r *access.RelaxRequest) Msg {
+	deadline := r.Created.Add(s.decisionTimeout)
 	return Msg{Type: "relaxrequest", ID: r.ID,
 		RelaxHost:    r.Relaxation.Host,
 		RelaxHeaders: r.Relaxation.Headers,
@@ -594,9 +615,9 @@ func (s *Server) AskPR(info PRInfo) error {
 	s.prPending = append(s.prPending, req)
 	s.prMu.Unlock()
 	s.notifyApproval("prrequest", req.id)
-	s.broadcast(prRequestMsg(req))
+	s.broadcast(s.prRequestMsg(req))
 
-	t := time.NewTimer(access.DecisionTimeout)
+	t := time.NewTimer(s.decisionTimeout)
 	defer t.Stop()
 	select {
 	case <-req.done:
@@ -611,7 +632,7 @@ func (s *Server) AskPR(info PRInfo) error {
 		return nil
 	}
 	if req.status == access.TimedOut {
-		return fmt.Errorf("%s 以内に承認されなかったので PR を作らなかった", access.DecisionTimeout)
+		return fmt.Errorf("時間切れで承認されなかったので PR を作らなかった")
 	}
 	return fmt.Errorf("PR の作成は承認されなかった")
 }
@@ -641,8 +662,8 @@ func (s *Server) settlePR(id int, status access.Status) bool {
 	return true
 }
 
-func prRequestMsg(r *prRequest) Msg {
-	deadline := r.created.Add(access.DecisionTimeout)
+func (s *Server) prRequestMsg(r *prRequest) Msg {
+	deadline := r.created.Add(s.decisionTimeout)
 	return Msg{Type: "prrequest", ID: r.id, Repo: r.info.Repo, Branch: r.info.Branch, Base: r.info.Base,
 		Title: r.info.Title, Body: r.info.Body, Draft: r.info.Draft,
 		Deadline: deadline.Format("15:04:05"), DeadlineUnix: deadline.Unix()}
@@ -657,9 +678,9 @@ func (s *Server) AskDockerDownload(info DockerImageInfo) error {
 	s.dockerPending = append(s.dockerPending, req)
 	s.dockerMu.Unlock()
 	s.notifyApproval("dockerrequest", req.id)
-	s.broadcast(dockerRequestMsg(req))
+	s.broadcast(s.dockerRequestMsg(req))
 
-	t := time.NewTimer(access.DecisionTimeout)
+	t := time.NewTimer(s.decisionTimeout)
 	defer t.Stop()
 	select {
 	case <-req.done:
@@ -674,7 +695,7 @@ func (s *Server) AskDockerDownload(info DockerImageInfo) error {
 		return nil
 	}
 	if req.status == access.TimedOut {
-		return fmt.Errorf("%s 以内に承認されなかったので Docker イメージを取得しなかった", access.DecisionTimeout)
+		return fmt.Errorf("時間切れで承認されなかったので Docker イメージを取得しなかった")
 	}
 	return fmt.Errorf("Docker イメージの取得は承認されなかった")
 }
@@ -704,8 +725,8 @@ func (s *Server) settleDocker(id int, status access.Status) bool {
 	return true
 }
 
-func dockerRequestMsg(r *dockerRequest) Msg {
-	deadline := r.created.Add(access.DecisionTimeout)
+func (s *Server) dockerRequestMsg(r *dockerRequest) Msg {
+	deadline := r.created.Add(s.decisionTimeout)
 	return Msg{
 		Type:             "dockerrequest",
 		ID:               r.id,
@@ -781,7 +802,7 @@ func (s *Server) askBatchMetadata(info BatchDownloadInfo) (access.Kind, error) {
 	s.batchPending = append(s.batchPending, req)
 	s.batchMu.Unlock()
 	s.notifyApproval("batchrequest", req.id)
-	s.broadcast(batchRequestMsg(req))
+	s.broadcast(s.batchRequestMsg(req))
 
 	if _, err := s.waitBatch(req, false); err != nil {
 		return "", err
@@ -793,7 +814,7 @@ func (s *Server) askBatchMetadata(info BatchDownloadInfo) (access.Kind, error) {
 // タイマーと終了処理に任せる。
 func (s *Server) waitBatch(req *batchRequest, merged bool) (access.Kind, error) {
 	if !merged {
-		t := time.NewTimer(access.DecisionTimeout)
+		t := time.NewTimer(s.decisionTimeout)
 		defer t.Stop()
 		select {
 		case <-req.done:
@@ -816,9 +837,9 @@ func (s *Server) waitBatch(req *batchRequest, merged bool) (access.Kind, error) 
 	}
 	if req.status == access.TimedOut {
 		if req.metadata {
-			return "", fmt.Errorf("%s 以内に承認されなかったのでメタデータを参照しなかった", access.DecisionTimeout)
+			return "", fmt.Errorf("時間切れで承認されなかったのでメタデータを参照しなかった")
 		}
-		return "", fmt.Errorf("%s 以内に承認されなかったのでパッケージを取得しなかった", access.DecisionTimeout)
+		return "", fmt.Errorf("時間切れで承認されなかったのでパッケージを取得しなかった")
 	}
 	if req.metadata {
 		return "", fmt.Errorf("メタデータの参照は承認されなかった")
@@ -842,13 +863,13 @@ func (s *Server) addOrMergeBatch(info BatchDownloadInfo) (req *batchRequest, msg
 		r.info.Items = appendDedupBatchItems(r.info.Items, info.Items)
 		r.info.Ecosystem = batchEcosystems(r.info.Items, r.info.Ecosystem)
 		r.revision++
-		return r, batchRequestMsg(r), true
+		return r, s.batchRequestMsg(r), true
 	}
 	s.batchNextID++
 	req = &batchRequest{info: info, created: time.Now(), done: make(chan struct{}), revision: 1}
 	req.id = s.batchNextID
 	s.batchPending = append(s.batchPending, req)
-	return req, batchRequestMsg(req), false
+	return req, s.batchRequestMsg(req), false
 }
 
 // normalizeBatchItems は項目のエコシステムを補い、重複を落とす。
@@ -938,8 +959,8 @@ func (s *Server) settleBatch(id int, status access.Status, kind access.Kind, rev
 	return true
 }
 
-func batchRequestMsg(r *batchRequest) Msg {
-	deadline := r.created.Add(access.DecisionTimeout)
+func (s *Server) batchRequestMsg(r *batchRequest) Msg {
+	deadline := r.created.Add(s.decisionTimeout)
 	return Msg{
 		Type:           "batchrequest",
 		ID:             r.id,
@@ -972,7 +993,7 @@ func (s *Server) watch() {
 			s.mu.Unlock()
 			if isNew {
 				s.notifyApproval("request", r.ID)
-				s.broadcast(requestMsg(r))
+				s.broadcast(s.requestMsg(r))
 			}
 		}
 		s.mu.Lock()
@@ -1002,7 +1023,7 @@ func (s *Server) watch() {
 			s.mu.Unlock()
 			if isNew {
 				s.notifyApproval("relaxrequest", r.ID)
-				s.broadcast(relaxRequestMsg(r))
+				s.broadcast(s.relaxRequestMsg(r))
 			}
 		}
 		s.mu.Lock()

@@ -47,6 +47,9 @@ type Config struct {
 	// 設定 (LLM 認証プロキシは対象外。プロバイダごとに必要なヘッダがあるため)。
 	// 有効にすると HTTPS を終端して平文に戻す (使い捨て CA を使う)。未指定なら何もしない。
 	HeaderPolicy *headerpolicy.Policy `json:"header_policy,omitempty"`
+	// Approval は承認待ちのタイムアウトと、拒否・タイムアウト後の再申請禁止期間の設定。
+	// 未指定なら既定 (どちらも 10 分)。
+	Approval *ApprovalPolicy `json:"approval,omitempty"`
 	// ContentGuard は秘密情報・認証情報の漏洩防止 (DLP) 検査の設定。
 	// 未指定なら既定で有効。
 	ContentGuard *ContentGuardPolicy `json:"content_guard,omitempty"`
@@ -732,6 +735,9 @@ func (c *Config) validate() error {
 		return err
 	}
 	if err := c.Discord.validate(); err != nil {
+		return err
+	}
+	if err := c.Approval.validate(); err != nil {
 		return err
 	}
 	return nil

@@ -33,7 +33,7 @@ func TestHelpPrintsSkill(t *testing.T) {
 	if err := Run([]string{"help"}, o); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"quagent net request", "quagent net release", "quagent header request", "quagent pr create", "status=question", "10 分"} {
+	for _, want := range []string{"quagent net request", "quagent net release", "quagent header request", "quagent pr create", "status=question", "応答なし"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("skill に %q が無い", want)
 		}
