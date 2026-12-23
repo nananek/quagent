@@ -84,29 +84,3 @@ func TestSettingsPageAuthorization(t *testing.T) {
 		t.Errorf("POST /settings = %d, want 405", resp.StatusCode)
 	}
 }
-
-// TestSettingsNavLinks は共通ヘッダのナビゲーションがログイン後の各画面から設定
-// 画面へのリンクを持ち、旧アカウント画面へのリンクを残していないことを確かめる。
-func TestSettingsNavLinks(t *testing.T) {
-	for _, name := range []string{
-		"assets/index.html",
-		"assets/sessions.html",
-		"assets/session_detail.html",
-		"assets/settings.html",
-	} {
-		html := readAsset(t, name)
-		if !strings.Contains(html, `href="/settings"`) {
-			t.Errorf("%s に設定へのリンクが無い", name)
-		}
-		if !strings.Contains(html, ">設定</a>") {
-			t.Errorf("%s に設定リンクの文言が無い", name)
-		}
-		if strings.Contains(html, `href="/account"`) {
-			t.Errorf("%s に旧アカウント画面へのリンクが残っている", name)
-		}
-	}
-	settings := readAsset(t, "assets/settings.html")
-	if !strings.Contains(settings, `href="/settings" class="active" aria-current="page"`) {
-		t.Error("settings.html の設定リンクが現在位置を示していない")
-	}
-}

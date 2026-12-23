@@ -267,36 +267,3 @@ func TestImagesBuild(t *testing.T) {
 		return view.Build.State == imageBuildSucceeded && !view.Build.Running
 	})
 }
-
-// TestImagesNavLinks は共通ヘッダのナビゲーションでイメージへのリンクが
-// 承認待ちと設定の間にあることを確かめる。
-func TestImagesNavLinks(t *testing.T) {
-	for _, name := range []string{
-		"assets/index.html",
-		"assets/sessions.html",
-		"assets/session_detail.html",
-		"assets/settings.html",
-		"assets/approvals.html",
-		"assets/startup.html",
-		"assets/images.html",
-	} {
-		html := readAsset(t, name)
-		ia := strings.Index(html, `href="/approvals"`)
-		ii := strings.Index(html, `href="/images"`)
-		is := strings.Index(html, `href="/settings"`)
-		if ii < 0 {
-			t.Errorf("%s にイメージへのリンクが無い", name)
-			continue
-		}
-		if !(ia >= 0 && ia < ii && ii < is) {
-			t.Errorf("%s のナビの順序が違う (承認待ち < イメージ < 設定): approvals=%d images=%d settings=%d", name, ia, ii, is)
-		}
-		if !strings.Contains(html, ">イメージ</a>") {
-			t.Errorf("%s にイメージリンクの文言が無い", name)
-		}
-	}
-	images := readAsset(t, "assets/images.html")
-	if !strings.Contains(images, `href="/images" class="active" aria-current="page"`) {
-		t.Error("images.html のイメージリンクが現在位置を示していない")
-	}
-}

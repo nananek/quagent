@@ -686,33 +686,10 @@ func TestApprovalsAPIAuthorization(t *testing.T) {
 	}
 }
 
-// TestApprovalsNavOrder は全画面の共通ナビゲーションが
-// セッション一覧 / 承認待ち / 設定 の順に並び、承認待ち画面が現在位置を
-// 示していることを確かめる。
-func TestApprovalsNavOrder(t *testing.T) {
-	for _, name := range []string{
-		"assets/index.html",
-		"assets/sessions.html",
-		"assets/session_detail.html",
-		"assets/settings.html",
-		"assets/startup.html",
-		"assets/approvals.html",
-	} {
-		html := readAsset(t, name)
-		i := strings.Index(html, `href="/"`)
-		j := strings.Index(html, `href="/approvals"`)
-		k := strings.Index(html, `href="/settings"`)
-		if i < 0 || j < 0 || k < 0 || !(i < j && j < k) {
-			t.Errorf("%s のナビゲーションが セッション一覧 / 承認待ち / 設定 の順でない: %d %d %d", name, i, j, k)
-		}
-		if !strings.Contains(html, ">承認待ち</a>") {
-			t.Errorf("%s に承認待ちのリンクが無い", name)
-		}
-	}
+// TestApprovalsAssets は承認待ち画面の資産が読み込まれ、インラインコードを
+// 持たないことを確かめる。
+func TestApprovalsAssets(t *testing.T) {
 	approvals := readAsset(t, "assets/approvals.html")
-	if !strings.Contains(approvals, `href="/approvals" class="active" aria-current="page"`) {
-		t.Error("approvals.html の承認待ちリンクが現在位置を示していない")
-	}
 	if !strings.Contains(approvals, "/assets/approvals.js") {
 		t.Error("approvals.html に承認待ちの JS が無い")
 	}

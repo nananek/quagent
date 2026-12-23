@@ -12,14 +12,7 @@
 <body data-session="{{.ID}}" data-screen="terminal">
 <header>
   <span class="hub-brand" title="この hub のホスト名">{{.Host}}</span>
-  <nav class="hub-nav" aria-label="画面の導線">
-    <a href="/">セッション一覧</a>
-    <a href="/approvals">承認待ち</a>
-        <a href="/resources">リソース</a>
-        <a href="/images">イメージ</a>
-    <a href="/settings">設定</a>
-    <span class="nav-current" aria-current="page">端末</span>
-  </nav>
+{{template "hub-nav" "index"}}
   <span id="conn" class="conn">接続中…</span>
   <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
 </header>
@@ -37,14 +30,7 @@
     <div id="terminal" aria-label="エージェントの端末"></div>
   </section>
   <aside id="approvals">
-    <div id="tabs" role="tablist">
-      <button type="button" role="tab" class="tab active" data-tab="pending" aria-selected="true">承認待ち<span class="badge" id="badge-pending"></span></button>
-      <button type="button" role="tab" class="tab" data-tab="logs" aria-selected="false">ログ<span class="badge" id="badge-logs"></span></button>
-      <button type="button" role="tab" class="tab" data-tab="history" aria-selected="false">履歴<span class="badge" id="badge-history"></span></button>
-    </div>
-    <div id="approval-list" class="panel"><p class="reason">承認待ちはありません。</p></div>
-    <div id="log-list" class="panel" hidden></div>
-    <div id="history-list" class="panel" hidden></div>
+{{template "approval-panels"}}
   </aside>
 </main>
 <dialog id="session-details-dialog" class="confirm-dialog details-dialog" aria-labelledby="session-details-title">
@@ -80,16 +66,7 @@
     <button type="button" id="session-details-close">閉じる</button>
   </div>
 </dialog>
-<dialog id="terminate-dialog" class="confirm-dialog" aria-labelledby="terminate-title">
-  <h2 id="terminate-title">エージェントを終了しますか？</h2>
-  <p id="terminate-message" class="reason"></p>
-  <p class="reason">終了すると VM も停止し、このセッションは登録から外れます。</p>
-  <p id="terminate-dialog-status" class="login-status" role="status" aria-live="polite"></p>
-  <div class="dialog-actions">
-    <button type="button" id="terminate-cancel">キャンセル</button>
-    <button type="button" id="terminate-confirm" class="danger">終了する</button>
-  </div>
-</dialog>
+{{template "terminate-dialog"}}
 <script src="/assets/xterm.js"></script>
 <script src="/assets/addon-fit.js"></script>
 <script src="/assets/app.js"></script>

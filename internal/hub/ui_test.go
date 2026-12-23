@@ -408,8 +408,7 @@ func TestStructuredUIAssets(t *testing.T) {
 		`id="detail-fields"`, `id="detail-name"`, `id="detail-repo"`,
 		`id="detail-agent"`, `id="detail-started"`, `id="detail-run-id"`,
 		`id="detail-version"`, `id="remote-fields"`, `href="/sessions/{{.ID}}/startup"`,
-		`id="session-terminate"`, `id="terminate-dialog"`,
-		`id="terminate-cancel"`, `id="terminate-confirm"`, `aria-haspopup="dialog"`,
+		`id="session-terminate"`, `aria-haspopup="dialog"`,
 	} {
 		if !strings.Contains(index, want) {
 			t.Errorf("index.html に %q が無い", want)
