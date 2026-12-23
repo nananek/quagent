@@ -256,15 +256,8 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOperator(w, r) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxLaunchBodyBytes)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
 	var req launchRequest
-	if err := dec.Decode(&req); err != nil {
-		http.Error(w, "リクエストを読めない", http.StatusBadRequest)
-		return
-	}
-	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+	if err := decodeJSONBody(w, r, maxLaunchBodyBytes, &req); err != nil {
 		http.Error(w, "リクエストを読めない", http.StatusBadRequest)
 		return
 	}

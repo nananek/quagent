@@ -2,7 +2,6 @@ package hub
 
 import (
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"net/http"
 )
@@ -74,11 +73,10 @@ func (s *Server) handlePasskeyDelete(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOperator(w, r) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxPasskeyAPIBody)
 	var req struct {
 		ID string `json:"id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, maxPasskeyAPIBody, &req); err != nil {
 		http.Error(w, "リクエストを読めない", http.StatusBadRequest)
 		return
 	}
@@ -115,12 +113,11 @@ func (s *Server) handlePasskeyRename(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOperator(w, r) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxPasskeyAPIBody)
 	var req struct {
 		ID   string `json:"id"`
 		Name string `json:"name"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, maxPasskeyAPIBody, &req); err != nil {
 		http.Error(w, "リクエストを読めない", http.StatusBadRequest)
 		return
 	}

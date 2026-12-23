@@ -235,11 +235,8 @@ func (s *Server) handleImageBuild(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOperator(w, r) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxImageAPIBody)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
 	var req imageBuildReq
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, maxImageAPIBody, &req); err != nil {
 		http.Error(w, "リクエストを読めない", http.StatusBadRequest)
 		return
 	}
@@ -293,11 +290,8 @@ func (s *Server) handleImageRemove(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOperator(w, r) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxImageAPIBody)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
 	var req imageRemoveReq
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, maxImageAPIBody, &req); err != nil {
 		http.Error(w, "リクエストを読めない", http.StatusBadRequest)
 		return
 	}
