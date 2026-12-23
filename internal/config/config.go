@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/nananek/quagent/internal/headerpolicy"
+	"github.com/nananek/quagent/internal/homepath"
 	"github.com/nananek/quagent/internal/paths"
 	"github.com/nananek/quagent/internal/sandbox"
 )
@@ -1000,13 +1001,7 @@ func (c *Config) ExternalTools() ([]ExternalTool, error) {
 	return out, nil
 }
 
-func expandHome(p string) string {
-	if rest, ok := strings.CutPrefix(p, "~/"); ok {
-		home, _ := os.UserHomeDir()
-		return filepath.Join(home, rest)
-	}
-	return p
-}
+func expandHome(p string) string { return homepath.ExpandHome(p) }
 
 // RemoteReposPolicy はリモートリポジトリから VM をスポーンする設定。
 // ホストが clone してよい remote を allowed_hosts で制限し、urls に並べた

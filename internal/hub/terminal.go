@@ -3,17 +3,17 @@ package hub
 import (
 	"bufio"
 	"bytes"
-	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nananek/quagent/internal/randutil"
 )
 
 // tmuxBinary は control mode に使う tmux。テストで差し替える。
@@ -170,7 +170,7 @@ func (c *controlClient) run(cmd string) ([]string, error) {
 	}
 	// 前のコマンドの残りの返答を捨てる。
 	drain(c.replies)
-	marker := "quagent-reply-" + randomHex(8)
+	marker := "quagent-reply-" + randutil.RandomHex(8)
 	full := cmd + " ; display-message -p '" + marker + "'"
 	if _, err := io.WriteString(c.stdin, full+"\n"); err != nil {
 		return nil, err
@@ -264,7 +264,7 @@ func (c *controlClient) Paste(data []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	name := "quagent-paste-" + randomHex(8)
+	name := "quagent-paste-" + randutil.RandomHex(8)
 	// load-buffer / paste-buffer は成功時に何も出力しない。返答が空でなければ
 	// tmux のエラーなので、その内容をエラーとして返す。
 	if out, err := c.run(fmt.Sprintf("load-buffer -b %s %s", quote(name), quote(path))); err != nil {
@@ -428,14 +428,6 @@ func drain[T any](ch chan T) {
 			return
 		}
 	}
-}
-
-func randomHex(n int) string {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		return strconv.FormatInt(time.Now().UnixNano(), 16)
-	}
-	return hex.EncodeToString(b)
 }
 
 // quote は tmux のコマンド引数として安全なよう単一引用符で囲む。

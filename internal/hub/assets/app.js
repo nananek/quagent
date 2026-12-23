@@ -3,6 +3,7 @@
 "use strict";
 
 (function () {
+  const { el, errorBody, formatDateTime, postJSON } = window.quagentUI;
   const enc = new TextEncoder();
   let consoleWS = null;
   let termWS = null;
@@ -121,20 +122,6 @@
   // ログイン済みの運用者が、この端末のパスキーを一覧・追加・名前変更・削除する。
   // begin の応答変換と finish の本文組み立てはログイン側と共有する
   // passkey.js (window.quagentPasskey) を使う。
-  function errorBody(res) {
-    return res.text().then((text) => {
-      const t = String(text || "").trim();
-      return t.length > 300 ? t.slice(0, 300) + "…" : t;
-    }).catch(() => "");
-  }
-
-  function formatPasskeyTime(v) {
-    if (!v) return "—";
-    const d = new Date(v);
-    if (isNaN(d.getTime())) return String(v);
-    return d.toLocaleString("ja-JP", { hour12: false });
-  }
-
   function initPasskeyRegister() {
     const panel = document.getElementById("passkey-panel");
     if (!panel) return;
@@ -158,12 +145,6 @@
       if (!errorEl) return;
       errorEl.textContent = text || "";
       errorEl.hidden = !text;
-    }
-    function el(tag, cls, text) {
-      const n = document.createElement(tag);
-      if (cls) n.className = cls;
-      if (text !== undefined) n.textContent = text;
-      return n;
     }
 
     // 削除は一覧の行に常時表示しない。行の「操作」を開いて「削除…」を選び、
@@ -278,8 +259,8 @@
       head.appendChild(toggleBtn);
       li.appendChild(head);
       const meta = el("div", "passkey-meta");
-      meta.appendChild(el("span", null, "登録: " + formatPasskeyTime(item.created_at)));
-      meta.appendChild(el("span", null, "最終使用: " + (item.last_used_at ? formatPasskeyTime(item.last_used_at) : "まだ使われていません")));
+      meta.appendChild(el("span", null, "登録: " + formatDateTime(item.created_at)));
+      meta.appendChild(el("span", null, "最終使用: " + (item.last_used_at ? formatDateTime(item.last_used_at) : "まだ使われていません")));
       if (item.transports && item.transports.length) {
         meta.appendChild(el("span", null, "transports: " + item.transports.join(", ")));
       }
@@ -370,12 +351,7 @@
           return;
         }
         setStatus("パスキーを保存しています…", true);
-        const finish = await fetch("/api/webauthn/register/finish", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(passkey.encodeAttestation(cred)),
-        });
+        const finish = await postJSON("/api/webauthn/register/finish", passkey.encodeAttestation(cred));
         if (finish.ok) {
           setStatus("パスキーを登録しました。次回からパスキーでログインできます。", true);
           await loadPasskeys();
@@ -400,13 +376,6 @@
   initPasskeyRegister();
 
   // --- セッション詳細と終了操作 ---
-  function formatDetailTime(v) {
-    if (!v) return "—";
-    const d = new Date(v);
-    if (isNaN(d.getTime())) return String(v);
-    return d.toLocaleString("ja-JP", { hour12: false });
-  }
-
   function stateLabel(state) {
     return state === "terminating" ? "終了処理中" : "実行中";
   }
@@ -442,7 +411,7 @@
     set("detail-repo", data.repo);
     set("detail-agent", data.agent === "none" ? "none (自動起動しない)" : data.agent);
     set("detail-remote", data.remote_login === "true" ? "有効" : "無効");
-    set("detail-started", formatDetailTime(data.started_at));
+    set("detail-started", formatDateTime(data.started_at));
     set("detail-run-id", data.run_id || data.id);
     set("detail-version",
       "hub " + (data.hub_version || "?") +
@@ -1207,13 +1176,6 @@
   let activeTab = "pending";
   let unreadLogs = 0;
 
-  function el(tag, cls, text) {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text != null) e.textContent = text;
-    return e;
-  }
-
   // --- タブ ---
   const tabButtons = Array.from(document.querySelectorAll("#tabs .tab"));
 
@@ -1748,21 +1710,16 @@
             tools = checkedTools.length > 0 ? checkedTools.join(",") : "none";
           }
           const imageEl = document.getElementById("launch-image");
-          const res = await fetch("/api/launch", {
-            method: "POST",
-            credentials: "same-origin",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              urls: urls,
-              agent: agentEl ? agentEl.value : "",
-              remote: checked("launch-remote"),
-              image: imageEl ? imageEl.value : "",
-              cpus: num("launch-cpus"),
-              mem_mib: num("launch-mem"),
-              tools: tools,
-              nested_virt: checked("launch-nested"),
-              pr_approval_off: !checked("launch-pr-approval"),
-            }),
+          const res = await postJSON("/api/launch", {
+            urls: urls,
+            agent: agentEl ? agentEl.value : "",
+            remote: checked("launch-remote"),
+            image: imageEl ? imageEl.value : "",
+            cpus: num("launch-cpus"),
+            mem_mib: num("launch-mem"),
+            tools: tools,
+            nested_virt: checked("launch-nested"),
+            pr_approval_off: !checked("launch-pr-approval"),
           });
           if (!res.ok) {
             const detail = await errorBody(res);

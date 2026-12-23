@@ -4,20 +4,8 @@
 "use strict";
 
 (function () {
-  function errorBody(res) {
-    return res.text().then((text) => {
-      const t = String(text || "").trim();
-      return t.length > 300 ? t.slice(0, 300) + "…" : t;
-    }).catch(() => "");
-  }
-
-  function formatTime(v) {
-    if (!v) return "—";
-    const d = new Date(v);
-    if (isNaN(d.getTime())) return String(v);
-    return d.toLocaleString("ja-JP", { hour12: false });
-  }
-
+  const ui = window.quagentUI;
+  const { el, errorBody } = ui;
   function initMCPTokens() {
     const panel = document.getElementById("mcp-token-panel");
     if (!panel) return;
@@ -45,12 +33,6 @@
       if (!errorEl) return;
       errorEl.textContent = text || "";
       errorEl.hidden = !text;
-    }
-    function el(tag, cls, text) {
-      const n = document.createElement(tag);
-      if (cls) n.className = cls;
-      if (text !== undefined) n.textContent = text;
-      return n;
     }
 
     // 一度だけ表示する平文を画面から消す。発行し直すときと失効したときに呼ぶ。
@@ -97,12 +79,7 @@
       clearIssued();
       setStatus("MCP トークンを失効しています…", true);
       try {
-        const res = await fetch("/api/mcp-tokens/revoke", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: item.id }),
-        });
+        const res = await ui.postJSON("/api/mcp-tokens/revoke", { id: item.id });
         if (!res.ok) {
           const detail = await errorBody(res);
           setStatus("MCP トークンを失効できませんでした (" + res.status + ")" + (detail ? ": " + detail : ""), false);
@@ -157,8 +134,8 @@
       li.appendChild(head);
       const meta = el("div", "mcp-token-meta");
       meta.appendChild(el("span", null, "識別子: " + (item.prefix || "—")));
-      meta.appendChild(el("span", null, "発行: " + formatTime(item.created_at)));
-      meta.appendChild(el("span", null, "最終使用: " + (item.last_used_at ? formatTime(item.last_used_at) : "まだ使われていません")));
+      meta.appendChild(el("span", null, "発行: " + ui.formatDateTime(item.created_at)));
+      meta.appendChild(el("span", null, "最終使用: " + (item.last_used_at ? ui.formatDateTime(item.last_used_at) : "まだ使われていません")));
       li.appendChild(meta);
       const actions = el("div", "mcp-token-actions");
       const revokeBtn = el("button", "danger", "失効…");
@@ -210,12 +187,7 @@
         issueBtn.disabled = true;
         setStatus("MCP トークンを発行しています…", true);
         try {
-          const res = await fetch("/api/mcp-tokens", {
-            method: "POST",
-            credentials: "same-origin",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name: name }),
-          });
+          const res = await ui.postJSON("/api/mcp-tokens", { name: name });
           if (!res.ok) {
             const detail = await errorBody(res);
             setStatus("MCP トークンを発行できませんでした (" + res.status + ")" + (detail ? ": " + detail : ""), false);

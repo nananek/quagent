@@ -4,6 +4,8 @@
 "use strict";
 
 (function () {
+  const ui = window.quagentUI;
+  const { el } = ui;
   const listEl = document.getElementById("images-list");
   if (!listEl) return;
   const statusEl = document.getElementById("images-status");
@@ -19,30 +21,9 @@
   let pendingRemove = null;
   let buildSeen = false;
 
-  function el(tag, cls, text) {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text != null) e.textContent = text;
-    return e;
-  }
-
   function formatSize(bytes) {
     if (!bytes) return "0 GiB";
     return (bytes / (1024 * 1024 * 1024)).toFixed(1) + " GiB";
-  }
-
-  function formatTime(rfc3339) {
-    const d = new Date(rfc3339);
-    if (isNaN(d.getTime())) return rfc3339 || "";
-    return d.toLocaleString("ja-JP", { hour12: false });
-  }
-
-  async function errorBody(res) {
-    try {
-      return (await res.text()).trim();
-    } catch (e) {
-      return "";
-    }
   }
 
   function showError(text) {
@@ -57,14 +38,9 @@
   }
 
   async function postJSON(path, body) {
-    const res = await fetch(path, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    const res = await ui.postJSON(path, body);
     if (!res.ok) {
-      const detail = await errorBody(res);
+      const detail = await ui.errorBody(res, false);
       throw new Error(detail || ("操作できませんでした (" + res.status + ")"));
     }
     return res;
@@ -122,7 +98,7 @@
       const list = el("ul", "image-list");
       for (const img of recipe.images) {
         const row = el("li", "image-row");
-        const meta = [formatTime(img.built), formatSize(img.size)];
+        const meta = [ui.formatDateTime(img.built, ""), formatSize(img.size)];
         if (img.version) meta.push("版数 " + img.version);
         if (img.firmware) meta.push(img.firmware);
         const label = el("span", "image-meta", img.name + " (" + meta.join(", ") + ")");

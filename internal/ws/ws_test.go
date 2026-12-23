@@ -281,3 +281,29 @@ func TestHeaderHasToken(t *testing.T) {
 		t.Error("誤検知")
 	}
 }
+
+func TestOriginKey(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want string
+		ok   bool
+	}{
+		{"https://example.com", "https://example.com:443", true},
+		{"http://example.com", "http://example.com:80", true},
+		{"HTTP://EXAMPLE.COM", "http://example.com:80", true},
+		{"https://Example.COM:8443", "https://example.com:8443", true},
+		{"http://[::1]:8080", "http://[::1]:8080", true},
+		{"https://example.com/foo", "", false},
+		{"https://example.com/", "", false},
+		{"https://user@example.com", "", false},
+		{"ftp://example.com", "", false},
+		{" https://example.com", "", false},
+		{"", "", false},
+	}
+	for _, tt := range tests {
+		got, ok := OriginKey(tt.raw)
+		if got != tt.want || ok != tt.ok {
+			t.Errorf("OriginKey(%q) = (%q, %v), want (%q, %v)", tt.raw, got, ok, tt.want, tt.ok)
+		}
+	}
+}

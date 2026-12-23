@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/nananek/quagent/internal/atomicfile"
 	"github.com/nananek/quagent/internal/passhash"
 )
 
@@ -159,38 +160,24 @@ func SaveHubOperator(username, passwordHash string) error {
 // writeConfigFileAtomic は設定を 0600 の一時ファイルへ書いてから置き換える。
 // パスワードハッシュを含むため、他のユーザーに読ませない。
 func writeConfigFileAtomic(path string, b []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("設定ディレクトリを作れない (%s): %w", dir, err)
+	err := atomicfile.WriteFile(path, b, 0o600, atomicfile.WriteOptions{
+		DirPerm:     0o700,
+		TempPattern: ".config-*.json",
+	})
+	if err == nil {
+		return nil
 	}
-	f, err := os.CreateTemp(dir, ".config-*.json")
-	if err != nil {
-		return fmt.Errorf("設定の一時ファイルを作れない: %w", err)
+	var ae *atomicfile.Error
+	if errors.As(err, &ae) {
+		switch ae.Op {
+		case atomicfile.OpMkdir:
+			return fmt.Errorf("設定ディレクトリを作れない (%s): %w", filepath.Dir(path), ae.Err)
+		case atomicfile.OpCreateTemp:
+			return fmt.Errorf("設定の一時ファイルを作れない: %w", ae.Err)
+		case atomicfile.OpRename:
+			return fmt.Errorf("設定ファイルを置き換えられない (%s): %w", path, ae.Err)
+		}
+		return ae.Err
 	}
-	tmp := f.Name()
-	cleanup := func() {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-	}
-	if err := f.Chmod(0o600); err != nil {
-		cleanup()
-		return err
-	}
-	if _, err := f.Write(b); err != nil {
-		cleanup()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("設定ファイルを置き換えられない (%s): %w", path, err)
-	}
-	return nil
+	return err
 }

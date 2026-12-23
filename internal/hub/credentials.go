@@ -9,13 +9,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/go-webauthn/webauthn/webauthn"
+
+	"github.com/nananek/quagent/internal/atomicfile"
+	"github.com/nananek/quagent/internal/textutil"
 )
 
 // credentialsVersion は認証情報ファイルの形式の版。
@@ -83,34 +83,19 @@ type credentialStore struct {
 // ストアを作る (最初の登録でファイルを作る)。
 func openCredentialStore(path string) (*credentialStore, error) {
 	s := &credentialStore{path: path, metas: map[string]credentialMeta{}}
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		id, err := newUserHandle()
-		if err != nil {
-			return nil, err
-		}
-		s.userID = id
-		s.name = operatorName
-		s.display = operatorDisplayName
-		return s, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("認証情報ファイルを読めない (%s): %w", path, err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, fmt.Errorf("認証情報ファイルを調べられない (%s): %w", path, err)
-	}
-	// 認証情報は公開鍵だけだが、登録済みの端末を特定できるため他人に読ませない。
-	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		return nil, fmt.Errorf("認証情報ファイルの権限が広すぎる (%04o): 0600 にしてください (%s)", perm, path)
-	}
 	var f credentialsFile
-	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, fmt.Errorf("認証情報ファイルが壊れている (%s): %w", path, err)
-	}
-	if f.Version != credentialsVersion {
-		return nil, fmt.Errorf("認証情報ファイルの版が対応していない (%d): %s", f.Version, path)
+	if err := readJSONStore(path, credentialsVersion, &f, func() int { return f.Version }); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			id, err := newUserHandle()
+			if err != nil {
+				return nil, err
+			}
+			s.userID = id
+			s.name = operatorName
+			s.display = operatorDisplayName
+			return s, nil
+		}
+		return nil, credentialStoreReadError(path, err)
 	}
 	id, err := base64.RawURLEncoding.DecodeString(f.User.ID)
 	if err != nil || len(id) == 0 {
@@ -282,21 +267,7 @@ func (s *credentialStore) deleteCredential(id []byte) error {
 // normalizePasskeyName は運用者が付けるパスキーの名前を整える。制御文字を除き、
 // 前後の空白を落とし、空や長すぎる名前は断る。
 func normalizePasskeyName(name string) (string, error) {
-	var b strings.Builder
-	for _, r := range name {
-		if unicode.IsControl(r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	n := strings.TrimSpace(b.String())
-	if n == "" {
-		return "", errPasskeyNameEmpty
-	}
-	if utf8.RuneCountInString(n) > maxPasskeyNameRunes {
-		return "", errPasskeyNameTooLong
-	}
-	return n, nil
+	return textutil.NormalizeName(name, maxPasskeyNameRunes, errPasskeyNameEmpty, errPasskeyNameTooLong)
 }
 
 // renameCredential は指定した ID のパスキーの名前を変えて保存する。
@@ -388,10 +359,6 @@ func (s *credentialStore) listCredentials() []passkeyInfo {
 
 // saveLocked は現在の内容を 0600 の一時ファイルに書いてから置き換える。
 func (s *credentialStore) saveLocked() error {
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("認証情報の保存先を作れない (%s): %w", dir, err)
-	}
 	b, err := json.MarshalIndent(credentialsFile{
 		Version: credentialsVersion,
 		User: storedOperator{
@@ -406,36 +373,26 @@ func (s *credentialStore) saveLocked() error {
 		return fmt.Errorf("認証情報を JSON にできない: %w", err)
 	}
 	b = append(b, '\n')
-	f, err := os.CreateTemp(dir, ".hub-credentials-*")
-	if err != nil {
-		return fmt.Errorf("認証情報の一時ファイルを作れない: %w", err)
+	err = atomicfile.WriteFile(s.path, b, 0o600, atomicfile.WriteOptions{
+		DirPerm:     0o700,
+		TempPattern: ".hub-credentials-*",
+	})
+	if err == nil {
+		return nil
 	}
-	tmp := f.Name()
-	cleanup := func() {
-		_ = f.Close()
-		_ = os.Remove(tmp)
+	var ae *atomicfile.Error
+	if errors.As(err, &ae) {
+		switch ae.Op {
+		case atomicfile.OpMkdir:
+			return fmt.Errorf("認証情報の保存先を作れない (%s): %w", filepath.Dir(s.path), ae.Err)
+		case atomicfile.OpCreateTemp:
+			return fmt.Errorf("認証情報の一時ファイルを作れない: %w", ae.Err)
+		case atomicfile.OpRename:
+			return fmt.Errorf("認証情報ファイルを置き換えられない (%s): %w", s.path, ae.Err)
+		}
+		return ae.Err
 	}
-	if err := f.Chmod(0o600); err != nil {
-		cleanup()
-		return err
-	}
-	if _, err := f.Write(b); err != nil {
-		cleanup()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("認証情報ファイルを置き換えられない (%s): %w", s.path, err)
-	}
-	return nil
+	return err
 }
 
 // newUserHandle は WebAuthn の user handle (最大 64 バイトの乱数) を作る。

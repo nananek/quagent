@@ -7,6 +7,7 @@ import (
 
 	"github.com/nananek/quagent/internal/access"
 	"github.com/nananek/quagent/internal/console"
+	"github.com/nananek/quagent/internal/textutil"
 )
 
 // BatchItem はバッチ承認される項目 (console.BatchItem のエイリアス)。
@@ -125,13 +126,7 @@ func (b *BatchManager) LogMetadata(ecosystem, name string) {
 }
 
 // truncateRunes はログを埋め尽くさないように文字数で切る。
-func truncateRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n]) + "..."
-}
+func truncateRunes(s string, n int) string { return textutil.TruncateRunes(s, n, "...") }
 
 // IsApproved は指定されたパッケージが承認済みか確認する。この run 中まとめて
 // 許可されたエコシステムなら、パッケージ名を問わず承認済みとして扱う。

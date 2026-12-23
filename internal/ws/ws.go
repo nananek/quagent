@@ -528,21 +528,21 @@ func headerHasToken(v, token string) bool {
 // scheme・ホスト・ポートを正規化して比較する (ポートを無視すると、同一ホストの
 // 別ポートのページから Cookie 付きで接続できてしまう)。
 func originAllowed(origin string, allowed []string) bool {
-	got, ok := originKey(origin)
+	got, ok := OriginKey(origin)
 	if !ok {
 		return false
 	}
 	for _, a := range allowed {
-		if want, ok := originKey(a); ok && got == want {
+		if want, ok := OriginKey(a); ok && got == want {
 			return true
 		}
 	}
 	return false
 }
 
-// originKey は "scheme://host[:port]" を scheme://host:port に正規化する。
+// OriginKey は "scheme://host[:port]" を scheme://host:port に正規化する。
 // 既定ポートを補い、ホストは小文字にする。パスや userinfo は無視しない。
-func originKey(s string) (string, bool) {
+func OriginKey(s string) (string, bool) {
 	u, err := url.Parse(s)
 	if err != nil || u.User != nil || u.Path != "" {
 		return "", false
