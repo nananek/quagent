@@ -2,6 +2,8 @@ package hub
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -879,5 +881,209 @@ func TestMCPLaunchRunQuestion(t *testing.T) {
 	}
 	if fake.calls.Load() != 0 {
 		t.Errorf("質問で差し戻されたのに起動が呼ばれた: %d 回", fake.calls.Load())
+	}
+}
+
+// TestMCPLaunchRunPendingApprovalID は pending の結果に mcp: 形式の
+// approval_id が付き、一覧上の ID と一致することを確かめる。
+func TestMCPLaunchRunPendingApprovalID(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	shortenMCPApprovalWait(t, 10*time.Millisecond)
+	s, token, fake := mcpLaunchTestServer(t)
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	out := mcpStructured(t, callMCPTool(t, session, "launch_run", map[string]any{
+		"urls": []string{"https://github.com/org/repo.git"},
+	}))
+	if out["status"] != mcpStatusPending {
+		t.Fatalf("結果 = %v, want pending", out)
+	}
+	approvalID, _ := out["approval_id"].(string)
+	if !strings.HasPrefix(approvalID, "mcp:") {
+		t.Fatalf("pending の approval_id = %q, want mcp: で始まる", approvalID)
+	}
+	view := waitMCPApproval(t, s)
+	if view.ID != approvalID {
+		t.Fatalf("承認一覧の ID = %q, want %q", view.ID, approvalID)
+	}
+	again := mcpStructured(t, callMCPTool(t, session, "wait_approval", map[string]any{"approval_id": approvalID}))
+	if again["status"] != mcpStatusPending || again["approval_id"] != approvalID {
+		t.Errorf("wait_approval の pending = %v", again)
+	}
+	if fake.calls.Load() != 0 {
+		t.Errorf("保留中なのに起動が呼ばれた: %d 回", fake.calls.Load())
+	}
+	if !s.approvals.decideMCP(approvalID, approvalDecidedByWeb, false) {
+		t.Fatal("拒否の判断が通らない")
+	}
+}
+
+// TestMCPLaunchRunExpired は承認されないまま期限を過ぎた起動が status=expired
+// と approval_id を返し、起動されないことを確かめる。
+func TestMCPLaunchRunExpired(t *testing.T) {
+	shortenMCPTimeout(t, 50*time.Millisecond)
+	shortenMCPApprovalWait(t, 3*time.Second)
+	s, token, fake := mcpLaunchTestServer(t)
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	out := mcpStructured(t, callMCPTool(t, session, "launch_run", map[string]any{
+		"urls": []string{"https://github.com/org/repo.git"},
+	}))
+	if out["status"] != mcpStatusExpired {
+		t.Fatalf("期限切れの結果 = %v, want expired", out)
+	}
+	approvalID, _ := out["approval_id"].(string)
+	if !strings.HasPrefix(approvalID, "mcp:") {
+		t.Errorf("期限切れの approval_id = %q, want mcp: で始まる", approvalID)
+	}
+	if fake.calls.Load() != 0 {
+		t.Errorf("期限切れなのに起動が呼ばれた: %d 回", fake.calls.Load())
+	}
+	if list := s.approvals.list(); len(list) != 0 {
+		t.Errorf("期限切れの依頼が一覧に残っている: %+v", list)
+	}
+	again := mcpStructured(t, callMCPTool(t, session, "wait_approval", map[string]any{"approval_id": approvalID}))
+	if again["status"] != mcpStatusExpired || again["approval_id"] != approvalID {
+		t.Errorf("wait_approval の期限切れ = %v", again)
+	}
+}
+
+// TestMCPLaunchRunSpawnFailure は承認後の実行で子プロセスを起動できないとき、
+// status=error と文言を構造化結果で返すことを確かめる。
+func TestMCPLaunchRunSpawnFailure(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	shortenMCPApprovalWait(t, 5*time.Second)
+	s, token, _ := mcpLaunchTestServer(t)
+	s.cfg.LaunchProcess = func(string, launchOptions) (io.ReadCloser, func() error, error) {
+		return nil, nil, errors.New("boom")
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	result := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result <- callMCPTool(t, session, "launch_run", map[string]any{
+			"urls": []string{"https://github.com/org/repo.git"},
+		})
+	}()
+	view := waitMCPApproval(t, s)
+	if !s.approvals.decideMCP(view.ID, approvalDecidedByWeb, true) {
+		t.Fatal("許可の判断が通らない")
+	}
+	out := mcpStructured(t, <-result)
+	if out["status"] != mcpStatusError || out["error"] != "子プロセスを起動できない" {
+		t.Errorf("起動失敗の結果 = %v, want status=error", out)
+	}
+	if out["launch_id"] != nil {
+		t.Errorf("起動失敗なのに launch_id がある: %v", out)
+	}
+	s.startupMu.Lock()
+	entries := len(s.startups)
+	s.startupMu.Unlock()
+	if entries != 1 {
+		t.Errorf("起動ログの件数 = %d, want 1", entries)
+	}
+}
+
+// TestMCPLaunchRunCapacityError は承認後の実行で同時起動の上限に達していたら、
+// status=error と文言を構造化結果で返すことを確かめる。
+func TestMCPLaunchRunCapacityError(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	shortenMCPApprovalWait(t, 5*time.Second)
+	s, token, fake := mcpLaunchTestServer(t)
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	result := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result <- callMCPTool(t, session, "launch_run", map[string]any{
+			"urls": []string{"https://github.com/org/repo.git"},
+		})
+	}()
+	view := waitMCPApproval(t, s)
+	for i := 0; i < maxPendingLaunches; i++ {
+		if !s.reserveLaunch(fmt.Sprintf("launch-pending-%d", i)) {
+			t.Fatalf("上限前の予約 %d 件目が通らない", i+1)
+		}
+	}
+	if !s.approvals.decideMCP(view.ID, approvalDecidedByWeb, true) {
+		t.Fatal("許可の判断が通らない")
+	}
+	out := mcpStructured(t, <-result)
+	if out["status"] != mcpStatusError || out["error"] != "同時に起動できる件数の上限に達している" {
+		t.Errorf("上限超過の結果 = %v, want status=error", out)
+	}
+	if fake.calls.Load() != 0 {
+		t.Errorf("上限超過なのに起動が呼ばれた: %d 回", fake.calls.Load())
+	}
+}
+
+// TestMCPTerminateSessionSendFailure は承認後の終了で quit を送れないとき、
+// status=error と文言・session_id を構造化結果で返すことを確かめる。
+func TestMCPTerminateSessionSendFailure(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	shortenMCPApprovalWait(t, 5*time.Second)
+	s, token := mcpTestServer(t)
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess.Console = filepath.Join(t.TempDir(), "missing.sock")
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	result := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result <- callMCPTool(t, session, "terminate_session", map[string]any{"id": "r1"})
+	}()
+	view := waitMCPApproval(t, s)
+	if !s.approvals.decideMCP(view.ID, approvalDecidedByWeb, true) {
+		t.Fatal("許可の判断が通らない")
+	}
+	out := mcpStructured(t, <-result)
+	if out["status"] != mcpStatusError || out["error"] != "エージェントを終了できない" || out["session_id"] != "r1" {
+		t.Errorf("終了失敗の結果 = %v, want status=error", out)
+	}
+}
+
+// TestMCPTerminateSessionQuestion は終了依頼に質問で差し戻されたとき、
+// status=question と質問文を返し、quit を送らないことを確かめる。
+func TestMCPTerminateSessionQuestion(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	shortenMCPApprovalWait(t, 5*time.Second)
+	s, token := mcpTestServer(t)
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	ch := fakeConsole(t, sess)
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	result := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result <- callMCPTool(t, session, "terminate_session", map[string]any{"id": "r1"})
+	}()
+	view := waitMCPApproval(t, s)
+	if !s.approvals.questionMCP(view.ID, approvalDecidedByWeb, "本当に終了しますか?") {
+		t.Fatal("質問の決着が通らない")
+	}
+	out := mcpStructured(t, <-result)
+	if out["status"] != mcpStatusQuestion || out["approval_id"] != view.ID ||
+		out["question"] != "本当に終了しますか?" {
+		t.Errorf("質問の結果 = %v", out)
+	}
+	select {
+	case m := <-ch:
+		t.Errorf("質問で差し戻されたのに %+v が送られた", m)
+	case <-time.After(200 * time.Millisecond):
 	}
 }

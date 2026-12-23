@@ -679,39 +679,14 @@ func (s *Server) checkLaunchRequest(req launchRequest) ([]string, []remoterepo.R
 	return urls, refs, nil
 }
 
-// executeLaunch は承認された起動を実行する。handleLaunch の検証より後の手順
-// (launch ID の発行・確保・子プロセスの起動・ログの開始) をなぞる。
-// 承認までの間に設定が変わりうるので、入力は実行時にもう一度確かめる。
+// executeLaunch は承認された起動を実行する。共通実行コアを呼び、結果を
+// MCP の構造化出力へ写す。承認までの間に設定が変わりうるので、コア内で
+// 入力は実行時にもう一度確かめられる。
 func (s *Server) executeLaunch(req launchRequest) map[string]any {
-	urls, refs, err := s.checkLaunchRequest(req)
+	launchID, err := s.startLaunch(req)
 	if err != nil {
 		return map[string]any{"status": mcpStatusError, "error": err.Error()}
 	}
-	launchID, err := newLaunchID()
-	if err != nil {
-		return map[string]any{"status": mcpStatusError, "error": "launch ID を発行できない"}
-	}
-	if !s.reserveLaunch(launchID) {
-		return map[string]any{"status": mcpStatusError, "error": "同時に起動できる件数の上限に達している"}
-	}
-	s.BeginStartupLog(launchID, launchDisplayName(refs[0], launchID))
-	s.noteLaunchImage(launchID, req.Image)
-	opts := launchOptions{
-		URLs: urls, Agent: req.Agent, Remote: req.Remote, Branch: req.Branch, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
-		Tools: req.Tools, WithTools: req.WithTools, WithoutTools: req.WithoutTools,
-		Allow: req.Allow, LocalHead: req.LocalHead,
-		NestedVirt: req.NestedVirt, PRApprovalOff: req.PRApprovalOff,
-	}
-	output, wait, err := s.launchProcess()(launchID, opts)
-	if err != nil || output == nil || wait == nil {
-		if output != nil {
-			_ = output.Close()
-		}
-		s.failLaunch(launchID, "子プロセスを起動できなかった")
-		s.logf("起動に失敗した (%s)", launchID)
-		return map[string]any{"status": mcpStatusError, "error": "子プロセスを起動できない"}
-	}
-	go s.streamLaunch(launchID, output, wait)
 	return map[string]any{
 		"status":      mcpStatusStarted,
 		"launch_id":   launchID,
@@ -720,22 +695,19 @@ func (s *Server) executeLaunch(req launchRequest) map[string]any {
 }
 
 // executeTerminate は承認されたセッション終了を実行する。実行時にセッションを
-// 引き直し、既に終わっていれば already_finished を返す。終了の送り方は
-// handleSessionTerminate と同じ terminateSession (run の承認コンソールへ quit)。
+// 引き直し、既に終わっていれば already_finished を返す。
 func (s *Server) executeTerminate(sessionID string) map[string]any {
 	sess, ok := s.reg.get(sessionID)
 	if !ok {
 		return map[string]any{"status": mcpStatusFinished, "session_id": sessionID}
 	}
-	// 既に終了要求済みなら quit を送り直さず、結果だけ返す。
-	if sess.MarkTerminating() {
-		if err := terminateSession(sess); err != nil {
-			sess.ClearTerminating()
-			s.logf("セッションを終了できない (%s): %v", sess.Name, err)
-			return map[string]any{
-				"status": mcpStatusError, "error": "エージェントを終了できない", "session_id": sessionID,
-			}
+	sent, err := s.requestTerminate(sess)
+	if err != nil {
+		return map[string]any{
+			"status": mcpStatusError, "error": "エージェントを終了できない", "session_id": sessionID,
 		}
+	}
+	if sent {
 		s.logf("セッションの終了を要求 (MCP): %s", sess.Name)
 	}
 	return map[string]any{"status": mcpStatusTerminated, "session_id": sessionID}
