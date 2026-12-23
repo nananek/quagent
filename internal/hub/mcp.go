@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/nananek/quagent/internal/remoterepo"
 )
 
 // hub の MCP エンドポイント (/mcp)。
@@ -552,14 +553,14 @@ func (s *Server) launchProcess() func(string, launchOptions) (io.ReadCloser, fun
 
 // launchApprovalSummary は承認画面に出す起動の概要を作る。URL は資格情報を
 // 含まない正規化済みのホストとパスだけを使う。
-func launchApprovalSummary(refs []remoteRepoRef, agent string) string {
+func launchApprovalSummary(refs []remoterepo.Ref, agent string) string {
 	parts := make([]string, 0, len(refs))
 	for _, ref := range refs {
-		if ref.scheme == "file" {
-			parts = append(parts, "file://"+ref.filePath)
+		if ref.Scheme == "file" {
+			parts = append(parts, "file://"+ref.FilePath)
 			continue
 		}
-		parts = append(parts, ref.hostKey+"/"+ref.path)
+		parts = append(parts, ref.HostKey+"/"+ref.Path)
 	}
 	name := agent
 	if name == "" {
@@ -603,7 +604,7 @@ func validateLaunchFields(req launchRequest) error {
 	if req.Image != "" && !validLaunchAgent(req.Image) {
 		return errors.New("image の値が不正")
 	}
-	if req.Branch != "" && !validLaunchBranch(req.Branch) {
+	if req.Branch != "" && remoterepo.ValidateBranch(req.Branch) != nil {
 		return errors.New("branch の値が不正")
 	}
 	if req.CPUs < 0 || req.CPUs > 64 {
@@ -650,7 +651,7 @@ func validateLaunchFields(req launchRequest) error {
 
 // checkLaunchRequest は launch_run の入力を handleLaunch と同じ規則で確かめ、
 // 正規化した URL と照合用の参照を返す。承認を作る前に呼ぶ。
-func (s *Server) checkLaunchRequest(req launchRequest) ([]string, []remoteRepoRef, error) {
+func (s *Server) checkLaunchRequest(req launchRequest) ([]string, []remoterepo.Ref, error) {
 	if err := validateLaunchFields(req); err != nil {
 		return nil, nil, err
 	}
@@ -663,14 +664,14 @@ func (s *Server) checkLaunchRequest(req launchRequest) ([]string, []remoteRepoRe
 		return nil, nil, errors.New("remote_repos.allowed_hosts が空なのでリモートリポジトリを起動できない")
 	}
 	urls := make([]string, 0, len(req.URLs))
-	refs := make([]remoteRepoRef, 0, len(req.URLs))
+	refs := make([]remoterepo.Ref, 0, len(req.URLs))
 	for _, raw := range req.URLs {
 		trimmed, ref, err := validateLaunchURL(raw)
 		if err != nil {
-			return nil, nil, fmt.Errorf("リモート URL が不正: %s: %v", redactRemoteURL(raw), err)
+			return nil, nil, fmt.Errorf("リモート URL が不正: %s: %v", remoterepo.RedactURL(raw), err)
 		}
-		if !remoteRepoAllowed(ref, rules) {
-			return nil, nil, fmt.Errorf("リモート URL は許可されていない: %s", redactRemoteURL(trimmed))
+		if !remoterepo.Allowed(ref, rules) {
+			return nil, nil, fmt.Errorf("リモート URL は許可されていない: %s", remoterepo.RedactURL(trimmed))
 		}
 		urls = append(urls, trimmed)
 		refs = append(refs, ref)

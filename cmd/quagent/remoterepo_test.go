@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/nananek/quagent/internal/config"
+	"github.com/nananek/quagent/internal/remoterepo"
 )
 
 func TestParseRemoteRepoURL(t *testing.T) {
@@ -29,12 +30,12 @@ func TestParseRemoteRepoURL(t *testing.T) {
 		{"git@GitHub.COM.:org/repo", "ssh", "github.com", "org/repo", ""},
 	}
 	for _, tc := range cases {
-		ref, err := parseRemoteRepoURL(tc.raw)
+		ref, err := remoterepo.ParseURL(tc.raw)
 		if err != nil {
 			t.Errorf("%s: %v", tc.raw, err)
 			continue
 		}
-		if ref.scheme != tc.scheme || ref.hostKey != tc.hostKey || ref.path != tc.path || ref.filePath != tc.filePath {
+		if ref.Scheme != tc.scheme || ref.HostKey != tc.hostKey || ref.Path != tc.path || ref.FilePath != tc.filePath {
 			t.Errorf("%s = %+v, want scheme=%s host=%s path=%s file=%s",
 				tc.raw, ref, tc.scheme, tc.hostKey, tc.path, tc.filePath)
 		}
@@ -44,17 +45,17 @@ func TestParseRemoteRepoURL(t *testing.T) {
 func TestParseRemoteRepoURLFile(t *testing.T) {
 	dir := t.TempDir()
 	raw := "file://" + filepath.Join(dir, "repo.git")
-	ref, err := parseRemoteRepoURL(raw)
+	ref, err := remoterepo.ParseURL(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ref.scheme != "file" || ref.filePath != filepath.Join(dir, "repo.git") {
+	if ref.Scheme != "file" || ref.FilePath != filepath.Join(dir, "repo.git") {
 		t.Fatalf("ref = %+v", ref)
 	}
-	if _, err := parseRemoteRepoURL("file://relative/repo.git"); err == nil {
+	if _, err := remoterepo.ParseURL("file://relative/repo.git"); err == nil {
 		t.Fatal("file:// の相対パスが通った")
 	}
-	if _, err := parseRemoteRepoURL("file://user:secret@localhost/tmp/repo.git"); err == nil {
+	if _, err := remoterepo.ParseURL("file://user:secret@localhost/tmp/repo.git"); err == nil {
 		t.Fatal("file:// の userinfo が通った")
 	}
 }
@@ -77,7 +78,7 @@ func TestParseRemoteRepoURLRejectsCredentialsAndBadForms(t *testing.T) {
 		"",
 	}
 	for _, raw := range bad {
-		_, err := parseRemoteRepoURL(raw)
+		_, err := remoterepo.ParseURL(raw)
 		if err == nil {
 			t.Errorf("%q が通った", raw)
 			continue
