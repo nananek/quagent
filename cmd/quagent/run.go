@@ -245,6 +245,8 @@ func run(o runOpts) error {
 	if err != nil {
 		return err
 	}
+	decisionTimeout := cfg.Approval.DecisionTimeoutResolved()
+	denyCooldown := cfg.Approval.DenyCooldownResolved()
 	// ヘッダの制限 (header_policy) は、HTTPS を平文に戻さないと掛けられないので、
 	// 有効なら TLS を終端する (使い捨て CA)。passthrough_https の行き先は終端しない。
 	headersOn := cfg.HeaderPolicy != nil && cfg.HeaderPolicy.Enabled
@@ -866,14 +868,14 @@ runcmd:
 	defer l.Stop()
 
 	// 接続先の申請と承認 (MCP -> Manager -> launcher の nft)
-	mgr, err := access.NewManager(l, access.AlwaysPath())
+	mgr, err := access.NewManager(l, access.AlwaysPath(), access.WithTimeouts(decisionTimeout, denyCooldown))
 	if err != nil {
 		return err
 	}
 	if err := mgr.Preallow(o.Allow); err != nil {
 		return err
 	}
-	con, err := console.NewServer(mgr, filepath.Join(work, "console.sock"))
+	con, err := console.NewServer(mgr, filepath.Join(work, "console.sock"), console.WithDecisionTimeout(decisionTimeout))
 	if err != nil {
 		return err
 	}

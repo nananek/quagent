@@ -1711,7 +1711,8 @@ func TestRequestMsg(t *testing.T) {
 		Reason:  "テスト",
 		Created: created,
 	}
-	msg := requestMsg(r)
+	config := &Server{decisionTimeout: access.DecisionTimeout}
+	msg := config.requestMsg(r)
 	if msg.Type != "request" || msg.ID != 7 || len(msg.Domains) != 2 || msg.Reason != "テスト" {
 		t.Fatalf("requestMsg = %+v", msg)
 	}
@@ -1721,6 +1722,69 @@ func TestRequestMsg(t *testing.T) {
 	}
 	if wantUnix := created.Add(access.DecisionTimeout).Unix(); msg.DeadlineUnix != wantUnix {
 		t.Fatalf("DeadlineUnix = %d, want %d", msg.DeadlineUnix, wantUnix)
+	}
+}
+
+// TestConsoleCustomDecisionTimeout は構築時に渡したタイムアウトがメッセージの
+// 期限と実際の待機タイマーに使われることを確かめる。
+func TestConsoleCustomDecisionTimeout(t *testing.T) {
+	const custom = 2 * time.Minute
+	sock := filepath.Join(t.TempDir(), "console-custom.sock")
+	m, err := access.NewManager(noApply{}, filepath.Join(t.TempDir(), "always.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewServer(m, sock, WithDecisionTimeout(custom))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	if s.decisionTimeout != custom {
+		t.Fatalf("decisionTimeout = %s, want %s", s.decisionTimeout, custom)
+	}
+
+	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	msg := s.requestMsg(&access.Request{ID: 1, Domains: []string{"example.com"}, Reason: "x", Created: created})
+	want := created.Add(custom)
+	if msg.Deadline != want.Format("15:04:05") || msg.DeadlineUnix != want.Unix() {
+		t.Fatalf("Deadline = %q (%d), want %q (%d)", msg.Deadline, msg.DeadlineUnix, want.Format("15:04:05"), want.Unix())
+	}
+
+	// AskPR は既定の 10 分ではなくサーバーの設定値で時間切れになり、
+	// エラーにタイムアウトの数値を出さない (テストでは待ち時間を短縮する)。
+	const fast = 80 * time.Millisecond
+	s.decisionTimeout = fast
+	start := time.Now()
+	err = s.AskPR(PRInfo{Branch: "feat/x", Base: "main", Title: "t"})
+	if err == nil {
+		t.Fatal("無応答なのに AskPR が成功した")
+	}
+	if strings.Contains(err.Error(), fast.String()) || strings.Contains(err.Error(), custom.String()) {
+		t.Fatalf("エラーに設定したタイムアウトが露出している: %v", err)
+	}
+	if !strings.Contains(err.Error(), "時間切れ") {
+		t.Fatalf("時間切れのエラーになっていない: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Fatalf("AskPR が設定したタイムアウトで返らなかった: %s", elapsed)
+	}
+}
+
+func TestConsoleDecisionTimeoutOptionRejectsOutOfRange(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "console-invalid.sock")
+	m, err := access.NewManager(noApply{}, filepath.Join(t.TempDir(), "always.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []time.Duration{0, -time.Second, 30 * time.Second, 25 * time.Hour} {
+		s, err := NewServer(m, sock, WithDecisionTimeout(bad))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := s.decisionTimeout; got != access.DecisionTimeout {
+			t.Errorf("WithDecisionTimeout(%s) が範囲外なのに反映された: %s", bad, got)
+		}
+		s.Close()
 	}
 }
 

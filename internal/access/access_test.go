@@ -555,6 +555,210 @@ func TestDecideRelaxationSettlesOnApplyError(t *testing.T) {
 	}
 }
 
+// TestManagerDefaultTimeouts は構築時オプション無しの既定値が従来どおり
+// 10 分であることを確かめる。
+func TestManagerDefaultTimeouts(t *testing.T) {
+	m, _ := newTestManager(t)
+	if got := m.DecisionTimeout(); got != DecisionTimeout {
+		t.Errorf("DecisionTimeout = %s, want %s", got, DecisionTimeout)
+	}
+	if got := m.DecisionTimeout(); got != 10*time.Minute {
+		t.Errorf("DecisionTimeout = %s, want 10m", got)
+	}
+	if got := m.DenyCooldown(); got != DenyCooldown {
+		t.Errorf("DenyCooldown = %s, want %s", got, DenyCooldown)
+	}
+	if got := m.DenyCooldown(); got != 10*time.Minute {
+		t.Errorf("DenyCooldown = %s, want 10m", got)
+	}
+}
+
+func TestCustomDecisionTimeout(t *testing.T) {
+	const custom = 2 * time.Minute
+	m, err := NewManager(&fakeApplier{}, filepath.Join(t.TempDir(), "always.json"), WithTimeouts(custom, DenyCooldown))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.DecisionTimeout(); got != custom {
+		t.Fatalf("DecisionTimeout = %s, want %s", got, custom)
+	}
+	r, err := m.Submit([]string{"custom.example"}, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.Wait(context.Background(), r.ID, 20*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != Pending {
+		t.Fatalf("期限内なのに %s になった", res.Status)
+	}
+	// 既定の 10 分ではなく、設定した 2 分を過ぎた時点で時間切れになる。
+	r.Created = time.Now().Add(-custom - time.Second)
+	res, err = m.Wait(context.Background(), r.ID, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != TimedOut {
+		t.Fatalf("custom timeout を過ぎたのに %s になった", res.Status)
+	}
+}
+
+func TestCustomDenyCooldown(t *testing.T) {
+	const custom = 3 * time.Second
+	m, err := NewManager(&fakeApplier{}, filepath.Join(t.TempDir(), "always.json"), WithTimeouts(DecisionTimeout, custom))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.DenyCooldown(); got != custom {
+		t.Fatalf("DenyCooldown = %s, want %s", got, custom)
+	}
+	now := time.Now()
+	m.now = func() time.Time { return now }
+	r, err := m.Submit([]string{"cooldown.example"}, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Decide(r.ID, Decision{Status: Denied}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Submit([]string{"cooldown.example"}, "again"); err == nil {
+		t.Fatal("クールダウン中の再申請が通った")
+	}
+	// 既定の 10 分ではなく、設定した 3 秒を過ぎれば再申請できる。
+	now = now.Add(custom + time.Second)
+	if _, err := m.Submit([]string{"cooldown.example"}, "after"); err != nil {
+		t.Fatalf("設定したクールダウン後の再申請が通らない: %v", err)
+	}
+}
+
+func TestZeroDenyCooldownDisablesCooldown(t *testing.T) {
+	f := &fakeApplier{}
+	m, err := NewManager(f, filepath.Join(t.TempDir(), "always.json"), WithTimeouts(DecisionTimeout, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.DenyCooldown(); got != 0 {
+		t.Fatalf("DenyCooldown = %s, want 0", got)
+	}
+	r, err := m.Submit([]string{"no-cooldown.example"}, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Decide(r.ID, Decision{Status: Denied}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.has("no-cooldown.example"); ok {
+		t.Fatal("拒否したのに許可が入った")
+	}
+	r2, err := m.Submit([]string{"no-cooldown.example"}, "again")
+	if err != nil {
+		t.Fatalf("0s クールダウンなのに再申請が拒否された: %v", err)
+	}
+	if res, settled := m.Settled(r2.ID); settled {
+		t.Fatalf("拒否後の再申請が確認なしで通った: %+v", res)
+	}
+	if len(m.Pending()) != 1 {
+		t.Fatalf("再申請が承認待ちになっていない: pending=%d", len(m.Pending()))
+	}
+	if _, ok := f.has("no-cooldown.example"); ok {
+		t.Fatal("再申請が承認される前に許可が入った")
+	}
+	if err := m.Decide(r2.ID, Decision{Status: Denied}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.has("no-cooldown.example"); ok {
+		t.Fatal("再申請を拒否したのに許可が入った")
+	}
+}
+
+func TestWithTimeoutsRejectsOutOfRange(t *testing.T) {
+	cases := []struct {
+		name         string
+		decision     time.Duration
+		cooldown     time.Duration
+		wantDecision time.Duration
+		wantCooldown time.Duration
+	}{
+		{"負値は既定のまま", -time.Minute, -time.Second, DecisionTimeout, DenyCooldown},
+		{"下限未満は既定のまま", 30 * time.Second, -time.Second, DecisionTimeout, DenyCooldown},
+		{"上限超過は既定のまま", 25 * time.Hour, 25 * time.Hour, DecisionTimeout, DenyCooldown},
+		{"0 の decision は既定のまま", 0, 0, DecisionTimeout, 0},
+		{"境界の下限", MinDecisionTimeout, MinDenyCooldown, MinDecisionTimeout, MinDenyCooldown},
+		{"境界の上限", MaxDecisionTimeout, MaxDenyCooldown, MaxDecisionTimeout, MaxDenyCooldown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := NewManager(&fakeApplier{}, filepath.Join(t.TempDir(), "always.json"), WithTimeouts(tc.decision, tc.cooldown))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := m.DecisionTimeout(); got != tc.wantDecision {
+				t.Errorf("DecisionTimeout = %s, want %s", got, tc.wantDecision)
+			}
+			if got := m.DenyCooldown(); got != tc.wantCooldown {
+				t.Errorf("DenyCooldown = %s, want %s", got, tc.wantCooldown)
+			}
+		})
+	}
+}
+
+func TestMaxDecisionTimeoutPendingBounded(t *testing.T) {
+	m, err := NewManager(&fakeApplier{}, filepath.Join(t.TempDir(), "always.json"), WithTimeouts(MaxDecisionTimeout, DenyCooldown))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := m.Submit([]string{"max-timeout.example"}, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Submit([]string{"other.example"}, "y"); err == nil {
+		t.Fatal("上限タイムアウトでも承認待ち 1 件制限が効かない")
+	}
+	res, err := m.Wait(context.Background(), r.ID, 20*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != Pending || len(m.Pending()) != 1 {
+		t.Fatalf("上限タイムアウトで滞留状態が壊れた: result=%+v pending=%d", res, len(m.Pending()))
+	}
+	if _, ok := m.Settled(r.ID); ok {
+		t.Fatal("期限内なのに決着した")
+	}
+	// 上限 24h を過ぎた時点で時間切れになり、承認待ちが残らない。
+	r.Created = time.Now().Add(-MaxDecisionTimeout - time.Second)
+	res, err = m.Wait(context.Background(), r.ID, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != TimedOut {
+		t.Fatalf("上限経過後に時間切れにならない: %+v", res)
+	}
+	if len(m.Pending()) != 0 {
+		t.Fatalf("時間切れ後も承認待ちが残っている: %d", len(m.Pending()))
+	}
+}
+
+func TestCustomRelaxationTimeout(t *testing.T) {
+	m, err := NewManager(&fakeApplier{}, filepath.Join(t.TempDir(), "always.json"), WithTimeouts(MinDecisionTimeout, time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// タイマーの実時間を短くするため、テスト内で解決値だけ短縮する。
+	m.decisionTimeout = 80 * time.Millisecond
+	req, err := m.SubmitRelaxation(Relaxation{Host: "api.example.com"}, "理由")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.WaitRelaxation(context.Background(), req.ID, 2*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != TimedOut {
+		t.Fatalf("設定した緩和タイムアウトで時間切れにならない: %+v", res)
+	}
+}
+
 // TestRelaxationSessionScopeIsNotWidened は、このセッション中の承認がホスト単位では
 // なくスコープ単位で効くことを確かめる。狭い承認で広い緩和が無審査に通ってはならない。
 func TestRelaxationSessionScopeIsNotWidened(t *testing.T) {

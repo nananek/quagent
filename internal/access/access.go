@@ -34,6 +34,11 @@ const (
 	DecisionTimeout = 10 * time.Minute
 	// DenyCooldown のあいだ、拒否 (時間切れを含む) されたドメインは再申請できない。
 	DenyCooldown = 10 * time.Minute
+	// DecisionTimeout / DenyCooldown の設定可能範囲。config の approval と共有する。
+	MinDecisionTimeout = time.Minute
+	MaxDecisionTimeout = 24 * time.Hour
+	MinDenyCooldown    = time.Duration(0)
+	MaxDenyCooldown    = 24 * time.Hour
 	// 1 回の申請で扱う上限 (承認コンソールを埋め尽くされないように)。
 	MaxDomains     = 20
 	MaxReasonRunes = 1000
@@ -121,11 +126,30 @@ type Applier interface {
 	SetRelaxations(map[string]headerpolicy.HostRule) error
 }
 
+// Option は Manager の構築時オプション。
+type Option func(*Manager)
+
+// WithTimeouts は承認待ちタイムアウトと再申請禁止期間を指定する。
+// 設定可能範囲外の値は採用せず、既定値または以前に指定された値を残す。
+func WithTimeouts(decisionTimeout, denyCooldown time.Duration) Option {
+	return func(m *Manager) {
+		if decisionTimeout >= MinDecisionTimeout && decisionTimeout <= MaxDecisionTimeout {
+			m.decisionTimeout = decisionTimeout
+		}
+		if denyCooldown >= MinDenyCooldown && denyCooldown <= MaxDenyCooldown {
+			m.denyCooldown = denyCooldown
+		}
+	}
+}
+
 // Manager は申請・許可の状態を持つ。
 type Manager struct {
 	apply      Applier
 	alwaysPath string
 	now        func() time.Time
+
+	decisionTimeout time.Duration
+	denyCooldown    time.Duration
 
 	mu      sync.Mutex
 	nextID  int
@@ -187,16 +211,28 @@ func (m *Manager) SettledRelaxation(id int) (Result, bool) {
 	}
 }
 
+// DecisionTimeout は承認待ちタイムアウトの解決値。
+func (m *Manager) DecisionTimeout() time.Duration { return m.decisionTimeout }
+
+// DenyCooldown は拒否・タイムアウト後の再申請禁止期間の解決値。
+func (m *Manager) DenyCooldown() time.Duration { return m.denyCooldown }
+
 // NewManager は Manager を作る。alwaysPath は「以後確認しない」の保存先。
-func NewManager(apply Applier, alwaysPath string) (*Manager, error) {
+func NewManager(apply Applier, alwaysPath string, opts ...Option) (*Manager, error) {
 	m := &Manager{
 		apply: apply, alwaysPath: alwaysPath, now: time.Now,
+		decisionTimeout: DecisionTimeout, denyCooldown: DenyCooldown,
 		grants: map[string]int64{}, session: map[string]bool{}, always: map[string]bool{},
 		byID: map[int]*Request{}, denied: map[string]time.Time{}, Notify: make(chan struct{}, 1),
 		relaxations:      map[string]headerpolicy.HostRule{},
 		relaxExpirations: map[string]int64{},
 		relaxSession:     map[string]headerpolicy.HostRule{},
 		relaxByID:        map[int]*RelaxRequest{},
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(m)
+		}
 	}
 	b, err := os.ReadFile(alwaysPath)
 	switch {
@@ -281,8 +317,7 @@ func (m *Manager) Submit(domains []string, reason string) (*Request, error) {
 	for _, d := range domains {
 		if until, ok := m.denied[d]; ok && now.Before(until) {
 			m.mu.Unlock()
-			return nil, fmt.Errorf("%s は拒否された (または承認者が応答しなかった) ので %s まで再申請できない",
-				d, until.Format("15:04:05"))
+			return nil, fmt.Errorf("%s は拒否された (または承認者が応答しなかった) ので、しばらく再申請できない", d)
 		}
 	}
 	m.nextID++
@@ -315,7 +350,7 @@ func (m *Manager) Submit(domains []string, reason string) (*Request, error) {
 }
 
 // Wait は申請の結果を最大 d だけ待つ。決まらなければ Pending を返す。
-// 申請から DecisionTimeout を過ぎたら時間切れとして拒否する。
+// 申請から設定された承認待ちタイムアウトを過ぎたら時間切れとして拒否する。
 func (m *Manager) Wait(ctx context.Context, id int, d time.Duration) (Result, error) {
 	m.mu.Lock()
 	r, ok := m.byID[id]
@@ -323,7 +358,7 @@ func (m *Manager) Wait(ctx context.Context, id int, d time.Duration) (Result, er
 	if !ok {
 		return Result{}, fmt.Errorf("申請 %d は無い", id)
 	}
-	deadline := r.Created.Add(DecisionTimeout)
+	deadline := r.Created.Add(m.decisionTimeout)
 	wait := min(d, time.Until(deadline))
 	if wait < 0 {
 		wait = 0
@@ -580,7 +615,7 @@ func (m *Manager) finish(r *Request, res Result) {
 				delete(m.denied, d)
 			}
 		}
-		until := now.Add(DenyCooldown)
+		until := now.Add(m.denyCooldown)
 		for _, d := range r.Domains {
 			m.denied[d] = until
 		}
@@ -708,7 +743,7 @@ func (m *Manager) SubmitRelaxation(rel Relaxation, reason string) (*RelaxRequest
 	default:
 	}
 
-	time.AfterFunc(DecisionTimeout, func() {
+	time.AfterFunc(m.decisionTimeout, func() {
 		m.mu.Lock()
 		if r.claimed {
 			m.mu.Unlock()

@@ -33,7 +33,7 @@ to; everything else fails to resolve. Use "*.example.com" for subdomains.
 
 Only one request can be pending at a time: wait for its result (wait_network_access)
 before sending another. After a denial or a timeout, the same domains cannot be
-requested again for 10 minutes.
+requested again until the cooldown ends.
 
 Releasing is your obligation: as soon as the work that needed a domain is done,
 call release_network_access for it, even if the run continues. Session-long and
@@ -117,7 +117,7 @@ func describe(r access.Result) resultOut {
 }
 
 // describeRelaxation は動的緩和の結果を説明する。待ち直しの道具が違い、
-// ドメインの 10 分クールダウンも掛からない (緩和は別枠)。
+// ドメインのクールダウンも掛からない (緩和は別枠)。
 func describeRelaxation(r access.Result) resultOut {
 	return describeWith(r, "request_header_relaxation", "wait_header_relaxation", false)
 }
@@ -136,7 +136,7 @@ func describeWith(r access.Result, requestTool, waitTool string, cooldown bool) 
 		}
 	case access.Denied:
 		if cooldown {
-			out.Message = "Denied by the reviewer. These domains cannot be requested again for 10 minutes; find another way or explain to the user."
+			out.Message = "Denied by the reviewer. These domains cannot be requested again until the cooldown ends; find another way or explain to the user."
 		} else {
 			out.Message = "Denied by the reviewer. Find another way or explain to the user."
 		}
@@ -144,10 +144,10 @@ func describeWith(r access.Result, requestTool, waitTool string, cooldown bool) 
 		out.Message = fmt.Sprintf("The reviewer has a question instead of a decision. Answer it in the reason of a new %s call.", requestTool)
 	case access.TimedOut:
 		if cooldown {
-			out.Message = fmt.Sprintf("Denied because the reviewer did not respond within %s (timeout, not an explicit denial). "+
-				"These domains cannot be requested again for %s.", access.DecisionTimeout, access.DenyCooldown)
+			out.Message = "Denied because the reviewer did not respond in time (timeout, not an explicit denial). " +
+				"These domains cannot be requested again until the cooldown ends."
 		} else {
-			out.Message = fmt.Sprintf("Denied because the reviewer did not respond within %s (timeout, not an explicit denial).", access.DecisionTimeout)
+			out.Message = "Denied because the reviewer did not respond in time (timeout, not an explicit denial)."
 		}
 	case access.Pending:
 		out.Message = fmt.Sprintf("Still waiting for the reviewer. Call %s with this request_id to keep waiting.", waitTool)
@@ -183,7 +183,7 @@ func Handler(m *access.Manager, pub PRPublisher, logf func(string), tools *extto
 		Name: "request_network_access",
 		Description: "Ask the human reviewer to allow outbound connections to some domains. " +
 			"Blocks for up to ~50s; if still undecided returns status=pending, then call wait_network_access. " +
-			"Statuses: approved, denied, question (reviewer asks something; answer it in a new request's reason), timeout (no response in 10 minutes; treated as denied), pending. " +
+			"Statuses: approved, denied, question (reviewer asks something; answer it in a new request's reason), timeout (no response before the deadline; treated as denied), pending. " +
 			"Once the work that needed the domains is done, release them with release_network_access.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in requestIn) (*mcp.CallToolResult, resultOut, error) {
 		r, err := m.Submit(in.Domains, in.Reason)

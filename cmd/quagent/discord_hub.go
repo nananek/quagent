@@ -50,6 +50,7 @@ func cmdDiscordHub(args []string) error {
 		Socket:         sock,
 		Bot:            bot,
 		Logger:         func(s string) { logf("%s", s) },
+		RequestTimeout: cfg.Approval.DecisionTimeoutResolved(),
 		SplitLongCards: cfg.Discord.SplitLongCards,
 	})
 	if err != nil {
