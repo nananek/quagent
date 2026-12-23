@@ -15,7 +15,7 @@ var indexTemplate = template.Must(template.ParseFS(assetsFS, "assets/index.html"
 var sessionListTemplate = template.Must(template.ParseFS(assetsFS, "assets/sessions.html", "assets/partials.html"))
 
 // loginTemplate は未ログインのブラウザに見せるログイン画面。
-var loginTemplate = template.Must(template.ParseFS(assetsFS, "assets/login.html"))
+var loginTemplate = template.Must(template.ParseFS(assetsFS, "assets/login.html", "assets/partials.html"))
 
 // settingsTemplate はログイン済みの運用者に見せる設定画面。
 var settingsTemplate = template.Must(template.ParseFS(assetsFS, "assets/settings.html", "assets/partials.html"))

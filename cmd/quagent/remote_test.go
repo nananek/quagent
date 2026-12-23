@@ -275,23 +275,6 @@ func TestWriteRemoteHistoryColor(t *testing.T) {
 	}
 }
 
-func TestParseRemoteHistory(t *testing.T) {
-	raw := "1700000000\tcd /work\n1700000001\tgit status\n1700000002\techo a\\nb\\tc\n\nbadline\n"
-	entries := parseRemoteHistory(raw)
-	if len(entries) != 4 {
-		t.Fatalf("entries = %d, want 4: %+v", len(entries), entries)
-	}
-	if !entries[0].At.Equal(time.Unix(1700000000, 0)) || entries[0].Command != "cd /work" {
-		t.Errorf("entry[0] = %+v", entries[0])
-	}
-	if entries[2].Command != `echo a\nb\tc` {
-		t.Errorf("entry[2].Command = %q", entries[2].Command)
-	}
-	if !entries[3].At.IsZero() || entries[3].Command != "badline" {
-		t.Errorf("entry[3] = %+v", entries[3])
-	}
-}
-
 func TestWriteRemoteHistory(t *testing.T) {
 	setRemoteColorEnv(t, false)
 	var empty bytes.Buffer

@@ -1,19 +1,10 @@
-<!doctype html>
-<html lang="ja">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark light">
-<title>quagent — 設定</title>
-<script src="/assets/theme.js"></script>
-<link rel="stylesheet" href="/assets/app.css">
-</head>
-<body data-screen="settings">
-<header>
-  <span class="hub-brand" title="この hub のホスト名">{{.Host}}</span>
-{{template "hub-nav" "settings"}}
-  <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
-</header>
+{{template "hub-layout" .}}
+{{- define "page-title"}}quagent — 設定{{end -}}
+{{- define "page-head-extra"}}{{end -}}
+{{- define "page-body-attrs"}} data-screen="settings"{{end -}}
+{{- define "page-nav"}}{{template "hub-nav" "settings"}}{{end -}}
+{{- define "page-header-extra"}}{{end -}}
+{{define "page-main" -}}
 <main class="settings-main">
   {{if .Username}}<p class="reason">ログイン中の運用者: <code>{{.Username}}</code></p>{{end}}
   <section id="passkey-panel" class="settings-section" aria-labelledby="passkey-title">
@@ -79,5 +70,4 @@
 <script src="/assets/passkey.js"></script>
 <script src="/assets/mcp-tokens.js"></script>
 <script src="/assets/app.js"></script>
-</body>
-</html>
+{{end -}}

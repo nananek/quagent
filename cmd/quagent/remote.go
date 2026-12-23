@@ -456,11 +456,6 @@ func remoteHistoryCommand(limit int) string {
 	return "tail -n " + strconv.Itoa(limit) + " $HOME/.quagent/ssh-commands.log 2>/dev/null || true"
 }
 
-// fetchRemoteHistory はゲストの SSH コマンド履歴ログを limit 行読む。
-// remoteHistorySnapshotName は hub のセッション画面が読む SSH コマンド履歴の
-// スナップショットのファイル名 (作業ディレクトリ直下)。
-const remoteHistorySnapshotName = "remote-history.log"
-
 // writeRemoteHistorySnapshot はゲストから取得した履歴を作業ディレクトリへ
 // 原子的に書き出す。内容が同じなら書き直さない。失敗は表示側の都合なので
 // 呼び出し側へは返さない。
@@ -468,7 +463,7 @@ func writeRemoteHistorySnapshot(work, raw string) {
 	if raw == "" {
 		return
 	}
-	path := filepath.Join(work, remoteHistorySnapshotName)
+	path := filepath.Join(work, remote.HistoryFileName)
 	if cur, err := os.ReadFile(path); err == nil && string(cur) == raw {
 		return
 	}
@@ -479,6 +474,7 @@ func writeRemoteHistorySnapshot(work, raw string) {
 	_ = os.Rename(tmp, path)
 }
 
+// fetchRemoteHistory はゲストの SSH コマンド履歴ログを limit 行読む。
 func fetchRemoteHistory(cid uint32, limit int) (string, error) {
 	g := vmGuest{cid: cid}
 	out, err := g.sh(remoteHistoryCommand(limit), nil)
@@ -496,7 +492,7 @@ func writeRemoteHistory(w io.Writer, raw string) {
 // limit が正なら末尾 limit 件だけを残す。ゲストから渡される文字列は制御文字を
 // 無害化し、長すぎるコマンドは切り詰める。
 func formatRemoteHistory(raw string, limit int, color bool) []string {
-	entries := parseRemoteHistory(raw)
+	entries := remote.ParseHistory(raw)
 	if len(entries) == 0 {
 		return []string{"  (まだコマンドはありません)"}
 	}
@@ -514,35 +510,6 @@ func formatRemoteHistory(raw string, limit int, color bool) []string {
 		}
 	}
 	return lines
-}
-
-type remoteHistoryEntry struct {
-	At      time.Time
-	Command string
-}
-
-func parseRemoteHistory(raw string) []remoteHistoryEntry {
-	var entries []remoteHistoryEntry
-	for _, line := range strings.Split(raw, "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if line == "" {
-			continue
-		}
-		var e remoteHistoryEntry
-		cmd := line
-		if tsStr, rest, ok := strings.Cut(line, "\t"); ok {
-			if sec, err := strconv.ParseInt(tsStr, 10, 64); err == nil {
-				e.At = time.Unix(sec, 0)
-				cmd = rest
-			}
-		}
-		if cmd == "" {
-			continue
-		}
-		e.Command = cmd
-		entries = append(entries, e)
-	}
-	return entries
 }
 
 func clipRunes(s string, n int) string {

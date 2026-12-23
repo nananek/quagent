@@ -196,12 +196,12 @@ func TestAssetsHaveNoInlineCode(t *testing.T) {
 // TestThemeAssets はテーマ切り替えの資産が揃っていることを確認する。
 // システム追従 (prefers-color-scheme) と明示指定 (data-theme) の両方を保つ回帰ガード。
 func TestThemeAssets(t *testing.T) {
-	html := readAsset(t, "assets/index.html")
+	html := readAsset(t, "assets/partials.html")
 	if !strings.Contains(html, `id="theme-toggle"`) {
-		t.Error("index.html にテーマ切り替えボタンが無い")
+		t.Error("共通レイアウトにテーマ切り替えボタンが無い")
 	}
 	if !strings.Contains(html, "/assets/theme.js") {
-		t.Error("index.html が theme.js を読み込んでいない")
+		t.Error("共通レイアウトが theme.js を読み込んでいない")
 	}
 
 	css := readAsset(t, "assets/app.css")

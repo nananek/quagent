@@ -2,15 +2,20 @@ package hub
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nananek/quagent/internal/console"
+	"github.com/nananek/quagent/internal/remote"
 )
 
 // fakeConsole は console.sock の代わりに届いたメッセージを記録する。
@@ -185,4 +190,119 @@ func TestSessionAPIAuth(t *testing.T) {
 	if code := get("/api/sessions/r404", opTok); code != http.StatusNotFound {
 		t.Errorf("存在しない詳細 = %d, want 404", code)
 	}
+}
+
+func newRemoteHistorySession(t *testing.T, remote bool) (*Session, string) {
+	t.Helper()
+	consolePath := testConsolePath(t, "r1")
+	sess, err := newSession("r1", "alpha", "/repo/a", "none", "quagent-r1", consolePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess.Remote = remote
+	return sess, filepath.Dir(consolePath)
+}
+
+func writeRemoteHistoryLog(t *testing.T, dir, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, remote.HistoryFileName), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRemoteHistoryEntries は remote agent の SSH コマンド履歴ファイルの
+// 解釈と、ファイル欠落・remote でないセッション・末尾 200 件の制限を固定する。
+func TestRemoteHistoryEntries(t *testing.T) {
+	t.Run("missing file returns empty non-nil slice", func(t *testing.T) {
+		sess, _ := newRemoteHistorySession(t, true)
+		got := remoteHistoryEntries(sess)
+		if got == nil || len(got) != 0 {
+			t.Errorf("entries = %#v, want empty non-nil slice", got)
+		}
+	})
+
+	t.Run("non-remote session returns empty non-nil slice", func(t *testing.T) {
+		sess, dir := newRemoteHistorySession(t, false)
+		writeRemoteHistoryLog(t, dir, "1700000000\tcmd\n")
+		got := remoteHistoryEntries(sess)
+		if got == nil || len(got) != 0 {
+			t.Errorf("entries = %#v, want empty non-nil slice", got)
+		}
+	})
+
+	t.Run("normal lines use UTC RFC3339", func(t *testing.T) {
+		sess, dir := newRemoteHistorySession(t, true)
+		writeRemoteHistoryLog(t, dir, "1700000000\tcd /work\n1700000005\tgit status\n")
+		got := remoteHistoryEntries(sess)
+		want := []remoteHistoryEntry{
+			{At: "2023-11-14T22:13:20Z", Command: "cd /work"},
+			{At: "2023-11-14T22:13:25Z", Command: "git status"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("entries = %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("tabless and non-numeric prefix lines have empty At", func(t *testing.T) {
+		sess, dir := newRemoteHistorySession(t, true)
+		writeRemoteHistoryLog(t, dir, "plain command\nabc\tdef\n")
+		got := remoteHistoryEntries(sess)
+		want := []remoteHistoryEntry{
+			{At: "", Command: "plain command"},
+			{At: "", Command: "abc\tdef"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("entries = %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("empty command after epoch is skipped", func(t *testing.T) {
+		sess, dir := newRemoteHistorySession(t, true)
+		writeRemoteHistoryLog(t, dir, "1700000000\t\n1700000001\tok\n")
+		got := remoteHistoryEntries(sess)
+		want := []remoteHistoryEntry{
+			{At: "2023-11-14T22:13:21Z", Command: "ok"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("entries = %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("CRLF leaves no carriage return in command", func(t *testing.T) {
+		sess, dir := newRemoteHistorySession(t, true)
+		writeRemoteHistoryLog(t, dir, "1700000000\tcmd\r\n1700000001\techo hi\r\n")
+		got := remoteHistoryEntries(sess)
+		want := []remoteHistoryEntry{
+			{At: "2023-11-14T22:13:20Z", Command: "cmd"},
+			{At: "2023-11-14T22:13:21Z", Command: "echo hi"},
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("entries = %#v, want %#v", got, want)
+		}
+	})
+
+	t.Run("keeps only last 200 entries", func(t *testing.T) {
+		sess, dir := newRemoteHistorySession(t, true)
+		const total = remoteHistoryLimit + 5
+		var raw strings.Builder
+		for i := 0; i < total; i++ {
+			fmt.Fprintf(&raw, "%d\tcmd-%03d\n", 1700000000+i, i)
+		}
+		writeRemoteHistoryLog(t, dir, raw.String())
+		got := remoteHistoryEntries(sess)
+		want := make([]remoteHistoryEntry, 0, remoteHistoryLimit)
+		for i := total - remoteHistoryLimit; i < total; i++ {
+			want = append(want, remoteHistoryEntry{
+				At:      time.Unix(int64(1700000000+i), 0).UTC().Format(time.RFC3339),
+				Command: fmt.Sprintf("cmd-%03d", i),
+			})
+		}
+		if len(got) != len(want) {
+			t.Fatalf("entries len = %d, want %d", len(got), len(want))
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("entries first/last = %+v/%+v, want %+v/%+v",
+				got[0], got[len(got)-1], want[0], want[len(want)-1])
+		}
+	})
 }

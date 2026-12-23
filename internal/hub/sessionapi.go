@@ -80,10 +80,6 @@ func remoteInfoForSession(sess *Session) (remote.Info, bool) {
 	return info, true
 }
 
-// remoteHistoryFileName は run が作業ディレクトリへ書き出す SSH コマンド履歴の
-// スナップショット。remote.json と同じ場所に置く。
-const remoteHistoryFileName = "remote-history.log"
-
 // remoteHistoryLimit は履歴 API が返す最大件数 (末尾から)。
 const remoteHistoryLimit = 200
 
@@ -100,27 +96,16 @@ func remoteHistoryEntries(sess *Session) []remoteHistoryEntry {
 	if !sess.Remote || !validConsolePath(sess.Console) {
 		return entries
 	}
-	raw, err := os.ReadFile(filepath.Join(filepath.Dir(sess.Console), remoteHistoryFileName))
+	raw, err := os.ReadFile(filepath.Join(filepath.Dir(sess.Console), remote.HistoryFileName))
 	if err != nil {
 		return entries
 	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if line == "" {
-			continue
-		}
-		cmd := line
+	for _, e := range remote.ParseHistory(string(raw)) {
 		at := ""
-		if tsStr, rest, ok := strings.Cut(line, "\t"); ok {
-			if sec, err := strconv.ParseInt(tsStr, 10, 64); err == nil {
-				at = time.Unix(sec, 0).UTC().Format(time.RFC3339)
-				cmd = rest
-			}
+		if !e.At.IsZero() {
+			at = e.At.UTC().Format(time.RFC3339)
 		}
-		if cmd == "" {
-			continue
-		}
-		entries = append(entries, remoteHistoryEntry{At: at, Command: cmd})
+		entries = append(entries, remoteHistoryEntry{At: at, Command: e.Command})
 	}
 	if len(entries) > remoteHistoryLimit {
 		entries = entries[len(entries)-remoteHistoryLimit:]

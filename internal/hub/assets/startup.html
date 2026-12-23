@@ -1,19 +1,10 @@
-<!doctype html>
-<html lang="ja">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="dark light">
-<title>quagent — 起動: {{.Name}}</title>
-<script src="/assets/theme.js"></script>
-<link rel="stylesheet" href="/assets/app.css">
-</head>
-<body data-session="{{.ID}}" data-screen="startup">
-<header>
-  <span class="hub-brand" title="この hub のホスト名">{{.Host}}</span>
-{{template "hub-nav" "startup"}}
-  <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
-</header>
+{{template "hub-layout" .}}
+{{- define "page-title"}}quagent — 起動: {{.Name}}{{end -}}
+{{- define "page-head-extra"}}{{end -}}
+{{- define "page-body-attrs"}} data-session="{{.ID}}" data-screen="startup"{{end -}}
+{{- define "page-nav"}}{{template "hub-nav" "startup"}}{{end -}}
+{{- define "page-header-extra"}}{{end -}}
+{{define "page-main" -}}
 <main class="startup-main">
   <section id="startup-panel" data-session="{{.ID}}" aria-labelledby="startup-heading">
     <h2 id="startup-heading">セッションを起動しています…</h2>
@@ -28,5 +19,4 @@
 </main>
 <script src="/assets/hub-ui.js"></script>
 <script src="/assets/app.js"></script>
-</body>
-</html>
+{{end -}}
