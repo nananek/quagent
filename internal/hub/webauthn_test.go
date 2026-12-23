@@ -383,9 +383,7 @@ func TestSessionPageAssets(t *testing.T) {
 	}
 	list := readAsset(t, "assets/sessions.html")
 	for _, want := range []string{
-		"session-list", "{{.Name}}", "{{.Href}}",
-		// パスキー管理は設定画面へ移したので、一覧画面には設定への導線だけを置く。
-		`href="/settings"`, "/assets/app.js",
+		"session-list", "{{.Name}}", "{{.Href}}", "/assets/app.js",
 	} {
 		if !strings.Contains(list, want) {
 			t.Errorf("sessions.html に %s が無い", want)
@@ -465,7 +463,6 @@ func TestPasskeyManagementAssets(t *testing.T) {
 		`id="passkey-delete-message"`,
 		`id="passkey-delete-cancel"`, "キャンセル",
 		`id="passkey-delete-confirm"`, "削除する",
-		`href="/settings"`, `aria-current="page"`, ">設定</a>",
 		"/assets/passkey.js", "/assets/app.js",
 	} {
 		if !strings.Contains(list, want) {

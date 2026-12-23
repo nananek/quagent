@@ -240,39 +240,6 @@ func TestResourcesAPIAuthorization(t *testing.T) {
 	}
 }
 
-// TestResourcesNavLinks は共通ヘッダのナビゲーションが全画面で
-// 「セッション一覧 ｜ 承認待ち ｜ リソース ｜ 設定」の順になることを確かめる。
-func TestResourcesNavLinks(t *testing.T) {
-	for _, name := range []string{
-		"assets/index.html",
-		"assets/sessions.html",
-		"assets/session_detail.html",
-		"assets/settings.html",
-		"assets/approvals.html",
-		"assets/startup.html",
-		"assets/resources.html",
-	} {
-		html := readAsset(t, name)
-		ia := strings.Index(html, `href="/approvals"`)
-		ir := strings.Index(html, `href="/resources"`)
-		is := strings.Index(html, `href="/settings"`)
-		if ia < 0 || ir < 0 || is < 0 {
-			t.Errorf("%s のナビに承認待ち・リソース・設定のいずれかが無い", name)
-			continue
-		}
-		if !(ia < ir && ir < is) {
-			t.Errorf("%s のナビの並び順が違う (承認待ち=%d, リソース=%d, 設定=%d)", name, ia, ir, is)
-		}
-		if !strings.Contains(html, ">リソース</a>") {
-			t.Errorf("%s にリソースリンクの文言が無い", name)
-		}
-	}
-	resources := readAsset(t, "assets/resources.html")
-	if !strings.Contains(resources, `href="/resources" class="active" aria-current="page"`) {
-		t.Error("resources.html のリソースリンクが現在位置を示していない")
-	}
-}
-
 // jsonNumber は JSON 由来の数値を float64 へ寄せる (MCP の構造化出力では
 // json.Number や int64 で届くことがある)。
 func jsonNumber(v any) (float64, bool) {

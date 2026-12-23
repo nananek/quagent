@@ -11,13 +11,7 @@
 <body data-screen="sessions">
 <header>
   <span class="hub-brand" title="この hub のホスト名">{{.Host}}</span>
-  <nav class="hub-nav" aria-label="画面の導線">
-    <a href="/" class="active" aria-current="page">セッション一覧</a>
-    <a href="/approvals">承認待ち</a>
-        <a href="/resources">リソース</a>
-        <a href="/images">イメージ</a>
-    <a href="/settings">設定</a>
-  </nav>
+{{template "hub-nav" "sessions"}}
   <button type="button" id="theme-toggle" aria-label="テーマを切り替える">◐</button>
 </header>
 <main>
@@ -100,16 +94,7 @@
     <button type="button" id="launch-submit" class="primary">起動する</button>
   </div>
 </dialog>
-<dialog id="terminate-dialog" class="confirm-dialog" aria-labelledby="terminate-title">
-  <h2 id="terminate-title">エージェントを終了しますか？</h2>
-  <p id="terminate-message" class="reason"></p>
-  <p class="reason">終了すると VM も停止し、このセッションは登録から外れます。</p>
-  <p id="terminate-dialog-status" class="login-status" role="status" aria-live="polite"></p>
-  <div class="dialog-actions">
-    <button type="button" id="terminate-cancel">キャンセル</button>
-    <button type="button" id="terminate-confirm" class="danger">終了する</button>
-  </div>
-</dialog>
+{{template "terminate-dialog"}}
 <script src="/assets/app.js"></script>
 </body>
 </html>

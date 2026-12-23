@@ -1,0 +1,40 @@
+{{define "hub-nav" -}}
+  <nav class="hub-nav" aria-label="画面の導線">
+    <a href="/"{{if eq . "sessions"}} class="active" aria-current="page"{{end}}>セッション一覧</a>
+    <a href="/approvals"{{if eq . "approvals"}} class="active" aria-current="page"{{end}}>承認待ち</a>
+    <a href="/resources"{{if eq . "resources"}} class="active" aria-current="page"{{end}}>リソース</a>
+    <a href="/images"{{if eq . "images"}} class="active" aria-current="page"{{end}}>イメージ</a>
+    <a href="/settings"{{if eq . "settings"}} class="active" aria-current="page"{{end}}>設定</a>
+    {{- if eq . "index"}}
+    <span class="nav-current" aria-current="page">端末</span>
+    {{- else if eq . "session_detail"}}
+    <span class="nav-current" aria-current="page">セッション</span>
+    {{- else if eq . "startup"}}
+    <span class="nav-current" aria-current="page">起動ログ</span>
+    {{- end}}
+  </nav>
+{{- end}}
+
+{{define "terminate-dialog" -}}
+<dialog id="terminate-dialog" class="confirm-dialog" aria-labelledby="terminate-title">
+  <h2 id="terminate-title">エージェントを終了しますか？</h2>
+  <p id="terminate-message" class="reason"></p>
+  <p class="reason">終了すると VM も停止し、このセッションは登録から外れます。</p>
+  <p id="terminate-dialog-status" class="login-status" role="status" aria-live="polite"></p>
+  <div class="dialog-actions">
+    <button type="button" id="terminate-cancel">キャンセル</button>
+    <button type="button" id="terminate-confirm" class="danger">終了する</button>
+  </div>
+</dialog>
+{{- end}}
+
+{{define "approval-panels" -}}
+    <div id="tabs" role="tablist">
+      <button type="button" role="tab" class="tab active" data-tab="pending" aria-selected="true">承認待ち<span class="badge" id="badge-pending"></span></button>
+      <button type="button" role="tab" class="tab" data-tab="logs" aria-selected="false">ログ<span class="badge" id="badge-logs"></span></button>
+      <button type="button" role="tab" class="tab" data-tab="history" aria-selected="false">履歴<span class="badge" id="badge-history"></span></button>
+    </div>
+    <div id="approval-list" class="panel"><p class="reason">承認待ちはありません。</p></div>
+    <div id="log-list" class="panel" hidden></div>
+    <div id="history-list" class="panel" hidden></div>
+{{- end}}
