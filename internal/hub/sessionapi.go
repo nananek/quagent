@@ -16,6 +16,7 @@ import (
 
 	"github.com/nananek/quagent/internal/console"
 	"github.com/nananek/quagent/internal/remote"
+	"github.com/nananek/quagent/internal/ws"
 )
 
 // sessionDetailInfo はセッション詳細画面と API が返す情報。既存の /api/session と
@@ -262,9 +263,7 @@ func (s *Server) handleSessionAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	switch action {
 	case "detail":
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", "GET")
-			http.Error(w, "GET で呼んでください", http.StatusMethodNotAllowed)
+		if !s.requireGet(w, r) {
 			return
 		}
 		sess, ok := s.authSessionByID(w, r, id)
@@ -273,9 +272,7 @@ func (s *Server) handleSessionAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, sessionDetailInfo(sess))
 	case "history":
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", "GET")
-			http.Error(w, "GET で呼んでください", http.StatusMethodNotAllowed)
+		if !s.requireGet(w, r) {
 			return
 		}
 		sess, ok := s.authSessionByID(w, r, id)
@@ -284,9 +281,7 @@ func (s *Server) handleSessionAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, map[string]any{"entries": remoteHistoryEntries(sess)})
 	case "logs":
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", "GET")
-			http.Error(w, "GET で呼んでください", http.StatusMethodNotAllowed)
+		if !s.requireGet(w, r) {
 			return
 		}
 		sess, ok := s.authSessionByID(w, r, id)
@@ -295,9 +290,7 @@ func (s *Server) handleSessionAPI(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, sessionLogFiles(sess))
 	case "terminate":
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			http.Error(w, "POST で呼んでください", http.StatusMethodNotAllowed)
+		if !s.requirePost(w, r) {
 			return
 		}
 		if !s.checkOrigin(w, r) {
@@ -333,41 +326,15 @@ func (s *Server) checkOrigin(w http.ResponseWriter, r *http.Request) bool {
 	if origin == "" {
 		return true
 	}
-	if got, ok := originKey(origin); ok {
+	if got, ok := ws.OriginKey(origin); ok {
 		for _, allowed := range s.allowedOrigins() {
-			if want, ok := originKey(allowed); ok && got == want {
+			if want, ok := ws.OriginKey(allowed); ok && got == want {
 				return true
 			}
 		}
 	}
 	http.Error(w, "Origin が許可されていない", http.StatusForbidden)
 	return false
-}
-
-// originKey は "scheme://host[:port]" を scheme://host:port に正規化する。
-// 既定ポートを補い、ホストは小文字にする。パスや userinfo は受け付けない。
-func originKey(raw string) (string, bool) {
-	u, err := url.Parse(raw)
-	if err != nil || u.User != nil || u.Path != "" {
-		return "", false
-	}
-	scheme := strings.ToLower(u.Scheme)
-	if scheme != "http" && scheme != "https" {
-		return "", false
-	}
-	host := strings.ToLower(u.Hostname())
-	if host == "" {
-		return "", false
-	}
-	port := u.Port()
-	if port == "" {
-		if scheme == "https" {
-			port = "443"
-		} else {
-			port = "80"
-		}
-	}
-	return scheme + "://" + net.JoinHostPort(host, port), true
 }
 
 // terminateSession は run の承認コンソールへ quit を送る。run はコンソール TUI の

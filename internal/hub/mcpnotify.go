@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nananek/quagent/internal/access"
+	"github.com/nananek/quagent/internal/atomicfile"
 	"github.com/nananek/quagent/internal/console"
 	"github.com/nananek/quagent/internal/notifyhub"
 	"github.com/nananek/quagent/internal/paths"
@@ -341,7 +342,7 @@ func loadOrCreateMCPNotifySecret() (string, error) {
 		if statErr != nil {
 			return "", statErr
 		}
-		if info.Mode().Perm()&0o077 != 0 {
+		if err := atomicfile.CheckNotWorldAccessible(info.Mode().Perm()); err != nil {
 			return "", fmt.Errorf("%s の権限が広すぎる (0600 にすること)", path)
 		}
 		secret := strings.TrimSpace(string(b))

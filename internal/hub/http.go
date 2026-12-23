@@ -376,9 +376,7 @@ func (s *Server) unauthorized(w http.ResponseWriter) {
 // 交換は GET に限定する。HEAD は安全メソッドで、リンクチェッカやプレビューが
 // 先に叩いてシークレットを消費してしまうため受け付けない。
 func (s *Server) handleExchange(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
-		s.exchangeFail(w, http.StatusMethodNotAllowed)
+	if !s.requireMethod(w, r, http.MethodGet, "この URL は使えません。") {
 		return
 	}
 	secret := strings.TrimPrefix(r.URL.Path, "/s/")
@@ -511,20 +509,7 @@ func (s *Server) handleSessionDetailPage(w http.ResponseWriter, r *http.Request)
 
 // handleSettings はログイン済みの運用者に設定画面を返す。旧 /account も同じ画面を返す。
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
-		http.Error(w, "GET で呼んでください", http.StatusMethodNotAllowed)
-		return
-	}
-	kind, _ := s.authenticate(r)
-	switch kind {
-	case authOperator:
-		s.renderSettings(w)
-	case authNone:
-		s.renderLogin(w, http.StatusUnauthorized)
-	default:
-		s.unauthorized(w)
-	}
+	s.operatorPage(w, r, s.renderSettings)
 }
 
 // displayHost は navbar の左端に固定表示する、この hub のホスト名。
@@ -539,17 +524,15 @@ func (s *Server) displayHost() string {
 
 // renderSessionPage はセッションの操作画面 (端末と承認パネル) を返す。
 func (s *Server) renderSessionPage(w http.ResponseWriter, sess *Session) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// セッション名と ID だけ差し込む (それ以外は静的な JS が /api/session から取る)。
-	_ = indexTemplate.Execute(w, map[string]string{"Name": sess.Name, "ID": sess.ID, "Host": s.displayHost()})
+	s.renderHTML(w, http.StatusOK, indexTemplate, map[string]string{"Name": sess.Name, "ID": sess.ID, "Host": s.displayHost()})
 }
 
 // renderSessionDetail はセッション操作画面を返す。詳細の中身は JS が
 // /api/sessions/<ID> から取得し、読み込み中・未存在・失敗を出し分ける。
 // 端末は画面の一部 (非 remote agent のときだけ読み込むコンポーネント) として扱う。
 func (s *Server) renderSessionDetail(w http.ResponseWriter, sess *Session) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = sessionDetailTemplate.Execute(w, map[string]string{
+	s.renderHTML(w, http.StatusOK, sessionDetailTemplate, map[string]string{
 		"Name": sess.Name, "ID": sess.ID, "Agent": sess.Agent,
 		"Remote": strconv.FormatBool(sess.Remote), "Host": s.displayHost(),
 	})
@@ -557,16 +540,14 @@ func (s *Server) renderSessionDetail(w http.ResponseWriter, sess *Session) {
 
 // renderSettings は設定画面を返す。
 func (s *Server) renderSettings(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = settingsTemplate.Execute(w, map[string]string{
+	s.renderHTML(w, http.StatusOK, settingsTemplate, map[string]string{
 		"Username": s.cfg.Operator.Username, "Host": s.displayHost(),
 	})
 }
 
 // renderApprovals は承認待ちの画面を返す。一覧は JS が /api/approvals から取る。
 func (s *Server) renderApprovals(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = approvalsTemplate.Execute(w, map[string]string{"Host": s.displayHost()})
+	s.renderHTML(w, http.StatusOK, approvalsTemplate, map[string]string{"Host": s.displayHost()})
 }
 
 // sessionListEntry はセッション一覧の 1 行分。詳細は端末画面のダイアログに
@@ -612,10 +593,7 @@ func (s *Server) renderSessionList(w http.ResponseWriter) {
 			State:  sess.State(),
 		})
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := sessionListTemplate.Execute(w, view); err != nil {
-		s.logf("セッション一覧を描画できない: %v", err)
-	}
+	s.renderHTML(w, http.StatusOK, sessionListTemplate, view)
 }
 
 // 交換試行の制限。送信元ごとに窓あたりの失敗回数を数える。

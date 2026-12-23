@@ -49,9 +49,7 @@ func decodePasskeyID(s string) ([]byte, bool) {
 
 // handlePasskeys は登録済みパスキーの一覧を返す (GET /api/passkeys)。
 func (s *Server) handlePasskeys(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
-		http.Error(w, "GET で呼んでください", http.StatusMethodNotAllowed)
+	if !s.requireGet(w, r) {
 		return
 	}
 	if !s.requireOperator(w, r) {

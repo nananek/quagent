@@ -5,10 +5,6 @@
 // internal/notifyhub が行う。
 package notify
 
-func truncateRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n]) + "…"
-}
+import "github.com/nananek/quagent/internal/textutil"
+
+func truncateRunes(s string, n int) string { return textutil.TruncateRunes(s, n, "…") }

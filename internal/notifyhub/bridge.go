@@ -2,8 +2,6 @@ package notifyhub
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nananek/quagent/internal/console"
+	"github.com/nananek/quagent/internal/randutil"
 )
 
 const (
@@ -91,11 +90,11 @@ func StartBridge(cfg BridgeConfig, srv DecisionApplier, logf func(string)) *Brid
 	}
 	sessionID := strings.TrimSpace(cfg.SessionID)
 	if sessionID == "" {
-		sessionID = randomHex(16)
+		sessionID = randutil.RandomHex(16)
 	}
 	secret := cfg.Secret
 	if secret == "" {
-		secret = randomHex(32)
+		secret = randutil.RandomHex(32)
 	}
 	recMin := cfg.ReconnectMin
 	if recMin <= 0 {
@@ -137,14 +136,6 @@ func (b *Bridge) Close() {
 		b.cancel()
 		b.wg.Wait()
 	})
-}
-
-func randomHex(n int) string {
-	buf := make([]byte, n)
-	if _, err := rand.Read(buf); err == nil {
-		return hex.EncodeToString(buf)
-	}
-	return strconv.FormatInt(time.Now().UnixNano(), 16)
 }
 
 func (b *Bridge) signal() {

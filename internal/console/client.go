@@ -20,6 +20,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/nananek/quagent/internal/access"
+	"github.com/nananek/quagent/internal/textutil"
 )
 
 var statusText = map[access.Status]string{
@@ -1842,10 +1843,4 @@ func Sanitize(s string) string {
 }
 
 // truncateRunes は s を最大 n ルーンに切り、切ったら末尾に … を付ける。
-func truncateRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n]) + "…"
-}
+func truncateRunes(s string, n int) string { return textutil.TruncateRunes(s, n, "…") }

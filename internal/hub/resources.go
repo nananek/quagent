@@ -291,34 +291,18 @@ func collectMemory() memResource {
 // handleResourcesPage はログイン済みの運用者にリソース画面を返す。設定画面と
 // 同じく運用者だけに見せる。
 func (s *Server) handleResourcesPage(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
-		http.Error(w, "GET で呼んでください", http.StatusMethodNotAllowed)
-		return
-	}
-	kind, _ := s.authenticate(r)
-	switch kind {
-	case authOperator:
-		s.renderResources(w)
-	case authNone:
-		s.renderLogin(w, http.StatusUnauthorized)
-	default:
-		s.unauthorized(w)
-	}
+	s.operatorPage(w, r, s.renderResources)
 }
 
 // renderResources はリソース画面を返す。中身は JS が /api/resources から取る。
 func (s *Server) renderResources(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = resourcesTemplate.Execute(w, map[string]string{"Host": s.displayHost()})
+	s.renderHTML(w, http.StatusOK, resourcesTemplate, map[string]string{"Host": s.displayHost()})
 }
 
 // handleResourcesAPI はホストのリソース状況を返す (GET /api/resources)。
 // 運用者専用で、セッションに束縛された端末や MCP のトークンからは使えない。
 func (s *Server) handleResourcesAPI(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
-		http.Error(w, "GET で呼んでください", http.StatusMethodNotAllowed)
+	if !s.requireGet(w, r) {
 		return
 	}
 	if !s.requireOperator(w, r) {

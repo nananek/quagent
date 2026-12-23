@@ -3,6 +3,8 @@
 "use strict";
 
 (function () {
+  const ui = window.quagentUI;
+  const { el, postJSON } = ui;
   const listEl = document.getElementById("approvals-list");
   if (!listEl) return;
   const statusEl = document.getElementById("approvals-status");
@@ -13,25 +15,10 @@
   // id -> { sig, el }。内容が変わらないカードは作り直さない (入力中の質問を消さない)。
   const cards = new Map();
 
-  function el(tag, cls, text) {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text != null) e.textContent = text;
-    return e;
-  }
-
   function formatTime(rfc3339) {
     const d = new Date(rfc3339);
     if (isNaN(d.getTime())) return rfc3339 || "";
     return d.toLocaleTimeString("ja-JP", { hour12: false });
-  }
-
-  async function errorBody(res) {
-    try {
-      return (await res.text()).trim();
-    } catch (e) {
-      return "";
-    }
   }
 
   function setBusy(card, busy) {
@@ -52,15 +39,10 @@
     if (card.dataset.busy === "1") return;
     setBusy(card, true);
     setStatus(card, "", false);
-    fetch("/api/approvals/decide", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(Object.assign({ id: entry.id }, body)),
-    })
+    postJSON("/api/approvals/decide", Object.assign({ id: entry.id }, body))
       .then(async (res) => {
         if (!res.ok) {
-          const detail = await errorBody(res);
+          const detail = await ui.errorBody(res, false);
           throw new Error(detail || ("判断を送れませんでした (" + res.status + ")"));
         }
         setBusy(card, false);

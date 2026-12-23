@@ -38,8 +38,7 @@ type imageBuildState struct {
 	recipe     string
 	state      string
 	errMsg     string
-	log        []byte
-	truncated  bool
+	log        boundedLog
 	startedAt  time.Time
 	finishedAt time.Time
 }
@@ -84,26 +83,12 @@ type imagesView struct {
 // handleImagesPage はイメージ管理画面を返す。設定画面と同じく運用者だけに
 // 見せる。
 func (s *Server) handleImagesPage(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
-		http.Error(w, "GET で呼んでください", http.StatusMethodNotAllowed)
-		return
-	}
-	kind, _ := s.authenticate(r)
-	switch kind {
-	case authOperator:
-		s.renderImages(w)
-	case authNone:
-		s.renderLogin(w, http.StatusUnauthorized)
-	default:
-		s.unauthorized(w)
-	}
+	s.operatorPage(w, r, s.renderImages)
 }
 
 // renderImages はイメージ管理画面を返す。一覧は JS が /api/images から取る。
 func (s *Server) renderImages(w http.ResponseWriter) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_ = imagesTemplate.Execute(w, map[string]string{"Host": s.displayHost()})
+	s.renderHTML(w, http.StatusOK, imagesTemplate, map[string]string{"Host": s.displayHost()})
 }
 
 // collectImages はレシピとイメージの一覧を API 用に組み立てる。
@@ -142,9 +127,7 @@ func (s *Server) collectImages() (imagesView, error) {
 // handleImagesAPI はレシピとイメージの一覧と、焼き込みの状態を返す
 // (GET /api/images)。運用者専用。
 func (s *Server) handleImagesAPI(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
-		http.Error(w, "GET で呼んでください", http.StatusMethodNotAllowed)
+	if !s.requireGet(w, r) {
 		return
 	}
 	if !s.requireOperator(w, r) {
@@ -187,8 +170,8 @@ func (s *Server) imageBuildInfo() imageBuildInfo {
 	info.State = b.state
 	info.Recipe = b.recipe
 	info.Error = console.Sanitize(b.errMsg)
-	info.Log = console.Sanitize(string(b.log))
-	if b.truncated {
+	info.Log = console.Sanitize(b.log.String())
+	if b.log.Truncated() {
 		if info.Log != "" && info.Log[len(info.Log)-1] != '\n' {
 			info.Log += "\n"
 		}
@@ -213,16 +196,7 @@ func (w imageBuildWriter) Write(p []byte) (int, error) {
 	if b == nil || b.state != imageBuildRunning {
 		return len(p), nil
 	}
-	room := maxImageBuildLogBytes - len(b.log)
-	if room <= 0 {
-		b.truncated = true
-		return len(p), nil
-	}
-	n := min(len(p), room)
-	b.log = append(b.log, p[:n]...)
-	if n < len(p) {
-		b.truncated = true
-	}
+	b.log.Append(p)
 	return len(p), nil
 }
 
@@ -282,7 +256,8 @@ func (s *Server) handleImageBuild(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.imageBuild = &imageBuildState{
-		recipe: recipe.Name, state: imageBuildRunning, startedAt: time.Now(),
+		recipe: recipe.Name, state: imageBuildRunning,
+		log: newBoundedLog(maxImageBuildLogBytes), startedAt: time.Now(),
 	}
 	s.imageBuildMu.Unlock()
 

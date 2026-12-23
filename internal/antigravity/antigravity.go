@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nananek/quagent/internal/homepath"
 )
 
 // Upstream はサブスクリプションの推論・管理 API (agy が CLOUD_CODE_URL 未設定時に
@@ -114,13 +116,7 @@ func extractRefreshToken(out string) (string, error) {
 	return out, nil
 }
 
-func expandHome(p string) string {
-	if rest, ok := strings.CutPrefix(p, "~/"); ok {
-		home, _ := os.UserHomeDir()
-		return filepath.Join(home, rest)
-	}
-	return p
-}
+func expandHome(p string) string { return homepath.ExpandHome(p) }
 
 // CheckLogin は host の agy にログイン済みかだけを確かめる (通信なし)。
 // VM を起動する前に失敗を返せるよう、run 開始直後の検査用。

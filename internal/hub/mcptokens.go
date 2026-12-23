@@ -13,8 +13,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
+
+	"github.com/nananek/quagent/internal/atomicfile"
+	"github.com/nananek/quagent/internal/textutil"
 )
 
 // mcpTokensVersion は MCP トークン保存ファイルの形式の版。
@@ -88,27 +89,12 @@ type mcpTokenStore struct {
 // ストアを作る (最初の発行でファイルを作る)。
 func openMCPTokenStore(path string) (*mcpTokenStore, error) {
 	s := &mcpTokenStore{path: path, tokens: []mcpToken{}}
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return s, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("MCP トークンファイルを読めない (%s): %w", path, err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, fmt.Errorf("MCP トークンファイルを調べられない (%s): %w", path, err)
-	}
-	// トークンのハッシュは認証情報なので、他人に読ませない。
-	if perm := info.Mode().Perm(); perm&0o077 != 0 {
-		return nil, fmt.Errorf("MCP トークンファイルの権限が広すぎる (%04o): 0600 にしてください (%s)", perm, path)
-	}
 	var f mcpTokensFile
-	if err := json.Unmarshal(b, &f); err != nil {
-		return nil, fmt.Errorf("MCP トークンファイルが壊れている (%s): %w", path, err)
-	}
-	if f.Version != mcpTokensVersion {
-		return nil, fmt.Errorf("MCP トークンファイルの版が対応していない (%d): %s", f.Version, path)
+	if err := readJSONStore(path, mcpTokensVersion, &f, func() int { return f.Version }); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return s, nil
+		}
+		return nil, mcpTokenStoreReadError(path, err)
 	}
 	if f.Tokens != nil {
 		s.tokens = f.Tokens
@@ -119,21 +105,7 @@ func openMCPTokenStore(path string) (*mcpTokenStore, error) {
 // normalizeTokenName は運用者が付ける MCP トークンの名前を整える。制御文字を
 // 除き、前後の空白を落とし、空や長すぎる名前は断る。
 func normalizeTokenName(name string) (string, error) {
-	var b strings.Builder
-	for _, r := range name {
-		if unicode.IsControl(r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	n := strings.TrimSpace(b.String())
-	if n == "" {
-		return "", errMCPTokenNameEmpty
-	}
-	if utf8.RuneCountInString(n) > maxMCPTokenNameRunes {
-		return "", errMCPTokenNameLong
-	}
-	return n, nil
+	return textutil.NormalizeName(name, maxMCPTokenNameRunes, errMCPTokenNameEmpty, errMCPTokenNameLong)
 }
 
 // newMCPTokenID はトークンの識別子 (16 バイトの乱数の 16 進表記) を作る。
@@ -262,10 +234,6 @@ func (s *mcpTokenStore) authenticate(token string) (mcpTokenInfo, bool) {
 
 // saveLocked は現在の内容を 0600 の一時ファイルに書いてから置き換える。
 func (s *mcpTokenStore) saveLocked() error {
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("MCP トークンの保存先を作れない (%s): %w", dir, err)
-	}
 	tokens := make([]mcpToken, len(s.tokens))
 	copy(tokens, s.tokens)
 	b, err := json.MarshalIndent(mcpTokensFile{
@@ -276,36 +244,26 @@ func (s *mcpTokenStore) saveLocked() error {
 		return fmt.Errorf("MCP トークンを JSON にできない: %w", err)
 	}
 	b = append(b, '\n')
-	f, err := os.CreateTemp(dir, ".hub-mcp-tokens-*")
-	if err != nil {
-		return fmt.Errorf("MCP トークンの一時ファイルを作れない: %w", err)
+	err = atomicfile.WriteFile(s.path, b, 0o600, atomicfile.WriteOptions{
+		DirPerm:     0o700,
+		TempPattern: ".hub-mcp-tokens-*",
+	})
+	if err == nil {
+		return nil
 	}
-	tmp := f.Name()
-	cleanup := func() {
-		_ = f.Close()
-		_ = os.Remove(tmp)
+	var ae *atomicfile.Error
+	if errors.As(err, &ae) {
+		switch ae.Op {
+		case atomicfile.OpMkdir:
+			return fmt.Errorf("MCP トークンの保存先を作れない (%s): %w", filepath.Dir(s.path), ae.Err)
+		case atomicfile.OpCreateTemp:
+			return fmt.Errorf("MCP トークンの一時ファイルを作れない: %w", ae.Err)
+		case atomicfile.OpRename:
+			return fmt.Errorf("MCP トークンファイルを置き換えられない (%s): %w", s.path, ae.Err)
+		}
+		return ae.Err
 	}
-	if err := f.Chmod(0o600); err != nil {
-		cleanup()
-		return err
-	}
-	if _, err := f.Write(b); err != nil {
-		cleanup()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		cleanup()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("MCP トークンファイルを置き換えられない (%s): %w", s.path, err)
-	}
-	return nil
+	return err
 }
 
 // loadMCPTokenStore は MCP トークンストアを一度だけ開いて返す。2 回目以降は

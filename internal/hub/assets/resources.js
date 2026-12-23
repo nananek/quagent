@@ -3,18 +3,12 @@
 "use strict";
 
 (function () {
+  const { el } = window.quagentUI;
   const listEl = document.getElementById("resources-list");
   if (!listEl) return;
   const statusEl = document.getElementById("resources-status");
   const errorEl = document.getElementById("resources-error");
   const POLL_MS = 5000;
-
-  function el(tag, cls, text) {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text != null) e.textContent = text;
-    return e;
-  }
 
   function fmtBytes(n) {
     if (n == null) return "不明";

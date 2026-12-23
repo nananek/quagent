@@ -84,12 +84,8 @@ func passwordLoginKey(r *http.Request, username string) string {
 
 // renderLogin はログイン画面 (パスキーとユーザー名/パスワード) を返す。
 func (s *Server) renderLogin(w http.ResponseWriter, status int) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(status)
-	if err := loginTemplate.Execute(w, struct {
+	s.renderHTML(w, status, loginTemplate, struct {
 		PasswordEnabled bool
 		Host            string
-	}{s.passwordLoginEnabled(), s.displayHost()}); err != nil {
-		s.logf("ログイン画面を描画できない: %v", err)
-	}
+	}{s.passwordLoginEnabled(), s.displayHost()})
 }

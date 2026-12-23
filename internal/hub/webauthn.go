@@ -185,16 +185,6 @@ func newWebAuthn(baseURL string, override WebAuthnConfig) (*webauthn.WebAuthn, e
 	return w, nil
 }
 
-// requirePost は POST 以外を断る。
-func (s *Server) requirePost(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST")
-		http.Error(w, "POST で呼んでください", http.StatusMethodNotAllowed)
-		return false
-	}
-	return true
-}
-
 // passkeyReady は WebAuthn が設定されていることを確かめる。設定できていない
 // ときは 503 を返す。
 func (s *Server) passkeyReady(w http.ResponseWriter) bool {

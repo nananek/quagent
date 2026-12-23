@@ -26,13 +26,12 @@ const (
 
 // startupEntry は 1 セッション分の起動ログ。内容は hub のメモリにだけ置く。
 type startupEntry struct {
-	id        string
-	name      string
-	state     string
-	errMsg    string
-	log       []byte
-	truncated bool
-	updated   time.Time
+	id      string
+	name    string
+	state   string
+	errMsg  string
+	log     boundedLog
+	updated time.Time
 }
 
 // startupInfo は起動ログ API が返す JSON。
@@ -94,7 +93,8 @@ func (s *Server) BeginStartupLog(id, name string) {
 	defer s.startupMu.Unlock()
 	s.ensureStartupRoomLocked(id)
 	s.startups[id] = &startupEntry{
-		id: id, name: name, state: StartupStateStarting, updated: time.Now(),
+		id: id, name: name, state: StartupStateStarting,
+		log: newBoundedLog(maxStartupLogBytes), updated: time.Now(),
 	}
 }
 
@@ -110,15 +110,8 @@ func (s *Server) AppendStartupLog(id string, p []byte) {
 	if e == nil || e.state != StartupStateStarting {
 		return
 	}
-	room := maxStartupLogBytes - len(e.log)
-	if room <= 0 {
-		e.truncated = true
+	if !e.log.Append(p) {
 		return
-	}
-	n := min(len(p), room)
-	e.log = append(e.log, p[:n]...)
-	if n < len(p) {
-		e.truncated = true
 	}
 	e.updated = time.Now()
 }
@@ -147,7 +140,7 @@ func (s *Server) FailStartupLog(id, reason string) {
 	s.ensureStartupRoomLocked(id)
 	e := s.startups[id]
 	if e == nil {
-		e = &startupEntry{id: id, name: id}
+		e = &startupEntry{id: id, name: id, log: newBoundedLog(maxStartupLogBytes)}
 		s.startups[id] = e
 	}
 	e.state = StartupStateFailed
@@ -173,12 +166,12 @@ func (s *Server) startupInfo(id string) startupInfo {
 	found := false
 	if cur := s.startups[id]; cur != nil {
 		e = *cur
-		e.log = append([]byte(nil), cur.log...)
+		e.log.buf = append([]byte(nil), cur.log.buf...)
 		found = true
 	} else if hasAlias {
 		if cur := s.startups[aliasID]; cur != nil {
 			e = *cur
-			e.log = append([]byte(nil), cur.log...)
+			e.log.buf = append([]byte(nil), cur.log.buf...)
 			found = true
 		}
 	}
@@ -189,8 +182,8 @@ func (s *Server) startupInfo(id string) startupInfo {
 		info.Name = e.name
 		info.State = e.state
 		info.Error = console.Sanitize(e.errMsg)
-		info.Log = console.Sanitize(string(e.log))
-		if e.truncated {
+		info.Log = console.Sanitize(e.log.String())
+		if e.log.Truncated() {
 			if info.Log != "" && !strings.HasSuffix(info.Log, "\n") {
 				info.Log += "\n"
 			}
@@ -264,9 +257,7 @@ func startupAPIPathID(path string) (string, bool) {
 
 // handleStartupAPI は起動ログを返す (GET /api/startup/<ID>)。運用者だけが読める。
 func (s *Server) handleStartupAPI(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
-		http.Error(w, "GET で呼んでください", http.StatusMethodNotAllowed)
+	if !s.requireGet(w, r) {
 		return
 	}
 	if !s.requireOperator(w, r) {
@@ -302,10 +293,7 @@ func (s *Server) renderStartupPage(w http.ResponseWriter, r *http.Request, id st
 	if !s.requireOperator(w, r) {
 		return
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := startupTemplate.Execute(w, map[string]string{
+	s.renderHTML(w, http.StatusOK, startupTemplate, map[string]string{
 		"ID": id, "Name": s.startupDisplayName(id), "Host": s.displayHost(),
-	}); err != nil {
-		s.logf("起動ログ画面を描画できない: %v", err)
-	}
+	})
 }

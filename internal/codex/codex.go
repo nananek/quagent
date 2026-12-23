@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nananek/quagent/internal/homepath"
 )
 
 // Upstream は ChatGPT バックエンドの向き先。
@@ -148,13 +150,7 @@ func extractAuth(out string) (AuthInfo, error) {
 	return AuthInfo{AccessToken: out}, nil
 }
 
-func expandHome(p string) string {
-	if rest, ok := strings.CutPrefix(p, "~/"); ok {
-		home, _ := os.UserHomeDir()
-		return filepath.Join(home, rest)
-	}
-	return p
-}
+func expandHome(p string) string { return homepath.ExpandHome(p) }
 
 // readAuthFrom は認証情報を読む。src が設定されていればそれを使い、無ければ TokenFile を読む。
 func readAuthFrom(src RefreshSource) (AuthInfo, error) {

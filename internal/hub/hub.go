@@ -340,6 +340,7 @@ func (s *Server) routes() http.Handler {
 var assetContentType = map[string]string{
 	"app.css":       "text/css; charset=utf-8",
 	"app.js":        "text/javascript; charset=utf-8",
+	"hub-ui.js":     "text/javascript; charset=utf-8",
 	"login.js":      "text/javascript; charset=utf-8",
 	"passkey.js":    "text/javascript; charset=utf-8",
 	"mcp-tokens.js": "text/javascript; charset=utf-8",

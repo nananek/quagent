@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/nananek/quagent/internal/access"
+	"github.com/nananek/quagent/internal/atomicfile"
 	"github.com/nananek/quagent/internal/console"
 	"github.com/nananek/quagent/internal/notify"
 )
@@ -190,47 +191,34 @@ func (s *Server) saveLocked() {
 		s.logf("discord-hub の状態を JSON にできない: " + err.Error())
 		return
 	}
-	dir := filepath.Dir(s.statePath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		s.logf("discord-hub の状態ディレクトリを作れない: " + err.Error())
+	err = atomicfile.WriteFile(s.statePath, b, 0o600, atomicfile.WriteOptions{
+		DirPerm:     0o700,
+		TempPattern: ".discord-hub-state-*",
+	})
+	if err == nil {
 		return
 	}
-	tmp, err := os.CreateTemp(dir, ".discord-hub-state-*")
-	if err != nil {
-		s.logf("discord-hub の状態を書き出せない: " + err.Error())
-		return
-	}
-	name := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(name)
+	var ae *atomicfile.Error
+	if errors.As(err, &ae) {
+		switch ae.Op {
+		case atomicfile.OpMkdir:
+			s.logf("discord-hub の状態ディレクトリを作れない: " + ae.Err.Error())
+		case atomicfile.OpCreateTemp:
+			s.logf("discord-hub の状態を書き出せない: " + ae.Err.Error())
+		case atomicfile.OpChmod:
+			s.logf("discord-hub の状態ファイルの権限を設定できない: " + ae.Err.Error())
+		case atomicfile.OpWrite:
+			s.logf("discord-hub の状態を書き込めない: " + ae.Err.Error())
+		case atomicfile.OpSync:
+			s.logf("discord-hub の状態を同期できない: " + ae.Err.Error())
+		case atomicfile.OpClose:
+			s.logf("discord-hub の状態ファイルを閉じられない: " + ae.Err.Error())
+		case atomicfile.OpRename:
+			s.logf("discord-hub の状態ファイルを置き換えられない: " + ae.Err.Error())
 		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		s.logf("discord-hub の状態ファイルの権限を設定できない: " + err.Error())
 		return
 	}
-	if _, err := tmp.Write(b); err != nil {
-		_ = tmp.Close()
-		s.logf("discord-hub の状態を書き込めない: " + err.Error())
-		return
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		s.logf("discord-hub の状態を同期できない: " + err.Error())
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		s.logf("discord-hub の状態ファイルを閉じられない: " + err.Error())
-		return
-	}
-	if err := os.Rename(name, s.statePath); err != nil {
-		s.logf("discord-hub の状態ファイルを置き換えられない: " + err.Error())
-		return
-	}
-	cleanup = false
+	s.logf("discord-hub の状態を書き出せない: " + err.Error())
 }
 
 // recoverPendingLocked は前回のプロセスで未確定だったリクエストを失敗 (期限切れ)
