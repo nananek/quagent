@@ -12,33 +12,6 @@ import (
 // maxApprovalAPIBody は承認の判断 API が受け取る JSON の上限。
 const maxApprovalAPIBody = 8 << 10
 
-// runDecisionType は run の申請種別 -> 判断メッセージの種別。
-var runDecisionType = map[string]string{
-	"request":       "decide",
-	"relaxrequest":  "relaxdecide",
-	"prrequest":     "prdecide",
-	"dockerrequest": "dockerdecide",
-	"batchrequest":  "batchdecide",
-	"clip":          "clipdecide",
-}
-
-// runDecisionKinds は申請種別ごとに許す承認の種類。空は種類を取らない申請
-// (成立するかどうかだけを決める)。
-var runDecisionKinds = map[string][]string{
-	"request":       {"once", "session", "always"},
-	"relaxrequest":  {"once", "session"},
-	"batchrequest":  {"once", "session"},
-	"prrequest":     nil,
-	"dockerrequest": nil,
-	"clip":          nil,
-}
-
-// questionAllowedKinds は質問 (問い返し) を返せる申請種別。
-var questionAllowedKinds = map[string]bool{
-	"request":      true,
-	"relaxrequest": true,
-}
-
 // approvalDecisionReq は POST /api/approvals/decide の本文。
 type approvalDecisionReq struct {
 	ID       string `json:"id"`
@@ -100,7 +73,7 @@ func (s *Server) handleApprovalDecision(w http.ResponseWriter, r *http.Request) 
 // 常設中継から console.sock へ流すだけで、一覧からは消さない (消えるのは
 // コンソールが決着を broadcast したとき)。
 func (s *Server) decideRunApproval(w http.ResponseWriter, ref runApprovalRef, req approvalDecisionReq) {
-	decideType, ok := runDecisionType[ref.Kind]
+	decideType, ok := console.DecisionTypeFor(ref.Kind)
 	if !ok {
 		http.Error(w, "この申請には判断を送れない", http.StatusBadRequest)
 		return
@@ -121,7 +94,7 @@ func (s *Server) decideRunApproval(w http.ResponseWriter, ref runApprovalRef, re
 		}
 		msg.Status = access.Denied
 	case string(access.Question):
-		if !questionAllowedKinds[ref.Kind] {
+		if !questionAllowed(ref.Kind) {
 			http.Error(w, "この申請には質問を返せない", http.StatusBadRequest)
 			return
 		}
@@ -157,19 +130,14 @@ func (s *Server) decideRunApproval(w http.ResponseWriter, ref runApprovalRef, re
 	writeJSON(w, map[string]bool{"ok": true})
 }
 
-// allowedDecisionKind は承認の種類が申請種別に合うかを返す。種類を取らない
-// 申請では空だけを許す。
+// allowedDecisionKind は承認の種類が申請種別の選択肢に含まれるかを返す。
 func allowedDecisionKind(kind, k string) bool {
-	kinds := runDecisionKinds[kind]
-	if len(kinds) == 0 {
-		return k == ""
-	}
-	for _, allowed := range kinds {
-		if k == allowed {
-			return true
-		}
-	}
-	return false
+	return console.DecisionKindAllowed(kind, access.Kind(k))
+}
+
+// questionAllowed は申請種別の選択肢に質問 (問い返し) が含まれるかを返す。
+func questionAllowed(kind string) bool {
+	return console.QuestionAllowedFor(kind)
 }
 
 // decideMCPApproval は MCP からの依頼に判断を返す。許可・拒否のほかに

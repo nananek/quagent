@@ -164,17 +164,26 @@
       card.appendChild(row);
       return row;
     };
+    const appendDecisions = () => {
+      if (!Array.isArray(entry.decisions) || entry.decisions.length === 0) return;
+      const r = buttons();
+      for (const d of entry.decisions) {
+        const cls = d.style || null;
+        if (d.status === "question") {
+          addButton(r, d.label, cls, () => openQuestion(card, entry));
+        } else if (d.kind) {
+          addButton(r, d.label, cls, () => decide(d.status, d.kind));
+        } else {
+          addButton(r, d.label, cls, () => decide(d.status));
+        }
+      }
+    };
 
     switch (entry.kind) {
       case "request": {
         appendDomains(card, s.domains);
         appendReason(card, s.reason, "理由: ");
-        const r = buttons();
-        addButton(r, "今回だけ", "primary", () => decide("approved", "once"));
-        addButton(r, "このセッション中", null, () => decide("approved", "session"));
-        addButton(r, "今後ずっと", null, () => decide("approved", "always"));
-        addButton(r, "拒否", "danger", () => decide("denied"));
-        addButton(r, "質問", null, () => openQuestion(card, entry));
+        appendDecisions();
         break;
       }
       case "relaxrequest": {
@@ -184,37 +193,27 @@
         if (s.relax_methods && s.relax_methods.length) detail.push("メソッド: " + s.relax_methods.join(", "));
         if (s.allow_body) detail.push("リクエストボディの送信を許可");
         if (detail.length) card.appendChild(el("div", "reason", detail.join("\n")));
-        const r = buttons();
-        addButton(r, "許可", "primary", () => decide("approved", "once"));
-        addButton(r, "このセッション中", null, () => decide("approved", "session"));
-        addButton(r, "拒否", "danger", () => decide("denied"));
-        addButton(r, "質問", null, () => openQuestion(card, entry));
+        appendDecisions();
         break;
       }
       case "prrequest": {
         appendReason(card, s.repo, "リポジトリ: ");
         appendReason(card, s.title);
         appendReason(card, s.body);
-        const r = buttons();
-        addButton(r, "作成", "primary", () => decide("approved"));
-        addButton(r, "中止", "danger", () => decide("denied"));
+        appendDecisions();
         break;
       }
       case "dockerrequest": {
         card.appendChild(el("div", "reason",
           (s.docker_registry || "") + "/" + (s.docker_repository || "") + ":" + (s.docker_reference || "")));
-        const r = buttons();
-        addButton(r, "取得", "primary", () => decide("approved"));
-        addButton(r, "拒否", "danger", () => decide("denied"));
+        appendDecisions();
         break;
       }
       case "batchrequest": {
         if (s.batch_metadata) {
           card.appendChild(el("div", "reason",
             "依存関係の解決のため、上流レジストリへパッケージ情報を問い合わせます。取得した名前はログに残ります。"));
-          const r = buttons();
-          addButton(r, "この run 中許可", "primary", () => decide("approved", "session"));
-          addButton(r, "拒否", "danger", () => decide("denied"));
+          appendDecisions();
           break;
         }
         const items = s.batch_items || [];
@@ -222,17 +221,12 @@
           card.appendChild(el("div", "reason",
             items.map((i) => i.name + (i.version ? "@" + i.version : "")).join(", ")));
         }
-        const r = buttons();
-        addButton(r, "取得", "primary", () => decide("approved", "once"));
-        addButton(r, "この run 中まとめて許可", null, () => decide("approved", "session"));
-        addButton(r, "拒否", "danger", () => decide("denied"));
+        appendDecisions();
         break;
       }
       case "clip": {
         appendReason(card, s.text);
-        const r = buttons();
-        addButton(r, "コピー", "primary", () => decide("approved"));
-        addButton(r, "拒否", "danger", () => decide("denied"));
+        appendDecisions();
         break;
       }
       case "mcp_launch":
@@ -251,10 +245,7 @@
           }
           card.appendChild(el("div", "reason", "詳細:\n" + detail));
         }
-        const r = buttons();
-        addButton(r, "承認する", "primary", () => decide("approved"));
-        addButton(r, "拒否する", "danger", () => decide("denied"));
-        addButton(r, "質問", null, () => openQuestion(card, entry));
+        appendDecisions();
         break;
       }
       default: {

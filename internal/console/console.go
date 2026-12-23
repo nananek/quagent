@@ -41,6 +41,12 @@ type Msg struct {
 	Kind     access.Kind   `json:"kind,omitempty"`
 	Question string        `json:"question,omitempty"`
 
+	// Decisions は申請メッセージに対して選べる判断。サーバーが配信し、
+	// 旧来のメッセージでは省略される。
+	Decisions []DecisionOption `json:"decisions,omitempty"`
+	// DecideType は選んだ判断を送るときのメッセージ種別。
+	DecideType string `json:"decide_type,omitempty"`
+
 	Text string `json:"text,omitempty"`
 	Data []byte `json:"data,omitempty"` // クリップボードに入れたい中身
 	Size int    `json:"size,omitempty"`
