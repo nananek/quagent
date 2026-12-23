@@ -571,22 +571,11 @@ func launchApprovalSummary(refs []remoterepo.Ref, agent string) string {
 
 // launchApprovalDetail は承認画面に出す起動の全項目を返す。
 func launchApprovalDetail(req launchRequest) map[string]any {
-	return map[string]any{
-		"urls":            req.URLs,
-		"agent":           req.Agent,
-		"remote":          req.Remote,
-		"branch":          req.Branch,
-		"image":           req.Image,
-		"cpus":            req.CPUs,
-		"mem_mib":         req.MemMiB,
-		"tools":           req.Tools,
-		"with_tools":      req.WithTools,
-		"without_tools":   req.WithoutTools,
-		"allow":           req.Allow,
-		"local_head":      req.LocalHead,
-		"nested_virt":     req.NestedVirt,
-		"pr_approval_off": req.PRApprovalOff,
+	detail := make(map[string]any, len(launchFieldMetas))
+	for _, f := range launchFieldMetas {
+		detail[f.key] = f.value(req)
 	}
+	return detail
 }
 
 // validateLaunchFields は起動リクエストの各項目 (URL の許可照合を除く) を
