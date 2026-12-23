@@ -2,7 +2,6 @@ package hub
 
 import (
 	"crypto/subtle"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -44,9 +43,8 @@ func (s *Server) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxPasswordLoginBody)
 	var req passwordLoginReq
-	decodeErr := json.NewDecoder(r.Body).Decode(&req)
+	decodeErr := decodeJSONBody(w, r, maxPasswordLoginBody, &req)
 	configuredUser := strings.TrimSpace(s.cfg.Operator.Username)
 	configuredHash := strings.TrimSpace(s.cfg.Operator.PasswordHash)
 

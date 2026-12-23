@@ -323,13 +323,10 @@ func (s *Server) handleMCPTokenIssue(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOperator(w, r) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxMCPTokenAPIBody)
 	var req struct {
 		Name string `json:"name"`
 	}
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, maxMCPTokenAPIBody, &req); err != nil {
 		http.Error(w, "リクエストを読めない", http.StatusBadRequest)
 		return
 	}
@@ -380,13 +377,10 @@ func (s *Server) handleMCPTokenRevoke(w http.ResponseWriter, r *http.Request) {
 	if !s.requireOperator(w, r) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxMCPTokenAPIBody)
 	var req struct {
 		ID string `json:"id"`
 	}
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, maxMCPTokenAPIBody, &req); err != nil {
 		http.Error(w, "リクエストを読めない", http.StatusBadRequest)
 		return
 	}

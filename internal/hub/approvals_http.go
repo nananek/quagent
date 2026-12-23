@@ -1,7 +1,6 @@
 package hub
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -50,11 +49,8 @@ func (s *Server) handleApprovalDecision(w http.ResponseWriter, r *http.Request) 
 	if !s.requireOperator(w, r) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxApprovalAPIBody)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
 	var req approvalDecisionReq
-	if err := dec.Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, maxApprovalAPIBody, &req); err != nil {
 		http.Error(w, "リクエストを読めない", http.StatusBadRequest)
 		return
 	}
