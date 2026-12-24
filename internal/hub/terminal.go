@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,10 +38,18 @@ type controlClient struct {
 	sink func([]byte)
 
 	cmdMu   sync.Mutex // コマンドは 1 つずつ流す
-	replies chan []string
+	replies chan controlReply
+
+	// outSeq は read ゴルーチンだけが触る、sink へ渡した出力の通し番号。
+	// 応答ブロックにもこの時点の番号を付けて、画面スナップショットに
+	// 取り込まれた出力とそれ以降の出力を区別できるようにする。
+	outSeq uint64
 
 	pasteOnce sync.Once
 	pasteRaw  bool // paste-buffer が -S を受け付けるか
+
+	captureOnce sync.Once
+	capturePad  bool // capture-pane が -N (末尾の空白を保つ) を受け付けるか
 
 	closeOnce sync.Once
 	done      chan struct{}
@@ -50,13 +59,20 @@ type controlClient struct {
 // errControlClosed は control client が終了しているときのエラー。
 var errControlClosed = errors.New("tmux の control client が終了している")
 
+// controlReply は tmux コマンドの返答ブロックと、その返答を読んだ時点の
+// sink 出力番号。
+type controlReply struct {
+	lines []string
+	seq   uint64
+}
+
 // startControl は session に control mode で接続し、エージェントのペイン (index 0) を
 // 特定する。sink はペインの出力を順に受け取る (nil なら捨てる)。
 func startControl(session string, sink func([]byte)) (*controlClient, error) {
 	c := &controlClient{
 		session: session,
 		sink:    sink,
-		replies: make(chan []string, 16),
+		replies: make(chan controlReply, 16),
 		done:    make(chan struct{}),
 	}
 	cmd := exec.Command(tmuxBinary, "-C", "attach-session", "-t", session)
@@ -130,13 +146,14 @@ func (c *controlClient) read(r io.Reader) {
 		case strings.HasPrefix(line, "%output "):
 			pane, data, ok := parseOutput(line)
 			if ok && pane == c.pane && c.sink != nil && len(data) > 0 {
+				c.outSeq++
 				c.sink(data)
 			}
 		case strings.HasPrefix(line, "%begin "):
 			inBlock, block = true, block[:0]
 		case strings.HasPrefix(line, "%end "), strings.HasPrefix(line, "%error"):
 			if inBlock {
-				c.pushReply(block)
+				c.pushReply(block, c.outSeq)
 				inBlock = false
 			}
 		case strings.HasPrefix(line, "%exit"):
@@ -151,21 +168,29 @@ func (c *controlClient) read(r io.Reader) {
 }
 
 // pushReply は返答ブロックを送る。受信側が詰まっていれば捨てる (出力の処理を止めない)。
-func (c *controlClient) pushReply(block []string) {
+func (c *controlClient) pushReply(block []string, seq uint64) {
 	cp := append([]string(nil), block...)
 	select {
-	case c.replies <- cp:
+	case c.replies <- controlReply{lines: cp, seq: seq}:
 	default:
 	}
 }
 
 // run は cmd を実行し、その返答行を返す。標識 (marker) を付けて他の返答と区別する。
 func (c *controlClient) run(cmd string) ([]string, error) {
+	lines, _, err := c.runWithSeq(cmd)
+	return lines, err
+}
+
+// runWithSeq は run と同じだが、返答を読んだ時点の sink 出力番号も返す。
+// その番号以下の出力は返答より前に sink へ渡されており、コマンドの結果
+// (画面スナップショットなど) に反映済みとみなせる。
+func (c *controlClient) runWithSeq(cmd string) ([]string, uint64, error) {
 	c.cmdMu.Lock()
 	defer c.cmdMu.Unlock()
 	select {
 	case <-c.done:
-		return nil, errControlClosed
+		return nil, 0, errControlClosed
 	default:
 	}
 	// 前のコマンドの残りの返答を捨てる。
@@ -173,7 +198,7 @@ func (c *controlClient) run(cmd string) ([]string, error) {
 	marker := "quagent-reply-" + randutil.RandomHex(8)
 	full := cmd + " ; display-message -p '" + marker + "'"
 	if _, err := io.WriteString(c.stdin, full+"\n"); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var out []string
 	t := time.NewTimer(5 * time.Second)
@@ -181,14 +206,14 @@ func (c *controlClient) run(cmd string) ([]string, error) {
 	for {
 		select {
 		case <-c.done:
-			return nil, errControlClosed
+			return nil, 0, errControlClosed
 		case <-t.C:
-			return nil, fmt.Errorf("tmux の応答が無い: %s", cmd)
-		case block := <-c.replies:
-			if containsLine(block, marker) {
-				return out, nil
+			return nil, 0, fmt.Errorf("tmux の応答が無い: %s", cmd)
+		case reply := <-c.replies:
+			if containsLine(reply.lines, marker) {
+				return out, reply.seq, nil
 			}
-			out = append(out, block...)
+			out = append(out, reply.lines...)
 		}
 	}
 }
@@ -346,17 +371,182 @@ func (c *controlClient) Resize(cols, rows int) error {
 	return c.fire(fmt.Sprintf("refresh-client -C %dx%d", cols, rows))
 }
 
-// Capture はペインの現在の画面を (色付きで) 取り出す。ブラウザが繋いだ直後の
-// 初期表示に使う。
-func (c *controlClient) Capture() ([]byte, error) {
-	lines, err := c.run(fmt.Sprintf("capture-pane -p -e -t %s", c.pane))
+// termStatePrefix はペインの端末モードを画面と一緒に取り出すときの目印。
+const termStatePrefix = "QUAGENT_TERM_STATE|"
+
+// termStateFormat は tmux の表示フォーマット。順番は parseTerminalModes と揃える。
+const termStateFormat = termStatePrefix +
+	"#{alternate_on}|#{mouse_any_flag}|#{mouse_standard_flag}|#{mouse_button_flag}|" +
+	"#{mouse_utf8_flag}|#{mouse_sgr_flag}|#{bracket_paste_flag}|#{cursor_flag}|" +
+	"#{keypad_cursor_flag}|#{keypad_flag}|#{wrap_flag}|#{insert_flag}|#{cursor_x}|#{cursor_y}"
+
+// terminalModes はペインが現在有効にしている端末モード。再接続したブラウザの
+// xterm.js にも同じモードを入れ直す (マウスやブラケットペースト、代替画面が
+// 起動時の出力にしか含まれないと、後から繋いだ端末で効かなくなる)。
+type terminalModes struct {
+	alternate         bool
+	mouseAny          bool
+	mouseStandard     bool
+	mouseButton       bool
+	mouseUTF8         bool
+	mouseSGR          bool
+	bracketPaste      bool
+	bracketPasteKnown bool
+	cursorVisible     bool
+	keypadCursor      bool
+	keypad            bool
+	wrap              bool
+	insert            bool
+	cursorX           int
+	cursorY           int
+	hasCursor         bool
+}
+
+func parseTerminalModes(s string) terminalModes {
+	fields := strings.Split(s, "|")
+	raw := func(i int) string {
+		if i >= len(fields) {
+			return ""
+		}
+		return strings.TrimSpace(fields[i])
+	}
+	num := func(i int) int {
+		n, _ := strconv.Atoi(raw(i))
+		return n
+	}
+	m := terminalModes{
+		alternate:         num(0) != 0,
+		mouseAny:          num(1) != 0,
+		mouseStandard:     num(2) != 0,
+		mouseButton:       num(3) != 0,
+		mouseUTF8:         num(4) != 0,
+		mouseSGR:          num(5) != 0,
+		bracketPaste:      num(6) != 0,
+		bracketPasteKnown: raw(6) != "",
+		cursorVisible:     num(7) != 0,
+		keypadCursor:      num(8) != 0,
+		keypad:            num(9) != 0,
+		wrap:              num(10) != 0,
+		insert:            num(11) != 0,
+		cursorX:           num(12),
+		cursorY:           num(13),
+		hasCursor:         len(fields) >= 14,
+	}
+	return m
+}
+
+// terminalInitSequence は画面スナップショットの前に、xterm.js へ現在の端末
+// モードを反映して画面をクリアし、内容を描いたあとにカーソルを実際の位置へ
+// 置くバイト列を返す。
+func terminalInitSequence(m terminalModes, lines []string) []byte {
+	var b bytes.Buffer
+	if m.alternate {
+		b.WriteString("\x1b[?1049h")
+	} else {
+		b.WriteString("\x1b[?1049l")
+	}
+	// いったん既定へ戻してから、tmux が把握しているモードだけを有効にする。
+	b.WriteString("\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1004l")
+	if m.bracketPasteKnown {
+		b.WriteString("\x1b[?2004l")
+	}
+	b.WriteString("\x1b[?25h\x1b[?1l\x1b>\x1b[?7h\x1b[4l\x1b[r")
+	if m.mouseAny {
+		switch {
+		case m.mouseButton:
+			b.WriteString("\x1b[?1002h")
+		case m.mouseStandard:
+			b.WriteString("\x1b[?1000h")
+		default:
+			b.WriteString("\x1b[?1003h")
+		}
+		if m.mouseUTF8 {
+			b.WriteString("\x1b[?1005h")
+		}
+		if m.mouseSGR {
+			b.WriteString("\x1b[?1006h")
+		}
+	}
+	if m.bracketPaste {
+		b.WriteString("\x1b[?2004h")
+	}
+	if m.keypadCursor {
+		b.WriteString("\x1b[?1h")
+	}
+	if m.keypad {
+		b.WriteString("\x1b=")
+	}
+	if m.wrap {
+		b.WriteString("\x1b[?7h")
+	}
+	if m.insert {
+		b.WriteString("\x1b[4h")
+	}
+	b.WriteString("\x1b[0m\x1b[2J\x1b[H")
+	for i, ln := range lines {
+		if i > 0 {
+			b.WriteString("\r\n")
+		}
+		b.WriteString(ln)
+	}
+	if m.hasCursor {
+		fmt.Fprintf(&b, "\x1b[%d;%dH", max(1, m.cursorY+1), max(1, m.cursorX+1))
+	}
+	if m.cursorVisible {
+		b.WriteString("\x1b[?25h")
+	} else {
+		b.WriteString("\x1b[?25l")
+	}
+	return b.Bytes()
+}
+
+// captureTrailingFlag は capture-pane に付ける -N (末尾の空白も取り出す) の
+// 有無を返す。TUI が背景色で画面を埋めているとき、末尾の空白を落とすと
+// 右端の背景が欠ける。対応しない tmux では付けない。
+func (c *controlClient) captureTrailingFlag() string {
+	c.captureOnce.Do(func() {
+		lines, err := c.run("list-commands capture-pane")
+		if err != nil {
+			return
+		}
+		for _, ln := range lines {
+			if hasShortFlag(ln, 'N') {
+				c.capturePad = true
+				return
+			}
+		}
+	})
+	if c.capturePad {
+		return " -N"
+	}
+	return ""
+}
+
+// CaptureWithSeq はペインの現在の画面と端末モードを取り出し、その結果に
+// 反映済みの出力番号を返す。ブラウザが繋いだ直後の初期表示に使う。
+func (c *controlClient) CaptureWithSeq() ([]byte, uint64, error) {
+	cmd := fmt.Sprintf("capture-pane -p -e%s -t %s ; display-message -p -t %s %s",
+		c.captureTrailingFlag(), quote(c.pane), quote(c.pane), quote(termStateFormat))
+	lines, seq, err := c.runWithSeq(cmd)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	if len(lines) == 0 {
-		return nil, nil
+	modes := terminalModes{cursorVisible: true, wrap: true}
+	screen := lines
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.HasPrefix(lines[i], termStatePrefix) {
+			modes = parseTerminalModes(strings.TrimPrefix(lines[i], termStatePrefix))
+			screen = lines[:i]
+			break
+		}
 	}
-	return []byte(strings.Join(lines, "\r\n") + "\r\n"), nil
+	return terminalInitSequence(modes, screen), seq, nil
+}
+
+// Capture はペインの現在の画面を (色付きで、端末モードも反映して) 取り出す。
+func (c *controlClient) Capture() ([]byte, error) {
+	b, _, err := c.CaptureWithSeq()
+	return b, err
 }
 
 // Close は control client を終了する。

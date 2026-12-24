@@ -43,7 +43,7 @@
     return res;
   }
 
-  function startBuild(recipe, refresh, statusNode) {
+  function startBuild(recipe, refresh, statusNode, button) {
     postJSON("/api/images/build", { recipe: recipe, refresh: refresh })
       .then(() => {
         if (statusNode) statusNode.textContent = "更新を開始しました。進捗は下に出ます。";
@@ -51,6 +51,7 @@
         load();
       })
       .catch((e) => {
+        if (button) button.disabled = false;
         if (statusNode) statusNode.textContent = e.message || "更新を開始できませんでした。";
       });
   }
@@ -126,7 +127,7 @@
     buildBtn.disabled = !!buildRunning;
     buildBtn.addEventListener("click", () => {
       buildBtn.disabled = true;
-      startBuild(recipe.name, refreshBox.checked, status);
+      startBuild(recipe.name, refreshBox.checked, status, buildBtn);
     });
     row.append(buildBtn, refreshLabel, status);
     card.appendChild(row);

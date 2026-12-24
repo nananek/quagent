@@ -11,6 +11,52 @@
   let term = null;
   let terminalStarted = false;
   let approvalsStarted = false;
+  let leavingSessionPage = false;
+
+  function currentSessionID() {
+    const root = document.getElementById("session-detail") || document.getElementById("startup-panel");
+    return (root && root.dataset ? root.dataset.session : "") ||
+      (document.body && document.body.dataset ? document.body.dataset.session : "") || "";
+  }
+
+  // セッションが終了したら、切断したまま画面に留まらずセッション一覧へ戻す。
+  // 戻り先は履歴に残さない (ブラウザの戻るで終了済みの画面に戻らないように)。
+  function leaveToSessionList() {
+    if (leavingSessionPage) return;
+    leavingSessionPage = true;
+    location.replace("/");
+  }
+
+  async function checkSessionGone(id) {
+    if (!id || leavingSessionPage) return true;
+    try {
+      const res = await fetch("/api/sessions/" + encodeURIComponent(id), {
+        credentials: "same-origin",
+      });
+      if (res.status === 404) {
+        leaveToSessionList();
+        return true;
+      }
+    } catch (e) {
+      // 通信エラーの間は終了と断定しない (再接続できる)。
+    }
+    return false;
+  }
+
+  // 端末の tmux セッションが終わっても run の登録解除まで少し間があるため、
+  // 404 になるまで短く待ってから一覧へ戻る。長引くときも取り残さない。
+  async function waitAndLeaveToSessionList(id) {
+    if (!id) {
+      leaveToSessionList();
+      return;
+    }
+    const deadline = Date.now() + 30000;
+    while (!leavingSessionPage && Date.now() < deadline) {
+      if (await checkSessionGone(id)) return;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    if (!leavingSessionPage) leaveToSessionList();
+  }
 
   // パスキーでログインした運用者は複数のセッションを開けるため、画面が対象
   // セッションの ID を data-session に埋め込む。ワンタイム URL を交換した端末
@@ -536,7 +582,7 @@
 
   // 構造化されたセッション操作画面 (session_detail.html)。詳細は API から読み、
   // 読み込み中・対象なし (404)・取得失敗を出し分ける。終了後は登録が消えるまで
-  // ポーリングし、404 になったら「終了しました」に切り替える。
+  // ポーリングし、404 になったらセッション一覧へ戻す。
   function initSessionDetail() {
     const root = document.getElementById("session-detail");
     if (!root) return;
@@ -551,11 +597,34 @@
     const terminateBtn = document.getElementById("session-terminate");
     const terminateStatus = document.getElementById("terminate-status");
     let pollTimer = null;
+    let aliveTimer = null;
+    let aliveChecking = false;
 
     function stopPolling() {
       if (pollTimer) {
         clearInterval(pollTimer);
         pollTimer = null;
+      }
+    }
+    async function checkAlive() {
+      if (aliveChecking || leavingSessionPage) return;
+      aliveChecking = true;
+      try {
+        const res = await fetch("/api/sessions/" + encodeURIComponent(id), {
+          credentials: "same-origin",
+        });
+        if (res.status === 404) {
+          stopPolling();
+          if (aliveTimer) {
+            clearInterval(aliveTimer);
+            aliveTimer = null;
+          }
+          leaveToSessionList();
+        }
+      } catch (e) {
+        // 一時的な通信エラーでは画面を離れない。
+      } finally {
+        aliveChecking = false;
       }
     }
     function renderDetail(data) {
@@ -580,6 +649,7 @@
         startTerminalComponent();
         startApprovalsOnce();
         startRemoteHistoryOnce(id);
+        if (!aliveTimer) aliveTimer = setInterval(checkAlive, 3000);
       },
     });
 
@@ -607,6 +677,7 @@
               if (result === "gone") {
                 stopPolling();
                 if (missingMsgEl) missingMsgEl.textContent = "セッションを終了しました。";
+                leaveToSessionList();
               }
             }, 500);
           },
@@ -760,7 +831,7 @@
     loader.load(true);
   }
   // --- 起動ログ ---
-  // hub が記録した起動ログをポーリングで読み、成功したら操作画面へ移る。
+  // hub が記録した起動ログを SSE で受け取り、成功したら操作画面へ移る。
   // 失敗したときは画面に留まり、見出し・状態・全文のログを読めるまま残す。
   function initStartup() {
     const panel = document.getElementById("startup-panel");
@@ -774,6 +845,7 @@
     const copyBtn = document.getElementById("startup-copy");
     const openLink = document.getElementById("startup-open-session");
     const intervalMs = 500;
+    let source = null;
     let timer = null;
     let done = false;
     let lastLog = null;
@@ -781,6 +853,10 @@
 
     function stop() {
       done = true;
+      if (source) {
+        source.close();
+        source = null;
+      }
       if (timer) {
         clearInterval(timer);
         timer = null;
@@ -887,8 +963,26 @@
         },
       });
     }
-    poll();
-    timer = setInterval(poll, intervalMs);
+    // 起動ログは Server-Sent Events でライブに受け取る。EventSource が無い
+    // ブラウザでは従来どおりポーリングへフォールバックする。
+    if (typeof EventSource === "undefined") {
+      poll();
+      timer = setInterval(poll, intervalMs);
+      return;
+    }
+    source = new EventSource("/api/startup/" + encodeURIComponent(id) + "/events");
+    source.onmessage = (ev) => {
+      if (done) return;
+      try {
+        render(JSON.parse(ev.data));
+      } catch (e) {
+        setText(statusEl, "起動ログを読めませんでした。");
+      }
+    };
+    source.onerror = () => {
+      if (done) return;
+      setText(statusEl, "起動ログの配信が切れました。再接続しています…");
+    };
   }
 
   // --- 端末 ---
@@ -941,14 +1035,15 @@
 
     const noticeEl = document.getElementById("terminal-notice");
     const retryBtn = document.getElementById("terminal-retry");
+    const sessionID = currentSessionID();
     let reconnectTimer = null;
 
-    function showTerminalNotice(text) {
+    function showTerminalNotice(text, canRetry = true) {
       if (noticeEl) {
         noticeEl.textContent = text || "";
         noticeEl.hidden = !text;
       }
-      if (retryBtn) retryBtn.hidden = !text;
+      if (retryBtn) retryBtn.hidden = !text || !canRetry;
     }
 
     function termFit() {
@@ -984,9 +1079,17 @@
           showTerminalNotice(ev.reason || "このセッションの端末は別のブラウザで使用中です。");
           return;
         }
+        if (ev && ev.code === 1000) {
+          setConn(false, "終了しました");
+          showTerminalNotice("セッションが終了しました。セッション一覧へ戻ります…", false);
+          waitAndLeaveToSessionList(sessionID);
+          return;
+        }
         setConn(false, "切断 (再接続中…)");
         showTerminalNotice("");
-        reconnectTimer = setTimeout(connectTerminal, 1500);
+        checkSessionGone(sessionID).then((gone) => {
+          if (!gone) reconnectTimer = setTimeout(connectTerminal, 1500);
+        });
       };
       ws.onerror = () => ws.close();
     }
@@ -1305,6 +1408,7 @@
   }
 
   function connectConsole() {
+    if (leavingSessionPage) return;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(proto + "//" + location.host + "/api/console" + SESSION_QUERY);
     consoleWS = ws;
@@ -1313,6 +1417,7 @@
     };
     ws.onclose = () => {
       consoleWS = null;
+      if (leavingSessionPage) return;
       setTimeout(connectConsole, 1500);
     };
     ws.onerror = () => ws.close();
@@ -1595,6 +1700,7 @@
             agent: agentEl ? agentEl.value : "",
             remote: checked("launch-remote"),
             image: imageEl ? imageEl.value : "",
+            theme: resolvedTheme(),
             cpus: num("launch-cpus"),
             mem_mib: num("launch-mem"),
             tools: tools,

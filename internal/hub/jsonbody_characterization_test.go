@@ -62,7 +62,7 @@ func TestJSONBodyCharacterizationLaunch(t *testing.T) {
 				t.Fatalf("応答を読めない: %v (%s)", err, body)
 			}
 			if !strings.HasPrefix(lr.ID, launchIDPrefix) || lr.State != StartupStateStarting ||
-				lr.StartupURL != "/api/startup/"+lr.ID {
+				lr.StartupURL != "/startup/"+lr.ID {
 				t.Errorf("応答 = %+v", lr)
 			}
 			if got := fake.calls.Load(); got != before+1 {

@@ -191,6 +191,7 @@ type launchRequest struct {
 	Remote        bool     `json:"remote"`
 	Branch        string   `json:"branch"`
 	Image         string   `json:"image"`
+	Theme         string   `json:"theme"`
 	CPUs          int      `json:"cpus"`
 	MemMiB        int      `json:"mem_mib"`
 	Tools         string   `json:"tools"`
@@ -209,6 +210,7 @@ type launchOptions struct {
 	Remote        bool
 	Branch        string
 	Image         string
+	Theme         string
 	CPUs          int
 	MemMiB        int
 	Tools         string
@@ -307,7 +309,7 @@ func (s *Server) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(launchResponse{
 		ID:         launchID,
 		State:      StartupStateStarting,
-		StartupURL: "/api/startup/" + url.PathEscape(launchID),
+		StartupURL: "/startup/" + url.PathEscape(launchID),
 	})
 }
 
@@ -328,7 +330,7 @@ func (s *Server) startLaunch(req launchRequest) (string, *launchError) {
 	s.BeginStartupLog(launchID, launchDisplayName(refs[0], launchID))
 	s.noteLaunchImage(launchID, req.Image)
 	opts := launchOptions{
-		URLs: urls, Agent: req.Agent, Remote: req.Remote, Branch: req.Branch, Image: req.Image, CPUs: req.CPUs, MemMiB: req.MemMiB,
+		URLs: urls, Agent: req.Agent, Remote: req.Remote, Branch: req.Branch, Image: req.Image, Theme: req.Theme, CPUs: req.CPUs, MemMiB: req.MemMiB,
 		Tools: req.Tools, WithTools: req.WithTools, WithoutTools: req.WithoutTools,
 		Allow: req.Allow, LocalHead: req.LocalHead,
 		NestedVirt: req.NestedVirt, PRApprovalOff: req.PRApprovalOff,
@@ -454,14 +456,9 @@ func (s *Server) noteLaunchRegistration(launchID, sessionID string) {
 	}
 }
 
-// defaultLaunchProcess は同じ実行ファイルを quagent run --remote-repo ... で
-// 起動する。シェルを介さず exec.Command に引数を直接渡す。指定のあった
+// launchProcessArgs は quagent run に渡す引数を組み立てる。指定のあった
 // 選択肢だけを引数へ足し、残りは CLI の既定に任せる。
-func defaultLaunchProcess(launchID string, opts launchOptions) (io.ReadCloser, func() error, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return nil, nil, err
-	}
+func launchProcessArgs(opts launchOptions) []string {
 	args := make([]string, 0, 2+2*len(opts.URLs)+12)
 	args = append(args, "run")
 	for _, u := range opts.URLs {
@@ -478,6 +475,9 @@ func defaultLaunchProcess(launchID string, opts launchOptions) (io.ReadCloser, f
 	}
 	if opts.Image != "" {
 		args = append(args, "--image", opts.Image)
+	}
+	if opts.Theme != "" {
+		args = append(args, "--term-theme", opts.Theme)
 	}
 	if opts.CPUs > 0 {
 		args = append(args, "--cpus", strconv.Itoa(opts.CPUs))
@@ -506,8 +506,17 @@ func defaultLaunchProcess(launchID string, opts launchOptions) (io.ReadCloser, f
 	if opts.PRApprovalOff {
 		args = append(args, "--pr-approval=false")
 	}
-	args = append(args, "--hub")
-	cmd := exec.Command(exe, args...)
+	return append(args, "--hub")
+}
+
+// defaultLaunchProcess は同じ実行ファイルを quagent run --remote-repo ... で
+// 起動する。シェルを介さず exec.Command に引数を直接渡す。
+func defaultLaunchProcess(launchID string, opts launchOptions) (io.ReadCloser, func() error, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, nil, err
+	}
+	cmd := exec.Command(exe, launchProcessArgs(opts)...)
 	cmd.Env = envWithLaunchID(os.Environ(), launchID)
 	// hub が終了しても子が巻き添えで死なないよう、新しいセッションにする。
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}

@@ -142,6 +142,7 @@ type mcpLaunchIn struct {
 	Remote        bool     `json:"remote,omitempty" jsonschema:"Enable Tailscale remote login (SSH into the VM), independently of the agent relay. Required when agent is none."`
 	Branch        string   `json:"branch,omitempty" jsonschema:"Branch to check out in every repository (must exist in each). Omit for each repository default branch."`
 	Image         string   `json:"image,omitempty" jsonschema:"VM image recipe name. Omit for the CLI default."`
+	Theme         string   `json:"theme,omitempty" jsonschema:"Terminal color scheme for the agent TUI (light or dark). Omit to detect from the terminal or hub browser."`
 	CPUs          int      `json:"cpus,omitempty" jsonschema:"Number of CPUs (0 = CLI default)."`
 	MemMiB        int      `json:"mem_mib,omitempty" jsonschema:"Memory in MiB (0 = CLI default)."`
 	Tools         string   `json:"tools,omitempty" jsonschema:"External tools to enable: empty / all / none / comma separated names. Cannot be combined with with_tools / without_tools."`
@@ -157,7 +158,7 @@ type mcpLaunchIn struct {
 // request は入力を launchRequest に写す。
 func (in mcpLaunchIn) request() launchRequest {
 	return launchRequest{
-		URLs: in.URLs, Agent: in.Agent, Remote: in.Remote, Branch: in.Branch, Image: in.Image, CPUs: in.CPUs, MemMiB: in.MemMiB,
+		URLs: in.URLs, Agent: in.Agent, Remote: in.Remote, Branch: in.Branch, Image: in.Image, Theme: in.Theme, CPUs: in.CPUs, MemMiB: in.MemMiB,
 		Tools: in.Tools, WithTools: in.WithTools, WithoutTools: in.WithoutTools,
 		Allow: in.Allow, LocalHead: in.LocalHead,
 		NestedVirt: in.NestedVirt, PRApprovalOff: in.PRApprovalOff,
@@ -592,6 +593,9 @@ func validateLaunchFields(req launchRequest) error {
 	}
 	if req.Image != "" && !validLaunchAgent(req.Image) {
 		return errors.New("image の値が不正")
+	}
+	if req.Theme != "" && req.Theme != "light" && req.Theme != "dark" {
+		return errors.New("theme の値が不正")
 	}
 	if req.Branch != "" && remoterepo.ValidateBranch(req.Branch) != nil {
 		return errors.New("branch の値が不正")

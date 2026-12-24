@@ -282,12 +282,12 @@ func TestLaunchPassesOptions(t *testing.T) {
 	defer ts.Close()
 	c := operatorClient(t, ts)
 
-	resp, body := postLaunch(t, c, ts.URL, `{"urls":["https://github.com/nananek/quagent"],"agent":"claude","image":"arch","cpus":8,"mem_mib":16384,"tools":"all","allow":["example.com"],"local_head":true,"pr_approval_off":true}`, nil)
+	resp, body := postLaunch(t, c, ts.URL, `{"urls":["https://github.com/nananek/quagent"],"agent":"claude","image":"arch","theme":"light","cpus":8,"mem_mib":16384,"tools":"all","allow":["example.com"],"local_head":true,"pr_approval_off":true}`, nil)
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("起動 = %d: %s", resp.StatusCode, body)
 	}
 	got := fake.lastOpts
-	if got.CPUs != 8 || got.MemMiB != 16384 || got.Tools != "all" || !got.LocalHead || !got.PRApprovalOff || len(got.Allow) != 1 || got.Allow[0] != "example.com" || got.Agent != "claude" || got.Image != "arch" {
+	if got.CPUs != 8 || got.MemMiB != 16384 || got.Tools != "all" || !got.LocalHead || !got.PRApprovalOff || len(got.Allow) != 1 || got.Allow[0] != "example.com" || got.Agent != "claude" || got.Image != "arch" || got.Theme != "light" {
 		t.Fatalf("選択肢が渡っていない: %+v", got)
 	}
 	if got.Remote {
@@ -318,6 +318,7 @@ func TestLaunchPassesOptions(t *testing.T) {
 		`{"urls":["https://github.com/a/b"],"tools":"bad name!"}`,
 		`{"urls":["https://github.com/a/b"],"allow":["https://example.com"]}`,
 		`{"urls":["https://github.com/a/b"],"image":"bad name!"}`,
+		`{"urls":["https://github.com/a/b"],"theme":"rainbow"}`,
 	} {
 		resp, body := postLaunch(t, c, ts.URL, bad, nil)
 		if resp.StatusCode != http.StatusBadRequest {
@@ -442,6 +443,25 @@ func TestLaunchValidationBranch(t *testing.T) {
 	}
 	if fake.lastOpts.Branch != "feat/x" {
 		t.Errorf("branch が起動側へ渡っていない: %q", fake.lastOpts.Branch)
+	}
+}
+
+// TestLaunchProcessArgsTheme は Hub から起動した run にブラウザの配色を
+// --term-theme で渡し、TUI 起動の既定 (auto) には付けないことを確かめる。
+func TestLaunchProcessArgsTheme(t *testing.T) {
+	args := launchProcessArgs(launchOptions{
+		URLs: []string{"https://github.com/org/repo"}, Agent: "opencode", Theme: "light",
+	})
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--term-theme light") {
+		t.Errorf("--term-theme が無い: %v", args)
+	}
+	if args[len(args)-1] != "--hub" {
+		t.Errorf("末尾が --hub でない: %v", args)
+	}
+	without := launchProcessArgs(launchOptions{URLs: []string{"https://github.com/org/repo"}})
+	if strings.Contains(strings.Join(without, " "), "--term-theme") {
+		t.Errorf("未指定なのに --term-theme が付く: %v", without)
 	}
 }
 
