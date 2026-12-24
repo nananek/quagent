@@ -87,11 +87,32 @@ VM 内部で実行される一般コマンドに対しては、seccomp フィル
 ### 3. プロセス間権限分離 (窓口アクセスの接続元 PID 検証)
 ホスト窓口 (`quagent.host:7070`) への中継デーモンは、TCP 接続の受付時に `/proc/net/tcp` と `/proc/<pid>/fd` から接続元 PID を特定し、プロセスツリーを検査します。窓口への接続を許可するのはエージェント本体プロセスのみです。テストコードやビルドスクリプトなどの子孫プロセスからの接続は即座に遮断されます。万一設定ファイルの認証トークンが漏洩した場合でも、サブプロセスから直接 MCP ツールや LLM API を不正利用される心配はありません。
 
-### 4. エージェント設定ファイルの不可視化 (`mask_agent_config: true`、既定: 有効)
-子孫プロセス（テストコード、ビルドツール、シェル等）に対し、ファイルシステム名前空間（`__subbox`）を用いてホームディレクトリ配下の機密設定パスを不可視化します。対象パス（`~/.config/opencode`、`~/.claude`、`~/.claude.json`、`~/.gemini`、`~/.codex`、`~/.config/quagent`）には空の tmpfs または `/dev/null` を被せます。エージェント本体は正常に読み取れますが、サブプロセスからはファイル自体が存在しないように見えます。なお、コミット署名用の使い捨て鍵（`~/.ssh`）は署名処理に必要なため不可視化の対象外です。
+### 4. エージェント設定ファイルの不可視化 (subbox、`mask_agent_config: true` 既定: 有効)
+子孫プロセス（テストコード、ビルドツール、シェル等）に対し、`__subbox` で新しい user / mount / PID 名前空間を作り、機密パスを不可視化します。子プロセスからは新しい PID 名前空間内の `/proc` だけが見えるため、親プロセスの `/proc/<pid>/root`・`environ`・メモリ・FD には触れられません。`/proc` は子側でマウントし直し、stdio 以外の継承 FD は `CLOSE_RANGE_CLOEXEC` で閉じます。
 
-### 5. rootless Docker へのサンドボックス制約継承 (`docker_inherit: true`、既定: 有効)
-rootless Docker コンテナに対しても、`sandbox.Policy` に基づく seccomp フィルタ（AF_VSOCK 遮断、危険システムコール拒否、64bit ABI 限定）を反映した Docker 既定プロファイルを透過適用します。コンテナのボリュームマウントを経由した機密ディレクトリの持ち出しも遮断します。
+- **不可視化するパス:** 既定の `.config/opencode`、`.local/state/opencode`、`.local/share/opencode`、`.cache/opencode`、`.claude`、`.claude.json`、`.gemini`、`.codex`、`.config/quagent` に加え、`XDG_CONFIG_HOME` / `XDG_STATE_HOME` / `XDG_DATA_HOME` / `XDG_CACHE_HOME`、`OPENCODE_CONFIG`、`OPENCODE_CONFIG_DIR`、`OPENCODE_DB` (および `-wal` / `-shm`) が指す先も対象にします。ディレクトリは空の tmpfs、ファイルは `/dev/null` を被せます。将来そこに作られるファイルも読ませないよう、ディレクトリは無ければ 0700 で作ってから被せます。
+- **実行時ソケット:** `/run/user/<uid>/bus`、`systemd`、`gnupg`、`varlink`、`p11-kit`、`dockerd-rootless`、`docker`、`runc` と `/run/dbus/system_bus_socket`、`/run/systemd/private` を隠し、systemd user manager や gpg-agent に依頼して subbox の外でコマンドを起動される経路を塞ぎます。`docker.sock` は残しますが、Docker daemon 側の隔離は未解決の課題です。
+- **Landlock:** subbox では常に読み取り・実行・書き込みの allowlist を適用します。許可する読み取りはシステムディレクトリ、`/work`、作業に必要なホーム配下 (スキル、署名鍵、gitconfig、`bin` など) だけで、ホーム全体は許可しません。書き込みは `/work`、`/tmp`、`/var/tmp`、`/dev/shm`、`/run/user/<uid>`、必要なキャッシュ (`.cache` は `.cache/opencode` を隠した上で、`.cargo`、`.npm`、`go`、`.docker`) に限ります。これにより `~/.bashrc` や `~/.cache/opencode` を書き換えて次の実行で外へ出る経路も塞ぎます。
+- **seccomp:** subbox では `mode` に関係なく strict 相当の拒否を追加し、`mount` / `umount2` / `pivot_root` / `chroot` / `setns` / `unshare`、`ptrace`、`process_vm_*`、`process_madvise`、`pidfd_getfd`、`io_uring_*`、`perf_event_open` などを拒否します。一度被せたマスクや名前空間を外せません。
+- **環境変数:** 子の環境は allowlist から作り直し、`OPENCODE_*` や `ANTHROPIC_*` などの秘密、`DBUS_SESSION_BUS_ADDRESS`、XDG の上書きを継承させません。XDG の設定・状態・キャッシュは `/tmp/quagent-subbox-<uid>` 配下に逃がします。
+- **起動点:** opencode の `shell` 設定と `SHELL` を `/usr/local/bin/quagent-subbox-shell` に固定し、opencode の terminal / shell ツールが必ず subbox 経由でシェルを起動するようにします。従来の `/usr/local/bin/bash` / `sh` ラッパーは追加の防御として残しますが、主たる入口は opencode の設定です。opencode 本体の umask は 077 にし、state / log / DB を 0600 / 0700 で作ります。
+- **対象外:** コミット署名用の使い捨て鍵 (`~/.ssh`) は署名処理に必要なため不可視化しません。opencode 本体の read / edit ツールは同じ UID のまま動くので、それらを守るフィルターは次の節で設計します。
+
+### 5. 子プロセスにならないツールのフィルター (設計)
+opencode の read / edit / write / patch / grep / glob などのツールは子プロセスを作らず、opencode 本体 (uid `agent`) の内部でファイルを読み書きします。そのため subbox の名前空間や Landlock の外にあり、プロンプトインジェクションで機密パスを読ませる経路や、opencode の設定・プラグイン・キャッシュを書き換えて subbox の外でコードを実行させる経路が残ります。以下を opencode プラグイン (または同等のツール実行フック) で強制する設計とします。
+
+- **単一の保護パス定義:** subbox が隠すパスの解決関数を Go 側 (`internal/sandbox`) に置き、opencode 側へは同じ内容を設定または root 所有の JSON (`/etc/quagent/protected-paths.json`) として渡します。opencode 側でも `HOME`、`XDG_*`、`OPENCODE_DB`、`OPENCODE_CONFIG*` の実行時値を解決して同じ集合を作り、二つの実装が一致することをテストで固定します。追加で `~/.ssh` と `/proc/<pid>/environ`・`mem`・`fd`・`root` も読み取り禁止にします。
+- **パス正規化:** 相対パスはツールの cwd (`/work`) 基準で解決し、`..` と `~` を展開し、存在する最深の祖先を `realpath` で解決してから保護パスと比較します。シンボリックリンクを経由して保護パスに入る操作も拒否します。書き込み先がまだ無い場合は親ディレクトリを解決して判定し、保護パス配下のファイルを作らせません。
+- **ツールごとのルール:**
+  - read / list: 保護パスおよびその配下の読み取りを拒否します。
+  - edit / write / patch: 保護パス配下への書き込みに加え、ホームの設定・自動実行されるパス (`~/.bashrc`、`~/.profile`、`~/.gitconfig`、`~/.local/bin`、`~/.quagent`、`~/.config`、`~/.docker` など) と `/work`・`/tmp` 以外への書き込みを拒否します。patch 形式はヘッダから対象ファイルを全て抽出して同じ判定を行います。
+  - grep / glob: 検索ルートが保護パスの祖先 (`$HOME`、`/` など) になる場合は、結果をフィルタするだけでは走査時に読まれるため、検索自体を拒否します。返却されたパスも念のため再判定し、保護パスに一致する結果を落とします。
+  - パスを受け取る未知のツールや MCP ツール: 引数のスキーマからパスらしいフィールドを特定できない場合は、既定で拒否するか、明示 allowlist に登録されたツールだけを通します。
+- **フックの失敗時:** フィルターの読み込み失敗・例外・タイムアウトはツール呼び出しを失敗させる (fail closed) とし、素通りさせません。opencode の permission 設定にパス条件があれば第一層として併用し、複雑な検索・patch の判定をプラグインで補完します。
+- **限界:** このフィルターは opencode 本体のコードを信頼する前提で、subbox のようなカーネル境界ではありません。opencode のプロジェクト設定やプラグイン読み込みを無効化し続けることが前提です。またツール実行とシェルが同じ `/work` を共有するため、シンボリックリンクを挟んだ TOCTOU レースは残ります。必要ならツールのファイル操作自体を `openat2` 相当で行う別実装へ置き換える検討が必要です。Claude Code / agy / Codex へは各ツールのフック形式に合わせて同じ定義を適用します。
+
+### 6. rootless Docker へのサンドボックス制約継承 (`docker_inherit: true`、既定: 有効)
+rootless Docker コンテナに対しても、`sandbox.Policy` に基づく seccomp フィルタ（AF_VSOCK 遮断、危険システムコール拒否、64bit ABI 限定）を反映した Docker 既定プロファイルを透過適用します。コンテナのボリュームマウントを経由した機密ディレクトリの持ち出しは、現状は daemon / コンテナの UID が agent と同じため別途の対策が必要です (今後の課題を参照)。
 
 VM の rootless Docker は storage driver に `fuse-overlayfs` を使います。linux-hardened のカーネルは非特権 user namespace での overlayfs マウントを許可しないため、Docker 29 以降の既定（containerd image store の overlayfs snapshotter）のままでは複数レイヤーのイメージを展開できません。daemon.json には seccomp プロファイルとレジストリミラーに加えて `"features": {"containerd-snapshotter": false}` と `"storage-driver": "fuse-overlayfs"` を書きます。
 
@@ -108,7 +129,7 @@ VM の rootless Docker は storage driver に `fuse-overlayfs` を使います�
 
 この仕組みはホスト側の境界制御を代替するものではなく、VM 内部における攻撃面を最小化するための追加レイヤーです。作業に必要なシステムコールが遮断されてしまう場合は、`"enabled": false` で無効化できます。
 
-### 6. rootless Docker & 言語パッケージ向け Pull-through Cache（承認制・vsock中継）
+### 7. rootless Docker & 言語パッケージ向け Pull-through Cache（承認制・vsock中継）
 使い捨て VM では終了時にストレージが破棄されるため、ベースイメージや言語パッケージの再取得が頻発します。quagent はホスト側に専用の Pull-through Cache プロキシを配備し、vsock 経由（ゲスト側 `127.0.0.1:51337`）で安全にイメージおよびパッケージを中継・キャッシュします。
 - **マルチエコシステム対応:**
   - **Docker:** `docker.io` は `registry-mirrors` により透過ミラー、`ghcr.io` はプレフィックス形式で取得。
@@ -522,3 +543,5 @@ run と焼いた cloud-init イメージの境界は**厳格 (strict)** です�
 - **外部 LLM API の利用量・課金クォータ管理:** 現在の LLM 認証プロキシは透過的な認証付与と安全なエンドポイント絞り込みに特化しており、トークン数や利用金額の制限機能は持ちません。エージェントの暴走による課金超過を防ぐための利用枠上限設定やレートリミット機能の追加が検討されています。
 - **TLS 終端時の HTTP/1.1 自動フォールバック:** 決定論的 TLS 終端において、上流サーバーが HTTP/2 に対応していない場合は通信を中継できません。HTTP/1.1 への自動フォールバックを安全に実装し、中継可能な宛先の幅を広げる余地があります。
 - **DNS over HTTPS (DoH) / TLS (DoT) 迂回の完全遮断:** 通常の 53 番ポートに対する DNS トンネリングは自前リゾルバで遮断していますが、許可済み Web サーバー上で動作する DoH/DoT エンドポイントを利用したトンネリングに対する監視・遮断機構の検討。
+- **rootless Docker daemon の機密隔離:** 現在の rootless Docker daemon は agent と同じ UID で動くため、subbox の子プロセスから docker.sock 越しにエージェントのホーム配下を bind mount すると subbox のマスクを迂回できます。daemon に Landlock を適用すると bind mount が拒否されてコンテナ実行が壊れるため、別 UID の Docker 専用ユーザーへ移すか、PID 名前空間とマウントマスクを組み合わせた専用ガードの設計が必要です。
+- **opencode 以外のエージェント向けツールフィルター:** 子プロセスにならない read / edit ツールのフィルターは opencode v2 を対象に設計しましたが、Claude Code / agy / Codex にも同等の保護を適用する必要があります。

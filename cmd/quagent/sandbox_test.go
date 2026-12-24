@@ -61,6 +61,19 @@ func TestDockerWriteFiles(t *testing.T) {
 	}
 }
 
+func TestSubboxLauncherWriteFile(t *testing.T) {
+	got := subboxLauncherWriteFile()
+	for _, want := range []string{
+		"path: /usr/local/bin/quagent-subbox-shell",
+		"permissions: '0755'",
+		"__subbox -- /bin/bash",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("launcher is missing %q: %q", want, got)
+		}
+	}
+}
+
 func TestSubboxWrapperFiles(t *testing.T) {
 	got := subboxWrapperFiles()
 	if !strings.Contains(got, "path: /usr/local/bin/bash") {

@@ -282,4 +282,17 @@ func TestOpencodeEntrypoint(t *testing.T) {
 	if !strings.Contains(spec.entrypoint, "opencode --auto /work") {
 		t.Errorf("entrypoint does not contain '--auto /work': %q", spec.entrypoint)
 	}
+	if !strings.Contains(spec.entrypoint, opencodeSubboxShell) {
+		t.Errorf("entrypoint does not set shell to subbox launcher: %q", spec.entrypoint)
+	}
+	if !strings.Contains(spec.entrypoint, "OPENCODE_DISABLE_PROJECT_CONFIG=1") {
+		t.Errorf("entrypoint does not disable project config: %q", spec.entrypoint)
+	}
+}
+
+func TestOpencodeConfigUsesSubboxShell(t *testing.T) {
+	conf := buildOpencodeConfig(&config.Config{}, nil, "token")
+	if conf["shell"] != opencodeSubboxShell {
+		t.Errorf("shell = %v, want %q", conf["shell"], opencodeSubboxShell)
+	}
 }

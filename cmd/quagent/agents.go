@@ -44,8 +44,13 @@ var agents = map[string]agentSpec{
 		entrypoint: `#!/bin/bash
 # quagent: エージェントを起動する (終了したあと ↑ で呼び戻せる)
 cd /work
+# opencode が作る state / log / DB を既定で 0600 / 0700 にする
+umask 077
 # 更新確認とモデル一覧の取得は外へ出られず DNS の拒否が並ぶだけなので止める
-OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 opencode --auto /work`,
+# プロジェクト設定 (.opencode/opencode.json) から shell や plugin を差し替えられないようにする
+OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 \
+OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_CONFIG_PROJECT_DISABLE=1 \
+SHELL=` + opencodeSubboxShell + ` opencode --auto /work`,
 	},
 	"claude": {
 		description: "VM 内で Claude Code を自動起動する",
@@ -195,6 +200,10 @@ func guestMCPURL() string { return hostsvc.GuestOrigin() + mcpsrv.Path }
 // opencodePluginDir は opencode に読ませるプラグインの置き場 (VM 内の絶対パス)。
 const opencodePluginDir = "/home/" + vm.GuestUser + "/.config/opencode/plugins/quagent"
 
+// opencodeSubboxShell は opencode の shell / terminal ツールが起動するシェルの入口。
+// 子プロセスはここから subbox の名前空間・マスク・Landlock・seccomp を継承する。
+const opencodeSubboxShell = "/usr/local/bin/quagent-subbox-shell"
+
 // opencodeProxyPlugin はモデルごとの baseURL を quagent のプロキシへ差し替える。
 // OpenCode v2.1 のカタログはモデル側に https://opencode.ai/inference/... を設定し、
 // provider 側の settings.baseURL より優先する。設定ファイルだけではプロキシを
@@ -248,6 +257,7 @@ func buildOpencodeConfig(cfg *config.Config, providers []string, token string) m
 		"$schema":    "https://opencode.ai/config.json",
 		"autoupdate": false,
 		"update":     "disable",
+		"shell":      opencodeSubboxShell,
 		"provider":   provV1,
 		"providers":  provV2,
 		"plugins": []any{map[string]any{
