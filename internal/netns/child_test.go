@@ -57,6 +57,22 @@ func TestEgressRulesRedirectWebPorts(t *testing.T) {
 	}
 }
 
+// DNS は qemu が host の /etc/resolv.conf を読むようになっても自前 DNS へ
+// redirect され、redirect 後の loopback 宛てが filter で拒否されないこと。
+func TestEgressRulesRedirectDNS(t *testing.T) {
+	rules := egressRules()
+	for _, want := range []string{
+		"meta nfproto ipv4 meta l4proto udp udp dport 53 redirect to :53",
+		"meta nfproto ipv4 meta l4proto tcp tcp dport 53 redirect to :53",
+		"ip daddr 127.0.0.1 udp dport 53 accept",
+		"ip daddr 127.0.0.1 tcp dport 53 accept",
+	} {
+		if !strings.Contains(rules, want) {
+			t.Fatalf("DNS redirect のルールが無い (%s):\n%s", want, rules)
+		}
+	}
+}
+
 func TestWaitFor(t *testing.T) {
 	// 1. 即座に true
 	if !waitFor(time.Second, func() bool { return true }) {
