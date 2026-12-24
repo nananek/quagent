@@ -177,14 +177,18 @@ func maskTargets(targets []maskTarget, createDirs bool) error {
 
 // subboxRuntimeMaskTargets は子プロセスから隠す実行時ソケット類。systemd user
 // manager や gpg-agent に頼まれると subbox の外 (同じ UID) で任意コマンドを
-// 起動できてしまうため、docker.sock 以外の窓口を塞ぐ。
+// 起動できてしまうため、Docker の API 窓口 (プロキシ経由) 以外を塞ぐ。
+// Docker daemon の実 socket (docker-real.sock) もプロキシを迂回できないよう隠す。
 func subboxRuntimeMaskTargets(runtimeDir string) []maskTarget {
 	if runtimeDir == "" {
 		return nil
 	}
 	var out []maskTarget
-	for _, name := range []string{"bus", "systemd", "gnupg", "varlink", "p11-kit", "dockerd-rootless", "docker", "runc"} {
-		out = append(out, maskTarget{Path: filepath.Join(runtimeDir, name), Dir: name != "bus"})
+	for _, name := range []string{"bus", "docker-real.sock"} {
+		out = append(out, maskTarget{Path: filepath.Join(runtimeDir, name)})
+	}
+	for _, name := range []string{"systemd", "gnupg", "varlink", "p11-kit", "dockerd-rootless", "docker", "runc"} {
+		out = append(out, maskTarget{Path: filepath.Join(runtimeDir, name), Dir: true})
 	}
 	out = append(out,
 		maskTarget{Path: "/run/dbus/system_bus_socket"},

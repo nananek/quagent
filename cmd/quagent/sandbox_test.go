@@ -1,10 +1,12 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	"github.com/nananek/quagent/internal/sandbox"
+	"github.com/nananek/quagent/internal/vm"
 )
 
 func TestSandboxWriteFile(t *testing.T) {
@@ -58,6 +60,25 @@ func TestDockerWriteFiles(t *testing.T) {
 	}
 	if !strings.Contains(got, `"storage-driver": "fuse-overlayfs"`) {
 		t.Errorf("missing fuse-overlayfs storage driver in %q", got)
+	}
+}
+
+func TestDockerGuardWriteFiles(t *testing.T) {
+	got := dockerGuardWriteFiles()
+	for _, want := range []string{
+		"path: /usr/local/bin/quagent-dockerd-bwrap",
+		"__dockerd_bwrap -- " + fmt.Sprintf("/home/%s/bin/dockerd", vm.GuestUser),
+		"path: " + fmt.Sprintf("/home/%s/.config/systemd/user/quagent-docker-proxy.service", vm.GuestUser),
+		"__docker_proxy --listen /run/user/1000/docker.sock --backend /run/user/1000/docker-real.sock",
+		"path: " + fmt.Sprintf("/home/%s/.config/systemd/user/docker.service.d/quagent-bwrap.conf", vm.GuestUser),
+		"Environment=DOCKERD=/usr/local/bin/quagent-dockerd-bwrap",
+		"--host=unix:///run/user/1000/docker-real.sock",
+		"--exec-opt native.cgroupdriver=cgroupfs",
+		"Wants=quagent-docker-proxy.service",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("docker guard files are missing %q: %q", want, got)
+		}
 	}
 }
 

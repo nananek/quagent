@@ -14,6 +14,7 @@ import (
 	"github.com/nananek/quagent/internal/access"
 	"github.com/nananek/quagent/internal/config"
 	"github.com/nananek/quagent/internal/console"
+	"github.com/nananek/quagent/internal/dockerproxy"
 	"github.com/nananek/quagent/internal/guest"
 	"github.com/nananek/quagent/internal/guestcli"
 	"github.com/nananek/quagent/internal/hostsandbox"
@@ -117,6 +118,10 @@ func dispatch(args []string) error {
 		return sandbox.Run(args[1:])
 	case sandbox.LauncherCommandSubbox:
 		return sandbox.RunSubbox(args[1:])
+	case sandbox.DockerBwrapCommand:
+		return sandbox.RunDockerBwrap(args[1:])
+	case dockerproxy.Command:
+		return dockerproxy.Run(args[1:])
 	case guest.CheckAgentChildCommand:
 		if guest.IsDescendantOfAgent("/proc", os.Getppid()) {
 			return nil

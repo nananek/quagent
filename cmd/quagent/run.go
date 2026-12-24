@@ -27,6 +27,7 @@ import (
 	"github.com/nananek/quagent/internal/config"
 	"github.com/nananek/quagent/internal/console"
 	"github.com/nananek/quagent/internal/control"
+	"github.com/nananek/quagent/internal/dockerproxy"
 	"github.com/nananek/quagent/internal/exttool"
 	"github.com/nananek/quagent/internal/guest"
 	"github.com/nananek/quagent/internal/hostsvc"
@@ -171,6 +172,40 @@ func dockerWriteFiles(seccompJSON, daemonJSON []byte) string {
 	return fmt.Sprintf("  - path: %s\n    permissions: '0644'\n    content: |\n%s\n  - path: %s\n    permissions: '0644'\n    content: |\n%s",
 		dockerSeccompGuestPath, indentBlock(string(seccompJSON), "      "),
 		daemonPath, indentBlock(string(daemonJSON), "      "))
+}
+
+// dockerGuardWriteFiles は rootless Docker を bwrap で包み、Docker API を
+// 検査するプロキシのユニットと設定を置く write_files の断片。
+func dockerGuardWriteFiles() string {
+	uid := vm.GuestUID
+	wrapper := fmt.Sprintf(`#!/bin/sh
+exec /usr/local/bin/quagent-guest %s -- /home/%s/bin/dockerd "$@"
+`, sandbox.DockerBwrapCommand, vm.GuestUser)
+	proxyUnit := fmt.Sprintf(`[Unit]
+Description=quagent Docker API guard proxy
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/quagent-guest %s --listen /run/user/%d/docker.sock --backend /run/user/%d/docker-real.sock
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=default.target
+`, dockerproxy.Command, uid, uid)
+	dropin := fmt.Sprintf(`[Unit]
+Wants=quagent-docker-proxy.service
+After=quagent-docker-proxy.service
+
+[Service]
+Environment=DOCKERD=/usr/local/bin/quagent-dockerd-bwrap
+ExecStart=
+ExecStart=/home/%s/bin/dockerd-rootless.sh --host=unix:///run/user/%d/docker-real.sock --exec-opt native.cgroupdriver=cgroupfs
+`, vm.GuestUser, uid)
+	return writeFileItem("/usr/local/bin/quagent-dockerd-bwrap", "0755", wrapper) + "\n" +
+		writeFileItem(fmt.Sprintf("/home/%s/.config/systemd/user/quagent-docker-proxy.service", vm.GuestUser), "0644", proxyUnit) + "\n" +
+		writeFileItem(fmt.Sprintf("/home/%s/.config/systemd/user/docker.service.d/quagent-bwrap.conf", vm.GuestUser), "0644", dropin)
 }
 
 // subboxLauncherWriteFile は opencode の shell / terminal ツールが使う subbox の入口を置く。
@@ -699,6 +734,7 @@ func run(o runOpts) error {
 	// 起動時に読み、以降のコマンドを起動役経由で起動する。
 	sandboxFile := ""
 	dockerSetupCmd := ""
+	dockerBwrapCmd := ""
 	if sb.On() {
 		sbJSON, err := sb.JSON()
 		if err != nil {
@@ -720,12 +756,15 @@ func run(o runOpts) error {
 			}
 			sandboxFile += "\n" + dockerWriteFiles(seccompJSON, daemonJSON)
 
-			dockerSetupCmd = fmt.Sprintf("  - [sh, -c, \"chown -R %s:%s /home/%s/.config/docker 2>/dev/null; systemctl --user restart docker 2>/dev/null || true\"]\n",
+			dockerSetupCmd = fmt.Sprintf("  - [sh, -c, \"chown -R %s:%s /home/%s/.config/docker 2>/dev/null; true\"]\n",
 				vm.GuestUser, vm.GuestUser, vm.GuestUser)
 		}
 		if sb.MaskAgentConfigOn() {
 			sandboxFile += "\n" + subboxWrapperFiles()
 		}
+		sandboxFile += "\n" + dockerGuardWriteFiles()
+		dockerBwrapCmd = fmt.Sprintf(`  - [sh, -c, "chown -R %s:%s /home/%s/.config/systemd/user 2>/dev/null; for i in $(seq 1 60); do [ -S /run/user/%d/bus ] && break; sleep 1; done; runuser -u %s -- env HOME=/home/%s USER=%s LOGNAME=%s XDG_RUNTIME_DIR=/run/user/%d DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus sh -c 'systemctl --user daemon-reload; systemctl --user reset-failed docker.service quagent-docker-proxy.service 2>/dev/null || true; systemctl --user enable quagent-docker-proxy.service; systemctl --user stop docker.service 2>/dev/null || true; rm -f /run/user/%d/docker.sock /run/user/%d/docker-real.sock; systemctl --user restart quagent-docker-proxy.service; systemctl --user start docker.service'"]
+`, vm.GuestUser, vm.GuestUser, vm.GuestUser, vm.GuestUID, vm.GuestUser, vm.GuestUser, vm.GuestUser, vm.GuestUser, vm.GuestUID, vm.GuestUID, vm.GuestUID, vm.GuestUID)
 		note := ""
 		if sb.Landlock {
 			note = " + Landlock"
@@ -792,8 +831,8 @@ runcmd:
   # 再起動のとき作業ユーザーが差し替えられるよう、/entrypoint.sh の実体は作業ユーザーのホームに置く
   - [sh, -c, "install -o %s -g %s -m 755 /entrypoint.sh %s && ln -sf %s /entrypoint.sh"]
 %s%s%s%s%s  - [sh, -c, "mkdir -p /run/quagent-seed && mount -o ro /dev/disk/by-label/cidata /run/quagent-seed && install -m 755 /run/quagent-seed/quagent-guest /usr/local/bin/quagent-guest && umount /run/quagent-seed"]
-%s  - [systemd-run, --unit=quagent-guest, --uid=%s, -p, Restart=always, /usr/local/bin/quagent-guest, %s, "%d", "%d"%s]
-`, indentBlock(entrypoint, "      "), extraFiles, sandboxFile, hostsvc.GuestHost, sshOffCmd, vm.GuestUser, vm.GuestUser, entrypointPath, entrypointPath, workCmd, trustCmd, tmpCmd, dockerSetupCmd, pkgCacheCmd, remoteCmd, vm.GuestUser, guestCommand, svc.Port, proxyCachePort, remoteArg)
+%s%s  - [systemd-run, --unit=quagent-guest, --uid=%s, -p, Restart=always, /usr/local/bin/quagent-guest, %s, "%d", "%d"%s]
+`, indentBlock(entrypoint, "      "), extraFiles, sandboxFile, hostsvc.GuestHost, sshOffCmd, vm.GuestUser, vm.GuestUser, entrypointPath, entrypointPath, workCmd, trustCmd, tmpCmd, dockerSetupCmd, pkgCacheCmd, remoteCmd, dockerBwrapCmd, vm.GuestUser, guestCommand, svc.Port, proxyCachePort, remoteArg)
 
 	// 時刻の表示 (承認の期限やコミットの日時) を host とそろえる
 	if tz := hostTimezone(); tz != "" {
