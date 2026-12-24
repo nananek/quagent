@@ -242,8 +242,11 @@ func buildOpencodeConfig(cfg *config.Config, providers []string, token string) m
 				"eventsToken": token,
 			},
 		}},
+		// MCP ツールを Code Mode の execute 内ではなく直接ツールとして公開する
+		// (codemode: false)。モデルが新しいセッションで execute を見失っても
+		// create_pull_request などを確実に呼べるようにする。
 		"mcp": map[string]any{
-			"quagent": map[string]any{"type": "remote", "url": guestMCPURL(), "enabled": true, "oauth": false,
+			"quagent": map[string]any{"type": "remote", "url": guestMCPURL(), "enabled": true, "codemode": false, "oauth": false,
 				"headers": map[string]string{"Authorization": "Bearer " + token}},
 		},
 	}

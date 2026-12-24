@@ -71,6 +71,8 @@ HTTPS のヘッダ制限やメソッド制限で通らない API があるとき
 ホストが VM からブランチを取り込み、正規の鍵で再署名して push する。
 GitHub / Gitea のトークンや正規の署名鍵は VM に無いので、自分で push しない。
 
+- この `quagent pr create` は remote login 用の CLI トークン (`~/.quagent/remote-token`) を必要とする。通常の opencode セッションではトークンが渡されないため、MCP の `create_pull_request` ツールを使う。
+
   quagent pr create \
     --branch feat/example \
     --title "機能を追加する" \
