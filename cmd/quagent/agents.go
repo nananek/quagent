@@ -204,35 +204,9 @@ const opencodePluginDir = "/home/" + vm.GuestUser + "/.config/opencode/plugins/q
 // 子プロセスはここから subbox の名前空間・マスク・Landlock・seccomp を継承する。
 const opencodeSubboxShell = "/usr/local/bin/quagent-subbox-shell"
 
-// opencodeProxyPlugin はモデルごとの baseURL を quagent のプロキシへ差し替える。
-// OpenCode v2.1 のカタログはモデル側に https://opencode.ai/inference/... を設定し、
-// provider 側の settings.baseURL より優先する。設定ファイルだけではプロキシを
-// 通らないため、provider transform で全モデルの baseURL を書き換える。
-const opencodeProxyPlugin = `import { Plugin } from "@opencode/plugin"
-
-type Options = { baseURLs?: Record<string, string> }
-
-export default Plugin.define({
-  id: "quagent.proxy",
-  async setup(ctx) {
-    const baseURLs = (ctx.options as Options).baseURLs ?? {}
-    await ctx.provider.transform((editor) => {
-      for (const [id, baseURL] of Object.entries(baseURLs)) {
-        const provider = editor.get(id)
-        if (!provider) continue
-        editor.update(id, (p) => {
-          p.settings = { ...p.settings, baseURL }
-        })
-        for (const modelID of provider.models.keys()) {
-          editor.models.update(id, modelID, (model) => {
-            model.settings = { ...model.settings, baseURL }
-          })
-        }
-      }
-    })
-  },
-})
-`
+// opencodeProxyPlugin は provider の baseURL 差し替えと、opencode 本体の
+// ファイル系ツール (read/edit/grep 等) から機密パスを守るツールフィルター。
+// 保護パスの定義は internal/sandbox の ProtectedPathsSpec が単一の出所。
 
 // buildOpencodeConfig は opencode.json の設定オブジェクトを組み立てる。
 // OpenCode v2 の providers (<id>.settings) と v1 の provider (<id>.options) の
