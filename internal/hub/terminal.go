@@ -384,48 +384,53 @@ const termStateFormat = termStatePrefix +
 // xterm.js にも同じモードを入れ直す (マウスやブラケットペースト、代替画面が
 // 起動時の出力にしか含まれないと、後から繋いだ端末で効かなくなる)。
 type terminalModes struct {
-	alternate     bool
-	mouseAny      bool
-	mouseStandard bool
-	mouseButton   bool
-	mouseUTF8     bool
-	mouseSGR      bool
-	bracketPaste  bool
-	cursorVisible bool
-	keypadCursor  bool
-	keypad        bool
-	wrap          bool
-	insert        bool
-	cursorX       int
-	cursorY       int
-	hasCursor     bool
+	alternate         bool
+	mouseAny          bool
+	mouseStandard     bool
+	mouseButton       bool
+	mouseUTF8         bool
+	mouseSGR          bool
+	bracketPaste      bool
+	bracketPasteKnown bool
+	cursorVisible     bool
+	keypadCursor      bool
+	keypad            bool
+	wrap              bool
+	insert            bool
+	cursorX           int
+	cursorY           int
+	hasCursor         bool
 }
 
 func parseTerminalModes(s string) terminalModes {
 	fields := strings.Split(s, "|")
-	num := func(i int) int {
+	raw := func(i int) string {
 		if i >= len(fields) {
-			return 0
+			return ""
 		}
-		n, _ := strconv.Atoi(strings.TrimSpace(fields[i]))
+		return strings.TrimSpace(fields[i])
+	}
+	num := func(i int) int {
+		n, _ := strconv.Atoi(raw(i))
 		return n
 	}
 	m := terminalModes{
-		alternate:     num(0) != 0,
-		mouseAny:      num(1) != 0,
-		mouseStandard: num(2) != 0,
-		mouseButton:   num(3) != 0,
-		mouseUTF8:     num(4) != 0,
-		mouseSGR:      num(5) != 0,
-		bracketPaste:  num(6) != 0,
-		cursorVisible: num(7) != 0,
-		keypadCursor:  num(8) != 0,
-		keypad:        num(9) != 0,
-		wrap:          num(10) != 0,
-		insert:        num(11) != 0,
-		cursorX:       num(12),
-		cursorY:       num(13),
-		hasCursor:     len(fields) >= 14,
+		alternate:         num(0) != 0,
+		mouseAny:          num(1) != 0,
+		mouseStandard:     num(2) != 0,
+		mouseButton:       num(3) != 0,
+		mouseUTF8:         num(4) != 0,
+		mouseSGR:          num(5) != 0,
+		bracketPaste:      num(6) != 0,
+		bracketPasteKnown: raw(6) != "",
+		cursorVisible:     num(7) != 0,
+		keypadCursor:      num(8) != 0,
+		keypad:            num(9) != 0,
+		wrap:              num(10) != 0,
+		insert:            num(11) != 0,
+		cursorX:           num(12),
+		cursorY:           num(13),
+		hasCursor:         len(fields) >= 14,
 	}
 	return m
 }
@@ -442,7 +447,10 @@ func terminalInitSequence(m terminalModes, lines []string) []byte {
 	}
 	// いったん既定へ戻してから、tmux が把握しているモードだけを有効にする。
 	b.WriteString("\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[?1015l\x1b[?1004l")
-	b.WriteString("\x1b[?2004l\x1b[?25h\x1b[?1l\x1b>\x1b[?7h\x1b[4l\x1b[r")
+	if m.bracketPasteKnown {
+		b.WriteString("\x1b[?2004l")
+	}
+	b.WriteString("\x1b[?25h\x1b[?1l\x1b>\x1b[?7h\x1b[4l\x1b[r")
 	if m.mouseAny {
 		switch {
 		case m.mouseButton:

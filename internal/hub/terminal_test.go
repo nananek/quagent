@@ -267,17 +267,21 @@ func waitForOutput(ch <-chan []byte, want string, d time.Duration) bool {
 func TestParseTerminalModes(t *testing.T) {
 	m := parseTerminalModes("1|1|1|0|0|1|1|0|0|0|1|0|5|6")
 	if !m.alternate || !m.mouseAny || !m.mouseStandard || m.mouseButton ||
-		m.mouseUTF8 || !m.mouseSGR || !m.bracketPaste || m.cursorVisible ||
+		m.mouseUTF8 || !m.mouseSGR || !m.bracketPaste || !m.bracketPasteKnown || m.cursorVisible ||
 		m.keypadCursor || m.keypad || !m.wrap || m.insert ||
 		!m.hasCursor || m.cursorX != 5 || m.cursorY != 6 {
 		t.Fatalf("parseTerminalModes = %+v", m)
+	}
+	// bracket_paste_flag を持たない tmux では空になる。
+	if old := parseTerminalModes("1|1|1|0|0|1||1"); old.bracketPaste || old.bracketPasteKnown {
+		t.Fatalf("bracket_paste_flag が無いときの parseTerminalModes = %+v", old)
 	}
 }
 
 func TestTerminalInitSequence(t *testing.T) {
 	m := terminalModes{
 		alternate: true, mouseAny: true, mouseStandard: true, mouseSGR: true,
-		bracketPaste: true, cursorVisible: false, wrap: true,
+		bracketPaste: true, bracketPasteKnown: true, cursorVisible: false, wrap: true,
 		cursorX: 2, cursorY: 3, hasCursor: true,
 	}
 	got := string(terminalInitSequence(m, []string{"line1", "line2"}))
@@ -291,6 +295,12 @@ func TestTerminalInitSequence(t *testing.T) {
 	}
 	if strings.Contains(got, "\x1b[?1002h") || strings.Contains(got, "\x1b[?1003h") {
 		t.Errorf("押下モード以外を有効にしている: %q", got)
+	}
+	// bracket_paste_flag が無い tmux では状態が分からないので触らない。
+	legacy := parseTerminalModes("1|1|1|0|0|1||1")
+	legacyGot := string(terminalInitSequence(legacy, nil))
+	if strings.Contains(legacyGot, "\x1b[?2004") {
+		t.Errorf("bracket_paste_flag が無いのに ?2004 を送っている: %q", legacyGot)
 	}
 }
 
@@ -312,6 +322,14 @@ func TestCaptureWithSeqSyncsModes(t *testing.T) {
 		t.Fatalf("tmux new-session: %v: %s", err, out)
 	}
 	t.Cleanup(func() { _ = exec.Command(tmuxBinary, "kill-server").Run() })
+	// bracket_paste_flag を持たない tmux では空になるため、その環境では
+	// ブラケットペーストの状態を申告できず、その項目だけ判定から外す。
+	supportsBracketPaste := false
+	if out, err := exec.Command(tmuxBinary, "display-message", "-p", "-t", session,
+		"#{bracket_paste_flag}").Output(); err == nil {
+		v := strings.TrimSpace(string(out))
+		supportsBracketPaste = v == "0" || v == "1"
+	}
 
 	out := make(chan []byte, 64)
 	cc, err := startControl(session, func(b []byte) {
@@ -338,7 +356,13 @@ func TestCaptureWithSeqSyncsModes(t *testing.T) {
 		t.Error("スナップショットに反映済みの出力番号が無い")
 	}
 	got := string(screen)
-	for _, want := range []string{"\x1b[?1000h", "\x1b[?1006h", "\x1b[?2004h", "\x1b[?1049h", "MOUSE_READY"} {
+	wants := []string{"\x1b[?1000h", "\x1b[?1006h", "\x1b[?1049h", "MOUSE_READY"}
+	if supportsBracketPaste {
+		wants = append(wants, "\x1b[?2004h")
+	} else if strings.Contains(got, "\x1b[?2004l") {
+		t.Errorf("bracket_paste_flag が無い tmux で ?2004l を送っている: %q", got)
+	}
+	for _, want := range wants {
 		if !strings.Contains(got, want) {
 			t.Errorf("スナップショットに %q が無い: %q", want, got)
 		}
