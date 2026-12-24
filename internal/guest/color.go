@@ -3,6 +3,8 @@ package guest
 import (
 	"os"
 	"strings"
+
+	"github.com/nananek/quagent/internal/theme"
 )
 
 // TerminalColors は端末が OSC 10/11/12 (前景・背景・カーソル色の問い合わせ) に
@@ -14,20 +16,19 @@ type TerminalColors struct {
 	Cursor     string
 }
 
-// quagent hub のブラウザ UI (internal/hub/assets/app.css の :root[data-theme]) と
-// 同じ配色。ライトは白磁色の Shirasagi 配色。
+// quagent hub のブラウザ UI と同じ配色 (internal/theme のパレットを参照する)。
 var (
-	colorsLight = &TerminalColors{
-		Foreground: "rgb:2424/3a3a/5858", // #243a58
-		Background: "rgb:f9f9/f8f8/f5f5", // #f9f8f5
-		Cursor:     "rgb:9d9d/3e3e/6868", // #9d3e68
-	}
-	colorsDark = &TerminalColors{
-		Foreground: "rgb:e6e6/e6e6/e6e6", // #e6e6e6
-		Background: "rgb:1111/1313/1a1a", // #11131a
-		Cursor:     "rgb:e6e6/e6e6/e6e6",
-	}
+	colorsLight = colorsFromPalette(theme.Light.Terminal)
+	colorsDark  = colorsFromPalette(theme.Dark.Terminal)
 )
+
+func colorsFromPalette(c theme.TerminalColors) *TerminalColors {
+	return &TerminalColors{
+		Foreground: theme.OSCRGB(c.Foreground),
+		Background: theme.OSCRGB(c.Background),
+		Cursor:     theme.OSCRGB(c.Cursor),
+	}
+}
 
 // ThemeLight / ThemeDark は配色名。run が検出した端末の配色 (--theme) と、hub が
 // 書き込むテーマファイルの値の両方で使う。

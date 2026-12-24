@@ -10,29 +10,10 @@
     statusEl.classList.toggle("ng", !ok);
   }
 
-  // --- テーマ (index.html の app.js と同じ流儀) ---
-  const theme = window.quagentTheme || null;
-  const themeBtn = document.getElementById("theme-toggle");
-  const THEME_UI = {
-    auto: { label: "◐", title: "テーマ: システムに合わせる" },
-    light: { label: "☀", title: "テーマ: ライト" },
-    dark: { label: "☾", title: "テーマ: ダーク" },
-  };
-  function renderThemeButton() {
-    if (!themeBtn || !theme) return;
-    const ui = THEME_UI[theme.read()] || THEME_UI.auto;
-    themeBtn.textContent = ui.label;
-    themeBtn.title = ui.title;
-    themeBtn.setAttribute("aria-label", ui.title + " (クリックで切り替え)");
-  }
-  if (theme && themeBtn) {
-    renderThemeButton();
-    themeBtn.addEventListener("click", () => {
-      const next = theme.MODES[(theme.MODES.indexOf(theme.read()) + 1) % theme.MODES.length];
-      try { localStorage.setItem(theme.KEY, next); } catch (e) { /* 保存できない環境では無視 */ }
-      theme.apply(next);
-      renderThemeButton();
-    });
+  // --- テーマ ---
+  // 表示とクリック処理は theme.js の共通関数に任せる (ログイン画面は端末連携なし)。
+  if (window.quagentTheme) {
+    window.quagentTheme.initButton(document.getElementById("theme-toggle"));
   }
 
   // --- パスワードログイン ---

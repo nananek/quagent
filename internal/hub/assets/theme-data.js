@@ -1,0 +1,32 @@
+// このファイルは internal/theme のパレットから go generate で生成する。手で編集しない。
+window.quagentTermThemes = {
+  dark: {
+    background: "#11131a",
+    foreground: "#e6e6e6",
+    cursor: "#e6e6e6",
+  },
+  light: {
+    background: "#f9f8f5",
+    foreground: "#243a58",
+    cursor: "#9d3e68",
+    cursorAccent: "#f9f8f5",
+    selectionBackground: "#f0dce5",
+    selectionForeground: "#243a58",
+    black: "#243a58",
+    red: "#9d3e68",
+    green: "#28705d",
+    yellow: "#8c6b25",
+    blue: "#31547f",
+    magenta: "#76527e",
+    cyan: "#3e7580",
+    white: "#eff5f5",
+    brightBlack: "#617386",
+    brightRed: "#b6517b",
+    brightGreen: "#3c8873",
+    brightYellow: "#a88232",
+    brightBlue: "#4b6f9b",
+    brightMagenta: "#91699a",
+    brightCyan: "#59919b",
+    brightWhite: "#f9f8f5",
+  },
+};

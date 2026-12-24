@@ -6,6 +6,11 @@
 (function () {
   const KEY = "quagent-theme";
   const MODES = ["auto", "light", "dark"];
+  const THEME_UI = {
+    auto: { label: "◐", title: "テーマ: システムに合わせる" },
+    light: { label: "☀", title: "テーマ: ライト" },
+    dark: { label: "☾", title: "テーマ: ダーク" },
+  };
 
   function read() {
     try {
@@ -32,6 +37,46 @@
     return mode;
   }
 
-  window.quagentTheme = { KEY: KEY, MODES: MODES, read: read, apply: apply, resolved: resolved };
+  function renderButton(button) {
+    if (!button) return;
+    const ui = THEME_UI[read()] || THEME_UI.auto;
+    button.textContent = ui.label;
+    button.title = ui.title;
+    button.setAttribute("aria-label", ui.title + " (クリックで切り替え)");
+  }
+
+  // テーマボタンの表示とクリック時の循環・保存・適用を共通化する。
+  // handlers.onChange は切り替え後に、handlers.onSystemChange があれば OS の
+  // 配色変更時 (auto のときだけ) に呼ばれる。
+  function initButton(button, handlers) {
+    if (!button) return;
+    handlers = handlers || {};
+    renderButton(button);
+    button.addEventListener("click", () => {
+      const next = MODES[(MODES.indexOf(read()) + 1) % MODES.length];
+      try { localStorage.setItem(KEY, next); } catch (e) { /* 保存できない環境では無視 */ }
+      apply(next);
+      renderButton(button);
+      if (handlers.onChange) handlers.onChange();
+    });
+    if (handlers.onSystemChange && window.matchMedia) {
+      const mq = window.matchMedia("(prefers-color-scheme: light)");
+      const onChange = () => {
+        if (read() !== "auto") return;
+        handlers.onSystemChange();
+      };
+      if (mq.addEventListener) mq.addEventListener("change", onChange);
+      else if (mq.addListener) mq.addListener(onChange);
+    }
+  }
+
+  window.quagentTheme = {
+    KEY: KEY,
+    MODES: MODES,
+    read: read,
+    apply: apply,
+    resolved: resolved,
+    initButton: initButton,
+  };
   apply(read());
 })();
