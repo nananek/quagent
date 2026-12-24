@@ -40,49 +40,10 @@ func MaskSensitivePaths(home string, paths []string) error {
 // SensitiveMaskTargets はエージェントの子プロセスから隠すパスを、既定の設定
 // ディレクトリと XDG_* / OPENCODE_* の上書き先の両方から組み立てる。
 func SensitiveMaskTargets(home string, env []string) []maskTarget {
-	var out []maskTarget
-	add := func(path string, dir bool) {
-		if path == "" {
-			return
-		}
-		if !filepath.IsAbs(path) {
-			if abs, err := filepath.Abs(path); err == nil {
-				path = abs
-			}
-		}
-		out = append(out, maskTarget{Path: filepath.Clean(path), Dir: dir})
+	if home == "" {
+		return nil
 	}
-	for _, rel := range sensitiveAgentConfigDirs {
-		add(filepath.Join(home, rel), true)
-	}
-	add(filepath.Join(home, ".claude.json"), false)
-
-	e := envMap(env)
-	xdgDir := func(name, fallbackRel string) string {
-		if v := e[name]; v != "" {
-			if !filepath.IsAbs(v) {
-				return filepath.Join(home, strings.TrimPrefix(v, "/"))
-			}
-			return v
-		}
-		return filepath.Join(home, fallbackRel)
-	}
-	add(filepath.Join(xdgDir("XDG_CONFIG_HOME", ".config"), "opencode"), true)
-	add(filepath.Join(xdgDir("XDG_STATE_HOME", ".local/state"), "opencode"), true)
-	add(filepath.Join(xdgDir("XDG_DATA_HOME", ".local/share"), "opencode"), true)
-	add(filepath.Join(xdgDir("XDG_CACHE_HOME", ".cache"), "opencode"), true)
-	if v := e["OPENCODE_CONFIG_DIR"]; v != "" {
-		add(v, true)
-	}
-	if v := e["OPENCODE_CONFIG"]; v != "" {
-		add(v, false)
-	}
-	if v := e["OPENCODE_DB"]; v != "" {
-		for _, suffix := range []string{"", "-wal", "-shm"} {
-			add(v+suffix, false)
-		}
-	}
-	return dedupeMaskTargets(out)
+	return expandProtectedPathRules(home, env, baseSensitivePathRules())
 }
 
 func dedupeMaskTargets(targets []maskTarget) []maskTarget {

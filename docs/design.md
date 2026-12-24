@@ -96,19 +96,19 @@ VM 内部で実行される一般コマンドに対しては、seccomp フィル
 - **seccomp:** subbox では `mode` に関係なく strict 相当の拒否を追加し、`mount` / `umount2` / `pivot_root` / `chroot` / `setns` / `unshare`、`ptrace`、`process_vm_*`、`process_madvise`、`pidfd_getfd`、`io_uring_*`、`perf_event_open` などを拒否します。一度被せたマスクや名前空間を外せません。
 - **環境変数:** 子の環境は allowlist から作り直し、`OPENCODE_*` や `ANTHROPIC_*` などの秘密、`DBUS_SESSION_BUS_ADDRESS`、XDG の上書きを継承させません。XDG の設定・状態・キャッシュは `/tmp/quagent-subbox-<uid>` 配下に逃がします。
 - **起動点:** opencode の `shell` 設定と `SHELL` を `/usr/local/bin/quagent-subbox-shell` に固定し、opencode の terminal / shell ツールが必ず subbox 経由でシェルを起動するようにします。従来の `/usr/local/bin/bash` / `sh` ラッパーは追加の防御として残しますが、主たる入口は opencode の設定です。opencode 本体の umask は 077 にし、state / log / DB を 0600 / 0700 で作ります。
-- **対象外:** コミット署名用の使い捨て鍵 (`~/.ssh`) は署名処理に必要なため不可視化しません。opencode 本体の read / edit ツールは同じ UID のまま動くので、それらを守るフィルターは次の節で設計します。
+- **対象外:** コミット署名用の使い捨て鍵 (`~/.ssh`) は署名処理に必要なため不可視化しません。opencode 本体の read / edit ツールは同じ UID のまま動くので、それらは次の節のツールフィルターで守ります。
 
-### 5. 子プロセスにならないツールのフィルター (設計)
-opencode の read / edit / write / patch / grep / glob などのツールは子プロセスを作らず、opencode 本体 (uid `agent`) の内部でファイルを読み書きします。そのため subbox の名前空間や Landlock の外にあり、プロンプトインジェクションで機密パスを読ませる経路や、opencode の設定・プラグイン・キャッシュを書き換えて subbox の外でコードを実行させる経路が残ります。以下を opencode プラグイン (または同等のツール実行フック) で強制する設計とします。
+### 5. 子プロセスにならないツールのフィルター
+opencode の read / edit / write / patch / grep / glob などのツールは子プロセスを作らず、opencode 本体 (uid `agent`) の内部でファイルを読み書きします。そのため subbox の名前空間や Landlock の外にあり、プロンプトインジェクションで機密パスを読ませる経路や、opencode の設定・プラグイン・キャッシュを書き換えて subbox の外でコードを実行させる経路が残ります。これを opencode プラグインの `execute.before` / `execute.after` フックで塞ぎます。
 
-- **単一の保護パス定義:** subbox が隠すパスの解決関数を Go 側 (`internal/sandbox`) に置き、opencode 側へは同じ内容を設定または root 所有の JSON (`/etc/quagent/protected-paths.json`) として渡します。opencode 側でも `HOME`、`XDG_*`、`OPENCODE_DB`、`OPENCODE_CONFIG*` の実行時値を解決して同じ集合を作り、二つの実装が一致することをテストで固定します。追加で `~/.ssh` と `/proc/<pid>/environ`・`mem`・`fd`・`root` も読み取り禁止にします。
-- **パス正規化:** 相対パスはツールの cwd (`/work`) 基準で解決し、`..` と `~` を展開し、存在する最深の祖先を `realpath` で解決してから保護パスと比較します。シンボリックリンクを経由して保護パスに入る操作も拒否します。書き込み先がまだ無い場合は親ディレクトリを解決して判定し、保護パス配下のファイルを作らせません。
+- **単一の保護パス定義:** 規則は Go 側 (`internal/sandbox/protected.go`) に置き、subbox のマスク対象と同じ規則から `/etc/quagent/protected-paths.json` (root 所有 0644) を生成します。opencode 側プラグインはこれを読み、`HOME`、`XDG_*`、`OPENCODE_DB`、`OPENCODE_CONFIG*` の実行時値で解決します。subbox のマスクには含めない `~/.ssh` と `~/.quagent/remote-token`、および `/proc/<pid>/environ`・`mem`・`fd`・`root` もツールフィルターでは拒否します。
+- **パス正規化:** 相対パスはセッションの作業ディレクトリ (`/work` とプロセスの cwd) 基準で解決し、`..` と `~` を展開し、存在する最深の祖先を `realpath` で解決してから保護パスと比較します。シンボリックリンクを経由して保護パスに入る操作も拒否します。書き込み先がまだ無い場合は親ディレクトリを解決して判定し、保護パス配下のファイルを作らせません。
 - **ツールごとのルール:**
-  - read / list: 保護パスおよびその配下の読み取りを拒否します。
-  - edit / write / patch: 保護パス配下への書き込みに加え、ホームの設定・自動実行されるパス (`~/.bashrc`、`~/.profile`、`~/.gitconfig`、`~/.local/bin`、`~/.quagent`、`~/.config`、`~/.docker` など) と `/work`・`/tmp` 以外への書き込みを拒否します。patch 形式はヘッダから対象ファイルを全て抽出して同じ判定を行います。
-  - grep / glob: 検索ルートが保護パスの祖先 (`$HOME`、`/` など) になる場合は、結果をフィルタするだけでは走査時に読まれるため、検索自体を拒否します。返却されたパスも念のため再判定し、保護パスに一致する結果を落とします。
-  - パスを受け取る未知のツールや MCP ツール: 引数のスキーマからパスらしいフィールドを特定できない場合は、既定で拒否するか、明示 allowlist に登録されたツールだけを通します。
-- **フックの失敗時:** フィルターの読み込み失敗・例外・タイムアウトはツール呼び出しを失敗させる (fail closed) とし、素通りさせません。opencode の permission 設定にパス条件があれば第一層として併用し、複雑な検索・patch の判定をプラグインで補完します。
+  - read / list: 保護パスおよびその配下の読み取りを拒否します。list はルートが保護パスの祖先になる場合も拒否します。
+  - edit / write / patch: 保護パス配下への書き込みに加え、書き込み先を `/work`・`/tmp`・`/var/tmp`・`/dev/shm` に限定します。これによりホームの設定・自動実行されるパス (`~/.bashrc`、`~/.profile`、`~/.gitconfig`、`~/.local/bin`、`~/.quagent`、`~/.config`、`~/.docker` など) への書き込みを拒否します。patch 形式はヘッダから `Add/Update/Delete File` と `Move to` の対象を全て抽出して同じ判定を行います。
+  - grep / glob: 検索ルートが保護パスの祖先 (`$HOME`、`/`、`/proc` など) になる場合は、結果をフィルタするだけでは走査時に読まれるため、検索自体を拒否します。返却結果も `execute.after` でパスを再判定し、保護パスに一致する要素を落とします。
+  - パスを受け取る未知のツールや MCP ツール: `path` / `filePath` / `cwd` などパスらしいキーを含む未登録ツールは既定で拒否します。シェルなど、既知の非ファイル系ツールは明示 allowlist で通します。
+- **フックの失敗時:** フィルターの読み込み失敗・例外はツール呼び出しを失敗させる (fail closed) とし、素通りさせません。
 - **限界:** このフィルターは opencode 本体のコードを信頼する前提で、subbox のようなカーネル境界ではありません。opencode のプロジェクト設定やプラグイン読み込みを無効化し続けることが前提です。またツール実行とシェルが同じ `/work` を共有するため、シンボリックリンクを挟んだ TOCTOU レースは残ります。必要ならツールのファイル操作自体を `openat2` 相当で行う別実装へ置き換える検討が必要です。Claude Code / agy / Codex へは各ツールのフック形式に合わせて同じ定義を適用します。
 
 ### 6. rootless Docker の隔離とサンドボックス制約継承 (`docker_inherit: true`、既定: 有効)

@@ -164,6 +164,16 @@ func sandboxWriteFile(policy []byte) string {
 		sandbox.ConfigPath, indentBlock(string(policy), "      "))
 }
 
+// protectedPathsWriteFile は opencode ツールフィルター用の保護パス定義を guest に置く
+// write_files の断片。root 所有 0644 で、この VM の作業ユーザーのホームを基底にする。
+func protectedPathsWriteFile(home string) (string, error) {
+	b, err := sandbox.ProtectedPathsSpecFor(home).JSON()
+	if err != nil {
+		return "", fmt.Errorf("保護パス定義を JSON にできない: %w", err)
+	}
+	return writeFileItem(sandbox.ProtectedPathsConfigPath, "0644", string(b)), nil
+}
+
 const dockerSeccompGuestPath = "/etc/quagent/docker-seccomp.json"
 
 // dockerWriteFiles は Docker 向け seccomp プロファイルと daemon.json を guest に置く write_files の断片。
@@ -794,7 +804,11 @@ func run(o runOpts) error {
 
 	// /usr/local/bin/quagent ラッパーは常に置く (remote へ切り替えたときにも使う)。
 	// subbox の入口も常に置き、sandbox が無効なら __subbox がそのままコマンドを起動する。
-	rootFiles := cliWrapperWriteFile() + "\n" + subboxLauncherWriteFile()
+	protectedPathsFile, err := protectedPathsWriteFile("/home/" + vm.GuestUser)
+	if err != nil {
+		return err
+	}
+	rootFiles := cliWrapperWriteFile() + "\n" + subboxLauncherWriteFile() + "\n" + protectedPathsFile
 	remoteCmd := ""
 	sshOffCmd := maskCmd(sshUnits())
 	if remoteLogin {
