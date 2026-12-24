@@ -13,12 +13,9 @@
   const buildPanel = document.getElementById("image-build-panel");
   const buildStatusEl = document.getElementById("image-build-status");
   const buildLogEl = document.getElementById("image-build-log");
-  const dialog = document.getElementById("image-remove-dialog");
-  const dialogMessage = document.getElementById("image-remove-message");
   const POLL_MS = 3000;
 
   let lastSig = "";
-  let pendingRemove = null;
   let buildSeen = false;
 
   function formatSize(bytes) {
@@ -58,29 +55,30 @@
       });
   }
 
-  function askRemove(img) {
-    pendingRemove = img;
-    if (!dialog || typeof dialog.showModal !== "function") {
-      if (window.confirm(img.name + " を削除しますか？")) doRemove(img);
-      return;
-    }
-    dialogMessage.textContent = img.name + " を削除します。";
-    dialog.showModal();
-  }
-
-  function doRemove(img) {
-    postJSON("/api/images/remove", { name: img.name })
-      .then(() => load())
-      .catch((e) => showError(e.message || "削除できませんでした。"));
-  }
-
-  if (dialog) {
-    document.getElementById("image-remove-cancel").addEventListener("click", () => dialog.close());
-    document.getElementById("image-remove-confirm").addEventListener("click", () => {
-      dialog.close();
-      if (pendingRemove) doRemove(pendingRemove);
-      pendingRemove = null;
+  async function confirmRemove(img, trigger) {
+    const result = await ui.confirm({
+      title: "イメージを削除しますか？",
+      message: img.name + " を削除します。",
+      note: "削除したイメージは元に戻せません。",
+      confirmLabel: "削除する",
+      danger: true,
+      pendingMessage: "削除しています…",
+      trigger: trigger,
+      onError: (msg) => showError(msg),
+      async action() {
+        let res;
+        try {
+          res = await ui.postJSON("/api/images/remove", { name: img.name });
+        } catch (e) {
+          throw new Error("削除できませんでした。");
+        }
+        if (!res.ok) {
+          const detail = await ui.errorBody(res, false);
+          throw new Error(detail || ("操作できませんでした (" + res.status + ")"));
+        }
+      },
     });
+    if (result.status === "confirmed") load();
   }
 
   function buildRecipeCard(recipe, buildRunning) {
@@ -110,7 +108,7 @@
         btn.disabled = !!(img.latest || img.in_use || buildRunning);
         if (img.latest) btn.title = "最新のイメージは削除できません";
         if (img.in_use) btn.title = "使用中のイメージは削除できません";
-        btn.addEventListener("click", () => askRemove(img));
+        btn.addEventListener("click", () => confirmRemove(img, btn));
         row.appendChild(btn);
         list.appendChild(row);
       }

@@ -42,89 +42,51 @@
     }
 
     if (copyBtn) {
-      copyBtn.addEventListener("click", async () => {
-        if (!tokenValue || !tokenValue.value) return;
-        try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(tokenValue.value);
-          } else {
-            tokenValue.select();
-            document.execCommand("copy");
+      ui.wireCopyButton(copyBtn, {
+        getText: () => (tokenValue && tokenValue.value ? tokenValue.value : null),
+        fallbackSelect: () => tokenValue.select(),
+        selectOnFailure: true,
+        feedback: {
+          target: "status",
+          successText: "トークンをコピーしました。",
+          failureText: "コピーできませんでした。表示されたトークンを手動で選択してコピーしてください。",
+          showStatus: setStatus,
+        },
+      });
+    }
+
+    async function confirmRevokeToken(item) {
+      const result = await ui.confirm({
+        title: "MCP トークンを失効しますか？",
+        message: "MCP トークン「" + (item.name || "MCP トークン") + "」を失効します。",
+        note: "失効すると、このトークンを使う MCP クライアントは接続できなくなります。",
+        confirmLabel: "失効する",
+        danger: true,
+        pendingMessage: "失効しています…",
+        onStart: () => {
+          clearIssued();
+          setStatus("MCP トークンを失効しています…", true);
+        },
+        onError: (msg) => setStatus(msg, false),
+        async action() {
+          let res;
+          try {
+            res = await ui.postJSON("/api/mcp-tokens/revoke", { id: item.id });
+          } catch (e) {
+            throw new Error("MCP トークンを失効できませんでした (通信エラー)。");
           }
-          setStatus("トークンをコピーしました。", true);
-        } catch (e) {
-          tokenValue.select();
-          setStatus("コピーできませんでした。表示されたトークンを手動で選択してコピーしてください。", false);
-        }
+          if (!res.ok) {
+            const detail = await errorBody(res);
+            throw new Error(
+              "MCP トークンを失効できませんでした (" + res.status + ")" +
+              (detail ? ": " + detail : "")
+            );
+          }
+        },
       });
-    }
-
-    const revokeDialog = document.getElementById("mcp-token-revoke-dialog");
-    const revokeMessage = document.getElementById("mcp-token-revoke-message");
-    const revokeCancel = document.getElementById("mcp-token-revoke-cancel");
-    const revokeConfirm = document.getElementById("mcp-token-revoke-confirm");
-    let pendingRevoke = null;
-    let revokeBusy = false;
-
-    function closeRevokeDialog() {
-      pendingRevoke = null;
-      revokeBusy = false;
-      if (revokeConfirm) revokeConfirm.disabled = false;
-      if (revokeDialog && typeof revokeDialog.close === "function" && revokeDialog.open) {
-        revokeDialog.close();
-      }
-    }
-
-    async function revokeToken(item) {
-      clearIssued();
-      setStatus("MCP トークンを失効しています…", true);
-      try {
-        const res = await ui.postJSON("/api/mcp-tokens/revoke", { id: item.id });
-        if (!res.ok) {
-          const detail = await errorBody(res);
-          setStatus("MCP トークンを失効できませんでした (" + res.status + ")" + (detail ? ": " + detail : ""), false);
-          return;
-        }
-        setStatus("MCP トークン「" + item.name + "」を失効しました。", true);
-        await loadTokens();
-      } catch (e) {
-        setStatus("MCP トークンを失効できませんでした (通信エラー)。", false);
-      } finally {
-        closeRevokeDialog();
-      }
-    }
-
-    function openRevokeDialog(item) {
-      if (!revokeDialog || typeof revokeDialog.showModal !== "function") {
-        if (!window.confirm("MCP トークン「" + item.name + "」を失効しますか？\n失効すると、このトークンを使う MCP クライアントは接続できなくなります。")) return;
-        revokeToken(item);
-        return;
-      }
-      pendingRevoke = item;
-      revokeBusy = false;
-      if (revokeConfirm) revokeConfirm.disabled = false;
-      if (revokeMessage) {
-        revokeMessage.textContent = "MCP トークン「" + (item.name || "MCP トークン") + "」を失効します。";
-      }
-      revokeDialog.showModal();
-    }
-
-    if (revokeCancel) {
-      revokeCancel.addEventListener("click", () => closeRevokeDialog());
-    }
-    if (revokeConfirm) {
-      revokeConfirm.addEventListener("click", () => {
-        if (revokeBusy || !pendingRevoke) return;
-        revokeBusy = true;
-        revokeConfirm.disabled = true;
-        revokeToken(pendingRevoke);
-      });
-    }
-    if (revokeDialog) {
-      revokeDialog.addEventListener("cancel", (ev) => {
-        ev.preventDefault();
-        closeRevokeDialog();
-      });
+      if (result.status !== "confirmed") return;
+      setStatus("MCP トークン「" + item.name + "」を失効しました。", true);
+      await loadTokens();
     }
 
     function renderRow(item) {
@@ -140,7 +102,7 @@
       const actions = el("div", "mcp-token-actions");
       const revokeBtn = el("button", "danger", "失効…");
       revokeBtn.type = "button";
-      revokeBtn.addEventListener("click", () => openRevokeDialog(item));
+      revokeBtn.addEventListener("click", () => confirmRevokeToken(item));
       actions.appendChild(revokeBtn);
       li.appendChild(actions);
       return li;

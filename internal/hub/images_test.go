@@ -107,7 +107,7 @@ func TestImagesPageAuthorization(t *testing.T) {
 		`data-screen="images"`,
 		`<section id="images-panel"`,
 		`<h2 id="images-title">イメージ</h2>`,
-		`<dialog id="image-remove-dialog"`,
+		`<dialog id="confirm-dialog"`,
 		`/assets/images.js`,
 		`href="/images" class="active" aria-current="page"`,
 	} {

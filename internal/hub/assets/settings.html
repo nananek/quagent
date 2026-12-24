@@ -48,24 +48,7 @@
     <p id="mcp-token-status" class="login-status" role="status" aria-live="polite"></p>
   </section>
 </main>
-<dialog id="passkey-delete-dialog" class="confirm-dialog" aria-labelledby="passkey-delete-title">
-  <h2 id="passkey-delete-title">パスキーを削除しますか？</h2>
-  <p id="passkey-delete-message" class="reason"></p>
-  <p class="reason">削除すると、このパスキーではログインできなくなります。</p>
-  <div class="dialog-actions">
-    <button type="button" id="passkey-delete-cancel">キャンセル</button>
-    <button type="button" id="passkey-delete-confirm" class="danger">削除する</button>
-  </div>
-</dialog>
-<dialog id="mcp-token-revoke-dialog" class="confirm-dialog" aria-labelledby="mcp-token-revoke-title">
-  <h2 id="mcp-token-revoke-title">MCP トークンを失効しますか？</h2>
-  <p id="mcp-token-revoke-message" class="reason"></p>
-  <p class="reason">失効すると、このトークンを使う MCP クライアントは接続できなくなります。</p>
-  <div class="dialog-actions">
-    <button type="button" id="mcp-token-revoke-cancel">キャンセル</button>
-    <button type="button" id="mcp-token-revoke-confirm" class="danger">失効する</button>
-  </div>
-</dialog>
+{{template "confirm-dialog"}}
 <script src="/assets/hub-ui.js"></script>
 <script src="/assets/passkey.js"></script>
 <script src="/assets/mcp-tokens.js"></script>

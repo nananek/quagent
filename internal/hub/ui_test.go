@@ -83,7 +83,7 @@ func TestSessionOperationPageStructuredAndAuth(t *testing.T) {
 	for _, want := range []string{
 		`data-screen="detail"`, `data-session="r1"`,
 		`id="detail-fields"`, `id="session-details-open"`, `id="session-terminate"`,
-		`id="terminate-dialog"`, `id="terminate-cancel"`, `id="terminate-confirm"`,
+		`id="confirm-dialog"`, `id="confirm-dialog-cancel"`, `id="confirm-dialog-confirm"`,
 		`id="terminal"`, `/assets/xterm.js`, `id="approvals"`, `class="hub-brand"`,
 	} {
 		if !strings.Contains(body, want) {
@@ -159,7 +159,7 @@ func TestSessionOperationRemoteLoginStructured(t *testing.T) {
 	}
 	for _, want := range []string{
 		`id="history-card"`, `id="subnav-repo"`, `class="sub-nav"`, `id="approvals"`,
-		`id="session-terminate"`, `id="terminate-dialog"`, `id="terminate-confirm"`,
+		`id="session-terminate"`, `id="confirm-dialog"`, `id="confirm-dialog-confirm"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("remote agent の操作画面に %q が無い: %s", want, body)
@@ -419,18 +419,30 @@ func TestStructuredUIAssets(t *testing.T) {
 	for _, want := range []string{
 		`"/api/startup/"`, "location.replace(", "起動に失敗しました",
 		"ev.code === 4001", "startApprovalsOnce", "startTerminalComponent",
-		`getElementById("terminate-dialog")`, `getElementById("terminate-confirm")`,
-		`getElementById("terminate-cancel")`, `getElementById("session-details-dialog")`,
+		`getElementById("session-details-dialog")`,
 		`getElementById("session-details-open")`, "dialog.showModal()",
+		"ui.confirm({",
 		`"/api/sessions/" + encodeURIComponent(job.id) + "/terminate"`,
-		"if (busy || !pending) return;", "if (!busy) close();",
+		"job.onSuccess(result.value, job.id);",
 	} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js に %q が無い", want)
 		}
 	}
+	hubUI := readAsset(t, "assets/hub-ui.js")
+	for _, want := range []string{
+		"function confirmDialog(options)",
+		"if (!state || state.busy) return;",
+		"setConfirmButtonsDisabled(true);",
+		`document.getElementById("confirm-dialog-status")`,
+		`else dialog.removeAttribute("open");`,
+	} {
+		if !strings.Contains(hubUI, want) {
+			t.Errorf("hub-ui.js に %q が無い", want)
+		}
+	}
 	// 終了の確認はブラウザの confirm/alert ではなく、共有の確認モーダル
-	// (terminate-dialog) だけで行う。キャンセルと Esc は要求を送らない。
+	// (ui.confirm) だけで行う。キャンセルと Esc は要求を送らない。
 	start := strings.Index(js, "// --- セッション詳細と終了操作 ---")
 	end := strings.Index(js, "// --- 起動ログ ---")
 	if start < 0 || end <= start {
@@ -481,8 +493,8 @@ func TestTerminalPageHasDetailsPanelAndTerminateButton(t *testing.T) {
 			`id="detail-run-id"`, `id="detail-version"`, `id="remote-fields"`,
 			`href="/sessions/r1/startup"`, `id="session-details-close"`,
 			`id="session-terminate"`, `data-terminate="r1"`, `data-name="alpha"`,
-			`id="terminate-dialog"`, `id="terminate-message"`,
-			`id="terminate-cancel"`, `id="terminate-confirm"`, `aria-haspopup="dialog"`,
+			`id="confirm-dialog"`, `id="confirm-dialog-message"`,
+			`id="confirm-dialog-cancel"`, `id="confirm-dialog-confirm"`, `aria-haspopup="dialog"`,
 			`id="terminal"`, `/assets/xterm.js`, `id="approvals"`,
 		} {
 			if !strings.Contains(body, want) {
@@ -521,7 +533,7 @@ func TestSessionListLinksToTerminalAndUsesModal(t *testing.T) {
 	for _, want := range []string{
 		`href="/session/r1"`, `href="/sessions/r2"`,
 		`data-terminate="r1"`, `data-terminate="r2"`,
-		`id="terminate-dialog"`, `id="terminate-cancel"`, `id="terminate-confirm"`,
+		`id="confirm-dialog"`, `id="confirm-dialog-cancel"`, `id="confirm-dialog-confirm"`,
 		`id="launch-open"`, `id="launch-dialog"`, `id="launch-urls"`,
 		`id="launch-agent"`, `id="launch-submit"`, `id="launch-cancel"`,
 	} {

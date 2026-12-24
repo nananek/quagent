@@ -458,11 +458,9 @@ func TestPasskeyManagementAssets(t *testing.T) {
 		`id="passkey-list"`, "登録済みのパスキー",
 		`id="passkey-list-wrap"`,
 		"追加で登録",
-		// 削除は確認ダイアログで確定してから実行する (行に常時表示しない)。
-		`<dialog id="passkey-delete-dialog"`,
-		`id="passkey-delete-message"`,
-		`id="passkey-delete-cancel"`, "キャンセル",
-		`id="passkey-delete-confirm"`, "削除する",
+		// 削除は共通の確認ダイアログで確定してから実行する (行に常時表示しない)。
+		`{{template "confirm-dialog"}}`,
+		`id="register-status"`,
 		"/assets/passkey.js", "/assets/app.js",
 	} {
 		if !strings.Contains(list, want) {
@@ -477,9 +475,8 @@ func TestPasskeyManagementAssets(t *testing.T) {
 	for _, want := range []string{
 		"loadPasskeys", "applyPasskeyList", "renderRow",
 		`fetch("/api/passkeys"`, `fetch("/api/passkeys/delete"`, `fetch("/api/passkeys/rename"`,
-		"名前変更", "削除…", "削除する", "操作", "passkey-delete-dialog",
-		"showModal", "closeDeleteDialog", "openDeleteDialog",
-		"window.confirm", "window.prompt",
+		"名前変更", "削除…", "削除する", "操作", "confirmDeletePasskey",
+		"ui.confirm({", "window.prompt",
 		"追加で登録", "パスキーを登録",
 		"登録: ", "最終使用: ", "まだ使われていません",
 		"パスキーの一覧を取得できませんでした",

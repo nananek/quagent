@@ -4,6 +4,7 @@
 
 (function () {
   const { el, errorBody, formatDateTime, postJSON } = window.quagentUI;
+  const ui = window.quagentUI;
   const enc = new TextEncoder();
   let consoleWS = null;
   let termWS = null;
@@ -91,77 +92,41 @@
     }
 
     // 削除は一覧の行に常時表示しない。行の「操作」を開いて「削除…」を選び、
-    // パスキー名を確認するダイアログで確定してから API を呼ぶ。
-    const deleteDialog = document.getElementById("passkey-delete-dialog");
-    const deleteMessage = document.getElementById("passkey-delete-message");
-    const deleteCancel = document.getElementById("passkey-delete-cancel");
-    const deleteConfirm = document.getElementById("passkey-delete-confirm");
-    let pendingDelete = null;
-    let deleteBusy = false;
-
-    function closeDeleteDialog() {
-      pendingDelete = null;
-      deleteBusy = false;
-      if (deleteConfirm) deleteConfirm.disabled = false;
-      if (deleteDialog && typeof deleteDialog.close === "function" && deleteDialog.open) {
-        deleteDialog.close();
-      }
-    }
-
-    async function deletePasskey(item) {
-      setStatus("パスキーを削除しています…", true);
-      try {
-        const res = await fetch("/api/passkeys/delete", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: item.id }),
-        });
-        if (!res.ok) {
-          const detail = await errorBody(res);
-          setStatus("パスキーを削除できませんでした (" + res.status + ")" + (detail ? ": " + detail : ""), false);
-          return;
-        }
-        setStatus("パスキー「" + item.name + "」を削除しました。", true);
-        await loadPasskeys();
-      } catch (e) {
-        setStatus("パスキーを削除できませんでした (通信エラー)。", false);
-      } finally {
-        closeDeleteDialog();
-      }
-    }
-
-    function openDeleteDialog(item) {
-      if (!deleteDialog || typeof deleteDialog.showModal !== "function") {
-        if (!window.confirm("パスキー「" + item.name + "」を削除しますか？\n削除すると、このパスキーではログインできなくなります。")) return;
-        deletePasskey(item);
-        return;
-      }
-      pendingDelete = item;
-      deleteBusy = false;
-      if (deleteConfirm) deleteConfirm.disabled = false;
-      if (deleteMessage) {
-        deleteMessage.textContent = "パスキー「" + (item.name || "パスキー") + "」を削除します。";
-      }
-      deleteDialog.showModal();
-    }
-
-    if (deleteCancel) {
-      deleteCancel.addEventListener("click", () => closeDeleteDialog());
-    }
-    if (deleteConfirm) {
-      deleteConfirm.addEventListener("click", () => {
-        if (deleteBusy || !pendingDelete) return;
-        deleteBusy = true;
-        deleteConfirm.disabled = true;
-        deletePasskey(pendingDelete);
+    // 共通の確認ダイアログで確定してから API を呼ぶ。
+    async function confirmDeletePasskey(item) {
+      const result = await ui.confirm({
+        title: "パスキーを削除しますか？",
+        message: "パスキー「" + (item.name || "パスキー") + "」を削除します。",
+        note: "削除すると、このパスキーではログインできなくなります。",
+        confirmLabel: "削除する",
+        danger: true,
+        pendingMessage: "削除しています…",
+        onStart: () => setStatus("パスキーを削除しています…", true),
+        onError: (msg) => setStatus(msg, false),
+        async action() {
+          let res;
+          try {
+            res = await fetch("/api/passkeys/delete", {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ id: item.id }),
+            });
+          } catch (e) {
+            throw new Error("パスキーを削除できませんでした (通信エラー)。");
+          }
+          if (!res.ok) {
+            const detail = await errorBody(res);
+            throw new Error(
+              "パスキーを削除できませんでした (" + res.status + ")" +
+              (detail ? ": " + detail : "")
+            );
+          }
+        },
       });
-    }
-    if (deleteDialog) {
-      deleteDialog.addEventListener("cancel", (ev) => {
-        ev.preventDefault();
-        closeDeleteDialog();
-      });
+      if (result.status !== "confirmed") return;
+      setStatus("パスキー「" + item.name + "」を削除しました。", true);
+      await loadPasskeys();
     }
 
     async function renamePasskey(item) {
@@ -215,7 +180,7 @@
       renameBtn.addEventListener("click", () => renamePasskey(item));
       const deleteBtn = el("button", "danger", "削除…");
       deleteBtn.type = "button";
-      deleteBtn.addEventListener("click", () => openDeleteDialog(item));
+      deleteBtn.addEventListener("click", () => confirmDeletePasskey(item));
       actions.appendChild(renameBtn);
       actions.appendChild(deleteBtn);
       li.appendChild(actions);
@@ -442,108 +407,53 @@
     return { load };
   }
 
-  // 終了の確認ダイアログ (native <dialog>)。一覧・端末画面・構造化された操作画面で
-  // 共有する。キャンセルと Esc は何もせず閉じ、通信中は確定を無効にして二重送信を防ぐ。
-  let terminateDialogUI = null;
-  function getTerminateDialog() {
-    if (terminateDialogUI) return terminateDialogUI;
-    const dialog = document.getElementById("terminate-dialog");
-    if (!dialog) return null;
-    const messageEl = document.getElementById("terminate-message");
-    const statusEl = document.getElementById("terminate-dialog-status");
-    const cancelBtn = document.getElementById("terminate-cancel");
-    const confirmBtn = document.getElementById("terminate-confirm");
-    let pending = null;
-    let busy = false;
-
-    function setStatus(text, ok) {
-      if (!statusEl) return;
-      statusEl.textContent = text || "";
-      statusEl.classList.toggle("ng", !ok);
-    }
-    function resetButtons() {
-      if (confirmBtn) confirmBtn.disabled = false;
-      if (cancelBtn) cancelBtn.disabled = false;
-    }
-    function close() {
-      pending = null;
-      busy = false;
-      resetButtons();
-      closeDialog(dialog);
-    }
-    function open(job) {
-      if (busy || dialog.open) return;
-      // showModal が無いブラウザでは確認をモーダルにできないため、実行しない。
-      if (typeof dialog.showModal !== "function") return;
-      pending = job;
-      resetButtons();
-      setStatus("", true);
-      if (messageEl) {
-        messageEl.textContent = "セッション「" + (job.name || job.id) + "」のエージェントを終了します。";
-      }
-      dialog.showModal();
-    }
-    async function confirm() {
-      if (busy || !pending) return;
-      const job = pending;
-      busy = true;
-      if (confirmBtn) confirmBtn.disabled = true;
-      if (cancelBtn) cancelBtn.disabled = true;
-      if (job.trigger) job.trigger.disabled = true;
-      if (job.onStart) job.onStart();
-      setStatus("終了を要求しています…", true);
-      try {
-        const res = await fetch("/api/sessions/" + encodeURIComponent(job.id) + "/terminate", {
-          method: "POST",
-          credentials: "same-origin",
-        });
+  // 終了の確認ダイアログ。一覧・端末画面・構造化された操作画面で共通の
+  // ui.confirm() を使う。通信中のロックと失敗時のインラインエラーは共通側が持つ。
+  async function runTerminate(job) {
+    const result = await ui.confirm({
+      title: "エージェントを終了しますか？",
+      message: "セッション「" + (job.name || job.id) + "」のエージェントを終了します。",
+      note: "終了すると VM も停止し、このセッションは登録から外れます。",
+      confirmLabel: "終了する",
+      cancelLabel: "キャンセル",
+      danger: true,
+      pendingMessage: "終了を要求しています…",
+      trigger: job.trigger,
+      onStart: () => { if (job.onStart) job.onStart(); },
+      onError: (msg) => { if (job.onError) job.onError(msg); },
+      async action() {
+        let res;
+        try {
+          res = await fetch("/api/sessions/" + encodeURIComponent(job.id) + "/terminate", {
+            method: "POST",
+            credentials: "same-origin",
+          });
+        } catch (e) {
+          throw new Error("エージェントを終了できませんでした (通信エラー)。");
+        }
         if (!res.ok) {
           const detail = await errorBody(res);
-          const msg = "エージェントを終了できませんでした (" + res.status + ")" + (detail ? ": " + detail : "");
-          busy = false;
-          if (job.trigger) job.trigger.disabled = false;
-          resetButtons();
-          setStatus(msg, false);
-          if (job.onError) job.onError(msg);
-          return;
+          throw new Error(
+            "エージェントを終了できませんでした (" + res.status + ")" +
+            (detail ? ": " + detail : "")
+          );
         }
-        const data = await res.json();
-        busy = false;
-        close();
-        if (job.onSuccess) job.onSuccess(data, job.id);
-      } catch (e) {
-        const msg = "エージェントを終了できませんでした (通信エラー)。";
-        busy = false;
-        if (job.trigger) job.trigger.disabled = false;
-        resetButtons();
-        setStatus(msg, false);
-        if (job.onError) job.onError(msg);
-      }
-    }
-    if (cancelBtn) {
-      cancelBtn.addEventListener("click", () => {
-        if (!busy) close();
-      });
-    }
-    if (confirmBtn) confirmBtn.addEventListener("click", confirm);
-    dialog.addEventListener("cancel", (ev) => {
-      ev.preventDefault();
-      if (!busy) close();
+        return res.json();
+      },
     });
-    terminateDialogUI = { open: open };
-    return terminateDialogUI;
+    if (result.status === "confirmed" && job.onSuccess) {
+      job.onSuccess(result.value, job.id);
+    }
   }
 
   // セッション一覧の「終了」ボタン。端末画面と同じ API を呼び、成功したら行を消す。
   function initListTerminate() {
-    const dialog = getTerminateDialog();
-    if (!dialog) return;
     const buttons = document.querySelectorAll("#session-list button[data-terminate]");
     buttons.forEach((btn) => {
       btn.addEventListener("click", () => {
         const id = btn.dataset.terminate || "";
         const name = btn.dataset.name || id;
-        dialog.open({
+        runTerminate({
           id: id,
           name: name,
           trigger: btn,
@@ -604,13 +514,12 @@
     }
 
     const terminateBtn = document.getElementById("session-terminate");
-    const terminateDialog = getTerminateDialog();
-    if (terminateBtn && terminateDialog) {
+    if (terminateBtn) {
       terminateBtn.addEventListener("click", () => {
         const id = terminateBtn.dataset.terminate ||
           (document.body && document.body.dataset ? document.body.dataset.session : "") || "";
         const name = terminateBtn.dataset.name || id;
-        terminateDialog.open({
+        runTerminate({
           id: id,
           name: name,
           trigger: terminateBtn,
@@ -641,7 +550,6 @@
     const retryBtn = document.getElementById("detail-retry");
     const terminateBtn = document.getElementById("session-terminate");
     const terminateStatus = document.getElementById("terminate-status");
-    const terminateDialog = getTerminateDialog();
     let pollTimer = null;
 
     function stopPolling() {
@@ -676,9 +584,9 @@
     });
 
     if (retryBtn) retryBtn.addEventListener("click", () => loader.load(true));
-    if (terminateBtn && terminateDialog) {
+    if (terminateBtn) {
       terminateBtn.addEventListener("click", () => {
-        terminateDialog.open({
+        runTerminate({
           id: id,
           name: terminateBtn.dataset.name || id,
           trigger: terminateBtn,
@@ -839,14 +747,14 @@
       startupCloseBtn.addEventListener("click", () => startupDialog.close());
     }
     if (startupCopyBtn) {
-      startupCopyBtn.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(startupLogText);
-          startupCopyBtn.textContent = "コピーしました";
-        } catch (e) {
-          startupCopyBtn.textContent = "コピーできません";
-        }
-        setTimeout(() => { startupCopyBtn.textContent = "ログをコピー"; }, 1500);
+      ui.wireCopyButton(startupCopyBtn, {
+        getText: () => startupLogText,
+        feedback: {
+          target: "button",
+          successText: "コピーしました",
+          failureText: "コピーできません",
+          resetText: "ログをコピー",
+        },
       });
     }
     loader.load(true);
@@ -962,23 +870,21 @@
       }
     }
     if (copyBtn) {
-      copyBtn.addEventListener("click", async () => {
-        try {
-          if (navigator.clipboard && navigator.clipboard.writeText) {
-            await navigator.clipboard.writeText(copied);
-          } else if (logEl) {
-            const range = document.createRange();
-            range.selectNodeContents(logEl);
-            const sel = window.getSelection();
-            sel.removeAllRanges();
-            sel.addRange(range);
-            document.execCommand("copy");
-          }
-          copyBtn.textContent = "コピーしました";
-          setTimeout(() => { copyBtn.textContent = "ログをコピー"; }, 1500);
-        } catch (e) {
-          copyBtn.textContent = "コピーできません";
-        }
+      ui.wireCopyButton(copyBtn, {
+        getText: () => copied,
+        fallbackSelect: () => {
+          const range = document.createRange();
+          range.selectNodeContents(logEl);
+          const sel = window.getSelection();
+          sel.removeAllRanges();
+          sel.addRange(range);
+        },
+        feedback: {
+          target: "button",
+          successText: "コピーしました",
+          failureText: "コピーできません",
+          resetText: "ログをコピー",
+        },
       });
     }
     poll();
@@ -1450,14 +1356,14 @@
     }
     const copyBtn = document.getElementById("history-dialog-copy");
     if (copyBtn) {
-      copyBtn.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(historyDialogText);
-          copyBtn.textContent = "コピーしました";
-        } catch (e) {
-          copyBtn.textContent = "コピーできません";
-        }
-        setTimeout(() => { copyBtn.textContent = "コピー"; }, 1500);
+      ui.wireCopyButton(copyBtn, {
+        getText: () => historyDialogText,
+        feedback: {
+          target: "button",
+          successText: "コピーしました",
+          failureText: "コピーできません",
+          resetText: "コピー",
+        },
       });
     }
   }
