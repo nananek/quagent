@@ -178,12 +178,13 @@ func TestRenderApprovalBodyFormats(t *testing.T) {
 	}
 
 	pr := renderApprovalBodyWithMeta(console.Msg{
-		Type: "prrequest", Repo: "quagent", Branch: "feat/x", Base: "main",
+		Type: "prrequest", Repo: "quagent", Branch: "feat/x", Base: "main", FromBranch: "existing-pr",
 		Title: "PR の題", Body: "本文です", Draft: nil,
 	}, meta)
 	for _, want := range []string{
 		"**対象リポジトリ**\n```\nquagent\n```\n",
 		"**ブランチ**\n```\nfeat/x → main\n```\n",
+		"**起動元ブランチ**\n```\nexisting-pr\n```\n",
 		"**タイトル**\nPR の題\n",
 		"**本文**\n本文です\n",
 	} {

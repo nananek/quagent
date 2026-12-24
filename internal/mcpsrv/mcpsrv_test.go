@@ -210,6 +210,9 @@ func TestHandlerToolsIntegration(t *testing.T) {
 		if required["draft"] {
 			t.Errorf("draft を必須にしている: %v", schema["required"])
 		}
+		if required["from_branch"] {
+			t.Errorf("from_branch を必須にしている: %v", schema["required"])
+		}
 	}
 
 	// 2. request_network_access (auto-approved domain)
@@ -256,11 +259,12 @@ func TestHandlerToolsIntegration(t *testing.T) {
 	prCall, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: "create_pull_request",
 		Arguments: map[string]any{
-			"repo":   "api",
-			"branch": "feature/test",
-			"title":  "Test PR",
-			"body":   "PR body",
-			"draft":  true,
+			"repo":        "api",
+			"branch":      "feature/test",
+			"title":       "Test PR",
+			"body":        "PR body",
+			"from_branch": "existing-pr",
+			"draft":       true,
 		},
 	})
 	if err != nil {
@@ -274,6 +278,9 @@ func TestHandlerToolsIntegration(t *testing.T) {
 	}
 	if lastReq.Repo != "api" {
 		t.Errorf("repo が Publisher に渡っていない: %+v", lastReq)
+	}
+	if lastReq.FromBranch != "existing-pr" {
+		t.Errorf("from_branch が Publisher に渡っていない: %+v", lastReq)
 	}
 	if len(logs) == 0 || !strings.Contains(logs[0], "PR を作成") {
 		t.Errorf("expected log message for PR creation, got %v", logs)

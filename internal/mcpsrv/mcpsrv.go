@@ -156,12 +156,13 @@ func describeWith(r access.Result, requestTool, waitTool string, cooldown bool) 
 }
 
 type prIn struct {
-	Repo   string `json:"repo,omitempty" jsonschema:"Repository directory name under /work when multiple repositories are passed (e.g. \"backend\"). Omit for a single repository."`
-	Branch string `json:"branch" jsonschema:"Branch in the repository that holds your commits. Must not be a protected branch (main, master, develop by default)."`
-	Title  string `json:"title" jsonschema:"Pull request title"`
-	Body   string `json:"body" jsonschema:"Pull request description (markdown). Pass the finalized text of your PR body file; an empty body is rejected."`
-	Base   string `json:"base,omitempty" jsonschema:"Branch to merge into. Defaults to the repository's default branch."`
-	Draft  *bool  `json:"draft,omitempty" jsonschema:"Create the pull request as a draft. For an existing PR, true makes it a draft and false marks it ready for review; omit to leave the draft state unchanged."`
+	Repo       string `json:"repo,omitempty" jsonschema:"Repository directory name under /work when multiple repositories are passed (e.g. \"backend\"). Omit for a single repository."`
+	Branch     string `json:"branch" jsonschema:"Branch in the repository that holds your commits. Must not be a protected branch (main, master, develop by default)."`
+	Title      string `json:"title" jsonschema:"Pull request title"`
+	Body       string `json:"body" jsonschema:"Pull request description (markdown). Pass the finalized text of your PR body file; an empty body is rejected."`
+	Base       string `json:"base,omitempty" jsonschema:"Branch to merge into. Defaults to the repository's default branch."`
+	FromBranch string `json:"from_branch,omitempty" jsonschema:"Existing origin branch this work is based on. Commits reachable from it are reused as-is without re-signing. Omit if the branch is not based on an existing remote branch."`
+	Draft      *bool  `json:"draft,omitempty" jsonschema:"Create the pull request as a draft. For an existing PR, true makes it a draft and false marks it ready for review; omit to leave the draft state unchanged."`
 }
 
 // PRPublisher は PR の作成・更新 (pr.Publisher)。
@@ -308,10 +309,11 @@ func Handler(m *access.Manager, pub PRPublisher, logf func(string), tools *extto
 			"The host fetches the branch, signs the commits, pushes it and opens the PR (you have no forge credentials and cannot push yourself). " +
 			"Call again with the same branch after adding commits to update the PR. Do not rewrite already-published commits. " +
 			"Set draft=true to create a draft PR or turn an existing PR back into a draft. Set draft=false to mark an existing draft PR ready for review; omit draft to keep its current state. " +
+			"If the branch is based on an existing remote branch, pass from_branch with that branch name so its commits are reused; otherwise commits without the VM mark are rejected. " +
 			"The result always reports branches_used, branches_limit and branches_remaining for this run (at most 10 distinct branches per run). " +
 			"When branches_remaining is 0, a new branch is rejected with a branch limit error; updating an existing branch still works.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in prIn) (*mcp.CallToolResult, pr.Result, error) {
-		res, err := pub.Publish(pr.Request{Repo: in.Repo, Branch: in.Branch, Title: in.Title, Body: in.Body, Base: in.Base, Draft: in.Draft})
+		res, err := pub.Publish(pr.Request{Repo: in.Repo, Branch: in.Branch, Title: in.Title, Body: in.Body, Base: in.Base, FromBranch: in.FromBranch, Draft: in.Draft})
 		if err != nil {
 			logf("PR の作成に失敗 (" + in.Branch + "): " + err.Error())
 			return nil, res, err

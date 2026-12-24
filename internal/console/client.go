@@ -439,6 +439,9 @@ func (m model) handleSocketMsg(msg Msg) model {
 				}
 			case "prrequest":
 				entry.Target = fmt.Sprintf("%s → %s: %s", q.Branch, q.Base, q.Title)
+				if q.FromBranch != "" {
+					entry.Target = fmt.Sprintf("%s (起動元: %s) → %s: %s", q.Branch, q.FromBranch, q.Base, q.Title)
+				}
 				if q.Repo != "" {
 					entry.Target = q.Repo + ": " + entry.Target
 				}
@@ -1438,6 +1441,9 @@ func (m model) renderPendingTab(availHeight int) string {
 			sb.WriteString(fmt.Sprintf("%s %s\n", styleLabel.Render("リポジトリ:"), Sanitize(r.Repo)))
 		}
 		sb.WriteString(fmt.Sprintf("%s %s → %s\n", styleLabel.Render("ブランチ:"), Sanitize(r.Branch), Sanitize(r.Base)))
+		if r.FromBranch != "" {
+			sb.WriteString(fmt.Sprintf("%s %s\n", styleLabel.Render("起動元ブランチ:"), Sanitize(r.FromBranch)))
+		}
 		if r.Draft != nil {
 			state := "解除して通常の PR にする"
 			if *r.Draft {
