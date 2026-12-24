@@ -378,6 +378,70 @@
     }
   }
 
+  // 端末画面と構造化された操作画面で共有するセッション詳細の取得ローダ。
+  // 連番ガードで古い応答を捨て、戻り値は "ok" / "gone" / "error" / "stale"。
+  // 古い応答は要素に一切触れず "stale" を返す。
+  function createSessionDetailLoader({ id, elements, onSuccess }) {
+    const { loading, missing, error, errorMsg, content } = elements;
+    let requestSeq = 0;
+
+    async function load(showLoading) {
+      const seq = ++requestSeq;
+      if (showLoading) {
+        showElement(loading, true);
+        showElement(missing, false);
+        showElement(error, false);
+        showElement(content, false);
+      }
+      try {
+        const res = await fetch("/api/sessions/" + encodeURIComponent(id), {
+          credentials: "same-origin",
+        });
+        if (seq !== requestSeq) return "stale";
+        if (res.status === 404) {
+          showElement(loading, false);
+          showElement(error, false);
+          showElement(content, false);
+          showElement(missing, true);
+          return "gone";
+        }
+        if (!res.ok) {
+          const detail = await errorBody(res);
+          if (seq !== requestSeq) return "stale";
+          showElement(loading, false);
+          showElement(missing, false);
+          showElement(content, false);
+          showElement(error, true);
+          if (errorMsg) {
+            errorMsg.textContent = "セッションの詳細を取得できませんでした (" + res.status + ")" +
+              (detail ? ": " + detail : "");
+          }
+          return "error";
+        }
+        const data = await res.json();
+        if (seq !== requestSeq) return "stale";
+        showElement(loading, false);
+        showElement(error, false);
+        showElement(missing, false);
+        showElement(content, true);
+        onSuccess(data);
+        return "ok";
+      } catch (e) {
+        if (seq !== requestSeq) return "stale";
+        showElement(loading, false);
+        showElement(missing, false);
+        showElement(content, false);
+        showElement(error, true);
+        if (errorMsg) {
+          errorMsg.textContent = "セッションの詳細を取得できませんでした (通信エラー)。";
+        }
+        return "error";
+      }
+    }
+
+    return { load };
+  }
+
   // 終了の確認ダイアログ (native <dialog>)。一覧・端末画面・構造化された操作画面で
   // 共有する。キャンセルと Esc は何もせず閉じ、通信中は確定を無効にして二重送信を防ぐ。
   let terminateDialogUI = null;
@@ -507,59 +571,32 @@
       const retryBtn = document.getElementById("detail-retry");
       const closeBtn = document.getElementById("session-details-close");
       const terminateBtn = document.getElementById("session-terminate");
-      let requestSeq = 0;
-
-      async function loadDetail() {
-        const seq = ++requestSeq;
-        showElement(loadingEl, true);
-        showElement(missingEl, false);
-        showElement(errorEl, false);
-        showElement(contentEl, false);
-        try {
-          const res = await fetch("/api/sessions/" + encodeURIComponent(id), {
-            credentials: "same-origin",
-          });
-          if (seq !== requestSeq) return;
-          if (res.status === 404) {
-            showElement(loadingEl, false);
-            showElement(missingEl, true);
-            return;
-          }
-          if (!res.ok) {
-            const detail = await errorBody(res);
-            showElement(loadingEl, false);
-            showElement(errorEl, true);
-            if (errorMsgEl) {
-              errorMsgEl.textContent = "セッションの詳細を取得できませんでした (" + res.status + ")" +
-                (detail ? ": " + detail : "");
-            }
-            return;
-          }
-          const data = await res.json();
-          if (seq !== requestSeq) return;
+      const loader = createSessionDetailLoader({
+        id: id,
+        elements: {
+          loading: loadingEl,
+          missing: missingEl,
+          error: errorEl,
+          errorMsg: errorMsgEl,
+          content: contentEl,
+        },
+        onSuccess: (data) => {
           applyDetailFields(data);
-          showElement(loadingEl, false);
-          showElement(contentEl, true);
           syncTerminateButton(terminateBtn, data);
-        } catch (e) {
-          if (seq !== requestSeq) return;
-          showElement(loadingEl, false);
-          showElement(errorEl, true);
-          if (errorMsgEl) errorMsgEl.textContent = "セッションの詳細を取得できませんでした (通信エラー)。";
-        }
-      }
+        },
+      });
 
       function openDetails() {
         if (!detailsDialog.open) {
           if (typeof detailsDialog.showModal === "function") detailsDialog.showModal();
           else detailsDialog.setAttribute("open", "");
         }
-        loadDetail();
+        loader.load(true);
       }
 
       openBtn.addEventListener("click", openDetails);
       if (closeBtn) closeBtn.addEventListener("click", () => closeDialog(detailsDialog));
-      if (retryBtn) retryBtn.addEventListener("click", () => loadDetail());
+      if (retryBtn) retryBtn.addEventListener("click", () => loader.load(true));
       detailsDialog.addEventListener("cancel", (ev) => {
         ev.preventDefault();
         closeDialog(detailsDialog);
@@ -621,58 +658,24 @@
       if (subState) subState.textContent = data.state || "";
       syncTerminateButton(terminateBtn, data);
     }
-    // 戻り値は "ok" / "gone" (対象なし) / "error"。
-    async function fetchDetail(showLoading) {
-      if (showLoading) {
-        showElement(loadingEl, true);
-        showElement(missingEl, false);
-        showElement(errorEl, false);
-        showElement(contentEl, false);
-      }
-      try {
-        const res = await fetch("/api/sessions/" + encodeURIComponent(id), {
-          credentials: "same-origin",
-        });
-        if (res.status === 404) {
-          showElement(loadingEl, false);
-          showElement(errorEl, false);
-          showElement(contentEl, false);
-          showElement(missingEl, true);
-          return "gone";
-        }
-        if (!res.ok) {
-          const detail = await errorBody(res);
-          showElement(loadingEl, false);
-          showElement(missingEl, false);
-          showElement(contentEl, false);
-          showElement(errorEl, true);
-          if (errorMsgEl) {
-            errorMsgEl.textContent = "セッションの詳細を取得できませんでした (" + res.status + ")" +
-              (detail ? ": " + detail : "");
-          }
-          return "error";
-        }
-        const data = await res.json();
-        showElement(loadingEl, false);
-        showElement(errorEl, false);
-        showElement(missingEl, false);
-        showElement(contentEl, true);
+    const loader = createSessionDetailLoader({
+      id: id,
+      elements: {
+        loading: loadingEl,
+        missing: missingEl,
+        error: errorEl,
+        errorMsg: errorMsgEl,
+        content: contentEl,
+      },
+      onSuccess: (data) => {
         renderDetail(data);
         startTerminalComponent();
         startApprovalsOnce();
         startRemoteHistoryOnce(id);
-        return "ok";
-      } catch (e) {
-        showElement(loadingEl, false);
-        showElement(missingEl, false);
-        showElement(contentEl, false);
-        showElement(errorEl, true);
-        if (errorMsgEl) errorMsgEl.textContent = "セッションの詳細を取得できませんでした (通信エラー)。";
-        return "error";
-      }
-    }
+      },
+    });
 
-    if (retryBtn) retryBtn.addEventListener("click", () => fetchDetail(true));
+    if (retryBtn) retryBtn.addEventListener("click", () => loader.load(true));
     if (terminateBtn && terminateDialog) {
       terminateBtn.addEventListener("click", () => {
         terminateDialog.open({
@@ -692,7 +695,7 @@
             if (terminateStatus) terminateStatus.textContent = "終了を要求しました。セッションの終了を待っています…";
             stopPolling();
             pollTimer = setInterval(async () => {
-              const result = await fetchDetail(false);
+              const result = await loader.load(false);
               if (result === "gone") {
                 stopPolling();
                 if (missingMsgEl) missingMsgEl.textContent = "セッションを終了しました。";
@@ -714,7 +717,7 @@
     const detailsCloseBtn = document.getElementById("session-details-close");
     if (detailsDialog && detailsOpenBtn) {
       detailsOpenBtn.addEventListener("click", () => {
-        fetchDetail(false);
+        loader.load(false);
         if (!detailsDialog.open) detailsDialog.showModal();
       });
     }
@@ -846,7 +849,7 @@
         setTimeout(() => { startupCopyBtn.textContent = "ログをコピー"; }, 1500);
       });
     }
-    fetchDetail(true);
+    loader.load(true);
   }
   // --- 起動ログ ---
   // hub が記録した起動ログをポーリングで読み、成功したら操作画面へ移る。
