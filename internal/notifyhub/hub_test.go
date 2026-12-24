@@ -24,7 +24,7 @@ func TestParseCustomID(t *testing.T) {
 	if !ok || gotID != reqID || action != "a" {
 		t.Fatalf("parseCustomID = %q %q %v", gotID, action, ok)
 	}
-	for _, act := range []string{"a", "s", "w", "d", "q", "m"} {
+	for _, act := range []string{"a", "s", "w", "d", "q", "m", "f"} {
 		if _, a, ok := parseCustomID(customID(reqID, act)); !ok || a != act {
 			t.Errorf("action %q が解釈できない", act)
 		}

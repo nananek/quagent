@@ -91,7 +91,7 @@ func parseCustomID(id string) (requestID, action string, ok bool) {
 		}
 	}
 	switch parts[1] {
-	case "a", "s", "w", "d", "q", "m":
+	case "a", "s", "w", "d", "q", "m", "f":
 		return req, parts[1], true
 	default:
 		return "", "", false
@@ -381,6 +381,17 @@ func buildButtonsFor(kind, requestID string, batchMetadata bool) []discordAction
 	return []discordActionRow{{Type: 1, Components: buttons}}
 }
 
+// buildNoticeButtons は承認不要の通知に付けるボタンを返す。回答を受け付ける
+// 通知だけ「回答」ボタンを 1 つ付け、それ以外は何も付けない。
+func buildNoticeButtons(msg console.Msg, requestID string) []discordActionRow {
+	if !msg.NoticeInteractive || len(msg.NoticeInputs) == 0 || len(msg.NoticeInputs) > maxNoticeModalInputs {
+		return []discordActionRow{}
+	}
+	return []discordActionRow{{Type: 1, Components: []discordButton{
+		{Type: 2, Style: 1, Label: "回答", CustomID: customID(requestID, "f")},
+	}}}
+}
+
 func buildMessagePayload(kind string, msg console.Msg, requestID string, settled bool, settleMsg console.Msg) discordMessagePayload {
 	return buildMessagePayloadWithMeta(kind, msg, requestID, settled, settleMsg, approvalCardMeta{
 		DeadlineUnix: msg.DeadlineUnix,
@@ -409,6 +420,9 @@ func buildMessagePayloadWithMeta(kind string, msg console.Msg, requestID string,
 		body = strings.TrimRight(truncateRunesStrict(body, maxBase), "\n")
 		body = truncateRunesStrict(body+suffix, maxEmbedDescription)
 		color = c
+	} else if kind == "notice" {
+		components = buildNoticeButtons(msg, requestID)
+		body = truncateRunesStrict(body, maxEmbedDescription)
 	} else {
 		components = buildButtonsFor(kind, requestID, kind == "batchrequest" && msg.BatchMetadata)
 		body = truncateRunesStrict(body, maxEmbedDescription)
@@ -460,6 +474,8 @@ func buildMessagePayloadsWithMeta(kind string, msg console.Msg, requestID string
 	}
 	if settled {
 		first.Components = []discordActionRow{}
+	} else if kind == "notice" {
+		first.Components = buildNoticeButtons(msg, requestID)
 	} else {
 		first.Components = buildButtonsFor(kind, requestID, kind == "batchrequest" && msg.BatchMetadata)
 	}
