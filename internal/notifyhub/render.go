@@ -129,6 +129,22 @@ func approvalTitle(kind string) string {
 	}
 }
 
+// approvalTitleFor はメッセージの表示に使う見出しを返す。承認不要の通知は
+// 種別ではなく NoticeKind で見出しを変える。
+func approvalTitleFor(kind string, m console.Msg) string {
+	if kind == "notice" {
+		switch m.NoticeKind {
+		case "question":
+			return "opencode: 質問"
+		case "websearch":
+			return "opencode: Web 検索"
+		default:
+			return "opencode: 入力待ち"
+		}
+	}
+	return approvalTitle(kind)
+}
+
 // approvalCardMeta は承認カードの本文に重ねる実行環境の情報。
 type approvalCardMeta struct {
 	// Repo は run が開いているリポジトリ (origin の URL や owner/repo)。
@@ -221,6 +237,13 @@ func renderApprovalBodyWithMeta(m console.Msg, meta approvalCardMeta) string {
 		// プレビューは任意のクリップボード内容なので、``` を含んでいても
 		// コードブロックを壊さないよう見出し＋平文で出す。
 		writeTextSection(&b, "プレビュー", m.Text)
+	case "notice":
+		for _, f := range m.NoticeFields {
+			writeTextSection(&b, f.Label, f.Text)
+		}
+		if len(m.NoticeFields) == 0 && strings.TrimSpace(m.Text) != "" {
+			writeTextSection(&b, "内容", m.Text)
+		}
 	default:
 		if m.Text != "" {
 			b.WriteString(strings.TrimRight(m.Text, "\n"))
@@ -312,6 +335,10 @@ func buildButtons(kind, requestID string) []discordActionRow {
 // ときだけバッチのメタデータ参照カードとして「このセッション」承認と拒否を出す
 // (メタデータ参照は run 単位の許可しかなく、コンソールも今回のみは出さない)。
 func buildButtonsFor(kind, requestID string, batchMetadata bool) []discordActionRow {
+	// 承認不要の通知にはボタンを付けない。
+	if kind == "notice" {
+		return []discordActionRow{}
+	}
 	// Discord のコンポーネント行は 5 ボタンまで。request の 5 ボタンが
 	// ちょうど収まるよう、承認スコープは種別ごとに絞る (コンソールと同じ)。
 	var buttons []discordButton
@@ -366,7 +393,7 @@ func buildMessagePayloadWithMeta(kind string, msg console.Msg, requestID string,
 	if meta.DeadlineUnix == 0 {
 		meta.DeadlineUnix = msg.DeadlineUnix
 	}
-	title := approvalTitle(kind)
+	title := approvalTitleFor(kind, msg)
 	color := colorPending
 	body := console.Sanitize(renderApprovalBodyWithMeta(msg, meta))
 	var components []discordActionRow
@@ -411,7 +438,7 @@ func buildMessagePayloadsWithMeta(kind string, msg console.Msg, requestID string
 	if meta.DeadlineUnix == 0 {
 		meta.DeadlineUnix = msg.DeadlineUnix
 	}
-	title := approvalTitle(kind)
+	title := approvalTitleFor(kind, msg)
 	color := colorPending
 	body := console.Sanitize(renderApprovalBodyWithMeta(msg, meta))
 	suffix := ""
@@ -605,6 +632,11 @@ func settledResult(kind string, m console.Msg) (string, int) {
 				return m.Text, colorApprove
 			}
 			return "承認", colorApprove
+		case "notice":
+			if m.NoticeStatus != "" {
+				return m.NoticeStatus, colorApprove
+			}
+			return "完了", colorApprove
 		default:
 			return "承認", colorApprove
 		}
@@ -614,13 +646,28 @@ func settledResult(kind string, m console.Msg) (string, int) {
 		}
 		return "質問を返した", colorAsk
 	case access.TimedOut:
+		if kind == "notice" {
+			if m.NoticeStatus != "" {
+				return m.NoticeStatus, colorTimeout
+			}
+			return "期限切れ", colorTimeout
+		}
 		return "時間切れ (拒否扱い)", colorTimeout
 	case access.Denied:
 		if kind == "clip" && m.Text != "" {
 			return m.Text, colorDeny
 		}
+		if kind == "notice" {
+			if m.NoticeStatus != "" {
+				return m.NoticeStatus, colorDeny
+			}
+			return "キャンセル", colorDeny
+		}
 		return "拒否", colorDeny
 	default:
+		if kind == "notice" && m.NoticeStatus != "" {
+			return m.NoticeStatus, colorAsk
+		}
 		if m.Text != "" {
 			return m.Text, colorDeny
 		}

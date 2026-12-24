@@ -10,7 +10,7 @@ const opencodeProxyPlugin = `import { Plugin } from "@opencode/plugin"
 import { lstatSync, readFileSync, readlinkSync } from "node:fs"
 import { isAbsolute, join, normalize } from "node:path"
 
-type Options = { baseURLs?: Record<string, string> }
+type Options = { baseURLs?: Record<string, string>; eventsURL?: string; eventsToken?: string }
 
 type ProtectedRule = {
   base: string
@@ -337,7 +337,8 @@ function checkTool(name: string, input: any, cfg: FilterConfig) {
 export default Plugin.define({
   id: "quagent.proxy",
   async setup(ctx) {
-    const baseURLs = (ctx.options as Options).baseURLs ?? {}
+    const opts = (ctx.options as Options) ?? {}
+    const baseURLs = opts.baseURLs ?? {}
     await ctx.provider.transform((editor) => {
       for (const [id, baseURL] of Object.entries(baseURLs)) {
         const provider = editor.get(id)
@@ -380,6 +381,109 @@ export default Plugin.define({
         event.result = sanitizeResult(event.result, cfg, 0)
       }
     })
+
+    const eventsURL = opts.eventsURL ?? ""
+    const eventsToken = opts.eventsToken ?? ""
+    const events = (ctx as any).event
+    if (eventsURL && eventsToken && events && typeof events.subscribe === "function") {
+      const clipText = (v: any, max: number): string => {
+        if (typeof v !== "string") return ""
+        return v.length > max ? v.slice(0, max) : v
+      }
+      const clipAny = (v: any, max: number): string => {
+        if (v === null || v === undefined) return ""
+        const s = typeof v === "string" ? v : String(v)
+        return s.length > max ? s.slice(0, max) : s
+      }
+      const mapFields = (fields: any): any[] => {
+        if (!Array.isArray(fields)) return []
+        return fields.slice(0, 20).map((f: any) => ({
+          key: clipAny(f?.key, 128),
+          title: clipAny(f?.title, 200),
+          description: clipAny(f?.description, 1000),
+          type: clipAny(f?.type, 32),
+          required: f?.required === true,
+          custom: f?.custom === true,
+          multiple: f?.multiple === true,
+          options: Array.isArray(f?.options)
+            ? f.options.slice(0, 20).map((o: any) => ({
+                label: clipAny(o?.label, 200),
+                value: clipAny(o?.value, 200),
+                description: clipAny(o?.description, 500),
+              }))
+            : [],
+        }))
+      }
+      const mapAnswer = (answer: any): Record<string, string[]> => {
+        const out: Record<string, string[]> = {}
+        if (!answer || typeof answer !== "object" || Array.isArray(answer)) return out
+        for (const key of Object.keys(answer).slice(0, 20)) {
+          const v = (answer as any)[key]
+          const list = Array.isArray(v) ? v : [v]
+          out[key] = list.slice(0, 20).map((x: any) => clipAny(x, 500))
+        }
+        return out
+      }
+      const formPayload = (ev: any): any => {
+        if (!ev || typeof ev !== "object") return undefined
+        const data = ev.data ?? {}
+        if (ev.type === "form.created") {
+          const form = data.form
+          if (!form || typeof form !== "object" || typeof form.id !== "string" || form.id.length === 0) return undefined
+          return {
+            type: "form",
+            phase: "created",
+            session_id: clipAny(form.sessionID, 128),
+            form_id: clipAny(form.id, 128),
+            title: clipAny(form.title, 200),
+            kind: clipAny(form.metadata?.kind, 64),
+            fields: mapFields(form.fields),
+          }
+        }
+        if (ev.type === "form.replied") {
+          if (typeof data.id !== "string" || data.id.length === 0) return undefined
+          return {
+            type: "form",
+            phase: "replied",
+            session_id: clipAny(data.sessionID, 128),
+            form_id: clipAny(data.id, 128),
+            answer: mapAnswer(data.answer),
+          }
+        }
+        if (ev.type === "form.cancelled") {
+          if (typeof data.id !== "string" || data.id.length === 0) return undefined
+          return {
+            type: "form",
+            phase: "cancelled",
+            session_id: clipAny(data.sessionID, 128),
+            form_id: clipAny(data.id, 128),
+            message: clipAny(data.message, 300),
+          }
+        }
+        return undefined
+      }
+      const postEvent = async (payload: any) => {
+        try {
+          await fetch(eventsURL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: "Bearer " + eventsToken },
+            body: JSON.stringify(payload),
+          })
+        } catch {
+          // 通知できなくても opencode 本体の動作は止めない。
+        }
+      }
+      void (async () => {
+        try {
+          for await (const ev of events.subscribe({ types: ["form.created", "form.replied", "form.cancelled"] })) {
+            const payload = formPayload(ev)
+            if (payload) await postEvent(payload)
+          }
+        } catch {
+          // 購読が切れても opencode 本体の動作は止めない。
+        }
+      })()
+    }
   },
 })
 `

@@ -232,7 +232,11 @@ func (s *Server) recoverPendingLocked() bool {
 		apply, ok := applyMsgForKind(rec.Kind, rec.Msg.ID, access.TimedOut, "", "", rec.Revision)
 		rec.State = stateResolved
 		rec.ResolvedBy = "restart"
-		rec.SettleMsg = console.Msg{Type: settledKind(rec.Kind), ID: rec.Msg.ID, Status: access.TimedOut}
+		if rec.Kind == "notice" {
+			rec.SettleMsg = console.Msg{Type: "noticesettled", NoticeKind: rec.Msg.NoticeKind, NoticeStatus: "中断", Status: access.TimedOut}
+		} else {
+			rec.SettleMsg = console.Msg{Type: settledKind(rec.Kind), ID: rec.Msg.ID, Status: access.TimedOut}
+		}
 		rec.Decision = apply
 		rec.dirty = rec.MessageID != ""
 		rec.attempts = 0
@@ -924,7 +928,11 @@ func (s *Server) expireLocked(rec *requestRecord) (delivery bool, sessID string,
 	apply, ok := applyMsgForKind(rec.Kind, rec.Msg.ID, access.TimedOut, "", "", rec.Revision)
 	rec.State = stateResolved
 	rec.ResolvedBy = "timeout"
-	rec.SettleMsg = console.Msg{Type: settledKind(rec.Kind), ID: rec.Msg.ID, Status: access.TimedOut}
+	if rec.Kind == "notice" {
+		rec.SettleMsg = console.Msg{Type: "noticesettled", NoticeKind: rec.Msg.NoticeKind, NoticeStatus: "期限切れ", Status: access.TimedOut}
+	} else {
+		rec.SettleMsg = console.Msg{Type: settledKind(rec.Kind), ID: rec.Msg.ID, Status: access.TimedOut}
+	}
 	rec.Decision = apply
 	rec.dirty = rec.MessageID != ""
 	rec.attempts = 0

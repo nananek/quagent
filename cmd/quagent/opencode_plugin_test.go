@@ -15,6 +15,11 @@ func TestOpencodePluginHasToolFilter(t *testing.T) {
 		"writeAllowed",
 		"patchPaths",
 		"isAncestorOfProtected",
+		"form.created",
+		"form.replied",
+		"form.cancelled",
+		"eventsURL",
+		"eventsToken",
 	} {
 		if !strings.Contains(opencodeProxyPlugin, want) {
 			t.Errorf("opencodeProxyPlugin does not contain %q", want)
