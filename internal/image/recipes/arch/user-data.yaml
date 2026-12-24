@@ -37,7 +37,7 @@ write_files:
       # (モジュールが消えると docker が使えない)。
       # linux-hardened を追加でインストールし、セットアップ完了後に旧 linux を外す。
       pacman -Syu --noconfirm --needed --ignore linux \
-        base-devel ca-certificates curl git jq unzip sqlite tmux \
+        base-devel bubblewrap ca-certificates curl git jq unzip sqlite tmux \
         shadow slirp4netns fuse-overlayfs iptables-nft \
         docker-compose opencode linux-hardened
 
@@ -83,6 +83,9 @@ write_files:
         "/home/$U/bin/docker" info --format '{{"{{"}}.Driver{{"}}"}}' | grep -qx fuse-overlayfs
       # compose プラグインは pacman の docker-compose (/usr/lib/docker/cli-plugins)
       runuser -l "$U" -c 'docker compose version'
+
+      # rootless dockerd を bwrap で包むため bubblewrap が要る
+      test -x /usr/bin/bwrap
 
       # opencode (v2) は pacman で入れた /usr/bin/opencode
       test -x /usr/bin/opencode
