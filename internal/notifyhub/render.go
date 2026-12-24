@@ -129,6 +129,28 @@ func approvalTitle(kind string) string {
 	}
 }
 
+// noticeFieldHeading は VM 由来の項目見出しを 1 行の Markdown テキストへ整える。
+// 見出しは writeHeading が ** で囲むため、改行や Markdown 記号で別の見出しを
+// 偽装できないよう無害化する。
+func noticeFieldHeading(label string) string {
+	label = strings.ReplaceAll(label, "\r\n", " ")
+	label = strings.ReplaceAll(label, "\n", " ")
+	label = strings.ReplaceAll(label, "\r", " ")
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return "項目"
+	}
+	var b strings.Builder
+	for _, r := range label {
+		switch r {
+		case '\\', '*', '_', '`', '~':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 // approvalTitleFor はメッセージの表示に使う見出しを返す。承認不要の通知は
 // 種別ではなく NoticeKind で見出しを変える。
 func approvalTitleFor(kind string, m console.Msg) string {
@@ -239,7 +261,7 @@ func renderApprovalBodyWithMeta(m console.Msg, meta approvalCardMeta) string {
 		writeTextSection(&b, "プレビュー", m.Text)
 	case "notice":
 		for _, f := range m.NoticeFields {
-			writeTextSection(&b, f.Label, f.Text)
+			writeTextSection(&b, noticeFieldHeading(f.Label), f.Text)
 		}
 		if len(m.NoticeFields) == 0 && strings.TrimSpace(m.Text) != "" {
 			writeTextSection(&b, "内容", m.Text)

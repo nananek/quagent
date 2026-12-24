@@ -65,15 +65,23 @@ func buildNoticeModalComponents(inputs []console.NoticeInput) []any {
 		if label == "" {
 			label = fmt.Sprintf("項目 %d", i+1)
 		}
+		label = sanitizeNoticeModalText(label)
+		if label == "" {
+			label = fmt.Sprintf("項目 %d", i+1)
+		}
 		component := map[string]any{
-			"type":      4,
-			"custom_id": fmt.Sprintf("f%d", i),
-			"label":     truncateRunesStrict(label, 45),
-			"style":     1,
-			"required":  input.Required,
+			"type":       4,
+			"custom_id":  fmt.Sprintf("f%d", i),
+			"label":      truncateRunesStrict(label, 45),
+			"style":      1,
+			"required":   input.Required,
+			"max_length": maxModalAnswerRunes,
 		}
 		if hint := noticeInputPlaceholder(input); hint != "" {
-			component["placeholder"] = truncateRunesStrict(hint, 100)
+			hint = sanitizeNoticeModalText(hint)
+			if hint != "" {
+				component["placeholder"] = truncateRunesStrict(hint, 100)
+			}
 		}
 		rows = append(rows, map[string]any{
 			"type":       1,
@@ -81,6 +89,15 @@ func buildNoticeModalComponents(inputs []console.NoticeInput) []any {
 		})
 	}
 	return rows
+}
+
+// sanitizeNoticeModalText は VM 由来の文字列を Discord のモーダルへ載せる前に
+// 制御文字・Bidi を無害化し、ラベルや placeholder を 1 行に収める。
+func sanitizeNoticeModalText(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	return strings.TrimSpace(console.Sanitize(s))
 }
 
 func noticeInputPlaceholder(input console.NoticeInput) string {
@@ -216,6 +233,9 @@ func parseNoticeFormAnswer(inputs []console.NoticeInput, in notify.Interaction) 
 				return nil, fmt.Sprintf("%s は必須です", label)
 			}
 			continue
+		}
+		if r := []rune(raw); len(r) > maxModalAnswerRunes {
+			raw = string(r[:maxModalAnswerRunes])
 		}
 		val, errText := parseNoticeInputValue(input, raw)
 		if errText != "" {

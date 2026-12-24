@@ -26,16 +26,17 @@ const opencodeEventsPath = "/agent/opencode/events"
 const opencodeEventsWaitPath = opencodeEventsPath + "/wait"
 
 const (
-	opencodeEventsMaxBody      = 64 << 10
-	opencodeWaitMaxBody        = 4 << 10
-	opencodeWaitChunk          = 25 * time.Second
-	opencodeMaxActiveForms     = 256
-	opencodeMaxNoticeFields    = 12
-	opencodeMaxNoticeOptions   = 20
-	opencodeMaxModalInputs     = 5
-	opencodeMaxFieldRunes      = 2000
-	opencodeMaxStatusRunes     = 600
-	opencodeMaxAnswerLineRunes = 200
+	opencodeEventsMaxBody       = 64 << 10
+	opencodeWaitMaxBody         = 4 << 10
+	opencodeWaitChunk           = 25 * time.Second
+	opencodeMaxActiveForms      = 256
+	opencodeMaxInteractiveForms = 8
+	opencodeMaxNoticeFields     = 12
+	opencodeMaxNoticeOptions    = 20
+	opencodeMaxModalInputs      = 5
+	opencodeMaxFieldRunes       = 2000
+	opencodeMaxStatusRunes      = 600
+	opencodeMaxAnswerLineRunes  = 200
 )
 
 // opencodeNoticeAnswerDecision は Discord から返ったフォーム回答を run 側の
@@ -267,6 +268,17 @@ func (r *opencodeNoticeRelay) Created(key string, ev opencodeFormEvent) {
 	if sink == nil {
 		r.mu.Unlock()
 		return
+	}
+	if interactive {
+		activeCount := 0
+		for _, f := range r.forms {
+			if f != nil && f.interactive && f.result == nil {
+				activeCount++
+			}
+		}
+		if activeCount >= opencodeMaxInteractiveForms {
+			interactive = false
+		}
 	}
 	if len(r.forms) >= opencodeMaxActiveForms {
 		r.evictOldestLocked()
