@@ -40,6 +40,10 @@ func RunChild(specPath string) error {
 
 	// qemu の DNS 転送先 (resolv.conf) を、この mount ns の中だけで
 	// 子 netns 内の自前 DNS サーバーに向ける。host の resolv.conf には触らない。
+	// ただし host 側の resolver 管理デーモンが /etc/resolv.conf を rename で
+	// 置き換えると、この mount は外れて qemu が host 側の resolver を読むことが
+	// ある。その場合も egressRules の nftables が子 netns からの DNS 通信を
+	// 127.0.0.1:53 へ redirect するので、名前解決は必ず自前 DNS を経由する。
 	resolv := spec.file("resolv.conf")
 	if err := os.WriteFile(resolv, []byte("nameserver 127.0.0.1\n"), 0o644); err != nil {
 		return err
@@ -123,6 +127,12 @@ var egressPorts = []int{80, 443}
 // oif は uplink (tap0) のままなので、oifname "lo" では拾えない。書き換え後の宛先
 // (loopback のプロキシポート) を明示的に通す。これが無いと、許可した IP への
 // Web 接続がプロキシに届く前に filter の reject (tcp reset) で切られる。
+//
+// DNS (UDP/TCP 53) も、qemu が host の /etc/resolv.conf を読んで別の DNS へ
+// 送ろうとした場合に備えて子 netns 内の自前 DNS (127.0.0.1:53) へ redirect する。
+// host の tailscaled 等が /etc/resolv.conf を rename で置き換えると mount ns の
+// bind mount が外れることがあり、そのとき qemu は host 側の resolver を読む。
+// redirect しておけば、その場合でも DNS は必ず許可判定を通る。
 func egressRules() string {
 	ports := make([]string, 0, len(egressPorts))
 	redirects := make([]string, 0, len(egressPorts))
@@ -140,12 +150,16 @@ func egressRules() string {
     ct state established,related accept
     ip daddr @allow4 tcp dport { %s } accept
     ip daddr 127.0.0.1 tcp dport { %s } accept
+    ip daddr 127.0.0.1 udp dport 53 accept
+    ip daddr 127.0.0.1 tcp dport 53 accept
     meta l4proto tcp counter reject with tcp reset
     counter reject
   }
   chain dstnat {
     type nat hook output priority -100; policy accept;
     meta mark %d return
+    meta nfproto ipv4 meta l4proto udp udp dport 53 redirect to :53
+    meta nfproto ipv4 meta l4proto tcp tcp dport 53 redirect to :53
 %s
   }
 }
