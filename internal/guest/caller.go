@@ -2,6 +2,7 @@ package guest
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"net"
@@ -172,6 +173,19 @@ func ProcessComm(dir string, pid int) (string, error) {
 	return strings.TrimSpace(string(b)), nil
 }
 
+// ProcessCmdline は /proc/<pid>/cmdline から引数リストを取得する。
+func ProcessCmdline(dir string, pid int) ([]string, error) {
+	b, err := os.ReadFile(filepath.Join(dir, strconv.Itoa(pid), "cmdline"))
+	if err != nil {
+		return nil, err
+	}
+	b = bytes.TrimRight(b, "\x00")
+	if len(b) == 0 {
+		return nil, nil
+	}
+	return strings.Split(string(b), "\x00"), nil
+}
+
 // ProcessExe は /proc/<pid>/exe のシンボリックリンク先から実行ファイルのパスを取得する。
 func ProcessExe(dir string, pid int) (string, error) {
 	link, err := os.Readlink(filepath.Join(dir, strconv.Itoa(pid), "exe"))
@@ -223,10 +237,52 @@ func isShellProcess(comm string) bool {
 	return comm == "bash" || comm == "sh" || comm == "entrypoint.sh" || strings.HasSuffix(comm, ".sh")
 }
 
+// isAgentBackgroundService はエージェント本体が起動する常駐サービス
+// (opencode serve --service 等) かを判定する。
+// opencode は TUI/CLI とは別にバックグラウンドサービスを常駐させる。CLI が終了すると
+// サービスは PID 1 に reparent されるため、親子関係だけでは正規のサービスを判別できない。
+// 実行ファイル名と引数からサービス起動かを確認する。
+func isAgentBackgroundService(dir string, pid int, comm string) bool {
+	if !isAgentProcess(comm) {
+		return false
+	}
+	args, err := ProcessCmdline(dir, pid)
+	if err != nil || len(args) < 3 {
+		return false
+	}
+	if filepath.Base(args[0]) != comm {
+		return false
+	}
+	hasServe := false
+	hasService := false
+	for _, arg := range args[1:] {
+		switch arg {
+		case "serve":
+			hasServe = true
+		case "--service":
+			hasService = true
+		}
+	}
+	return hasServe && hasService
+}
+
+// isDetachedAgentBackgroundService は親から切り離されて PID 1 に reparent された
+// エージェントの常駐サービスかを判定する。子プロセスとして残っている間は通常の
+// 親子関係の検査で許可されるため、ここでは PPID=1 の孤立したサービスだけを対象にする。
+func isDetachedAgentBackgroundService(dir string, pid int, comm string) bool {
+	ppid, err := ParentPID(dir, pid)
+	if err != nil || ppid != 1 {
+		return false
+	}
+	return isAgentBackgroundService(dir, pid, comm)
+}
+
 // IsAllowedCaller は callerPID がエージェント本体 (またはセッションリーダー) かを判定する。
 // エージェントが実行したサブプロセス (テスト、ビルドツール、シェル等) は拒否する。
 // OpenCode のようにエージェント本体が内部で子プロセス (opencode serve 等) を起動する
 // マルチプロセス構成の場合は、エージェント本体の子プロセスとしての接続を許可する。
+// CLI が終了してサービスだけが残った場合は PID 1 に reparent されるため、実行ファイルと
+// 引数で正規のバックグラウンドサービスと確認できたものは孤立後も許可する。
 func IsAllowedCaller(dir string, callerPID int, sessionLeaderPID int) bool {
 	if sessionLeaderPID <= 0 || callerPID <= 0 {
 		return false
@@ -246,6 +302,10 @@ func IsAllowedCaller(dir string, callerPID int, sessionLeaderPID int) bool {
 	if !callerIsAgent && !callerIsShell {
 		// エージェント本体でもシェルでもない (テストツール、curl 等)
 		return false
+	}
+
+	if callerIsAgent && isDetachedAgentBackgroundService(dir, callerPID, callerComm) {
+		return true
 	}
 
 	curr := callerPID
