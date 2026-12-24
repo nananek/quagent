@@ -763,8 +763,8 @@ func run(o runOpts) error {
 			sandboxFile += "\n" + subboxWrapperFiles()
 		}
 		sandboxFile += "\n" + dockerGuardWriteFiles()
-		dockerBwrapCmd = fmt.Sprintf(`  - [sh, -c, "chown -R %s:%s /home/%s/.config/systemd/user 2>/dev/null; for i in $(seq 1 60); do [ -S /run/user/%d/bus ] && break; sleep 1; done; runuser -u %s -- env XDG_RUNTIME_DIR=/run/user/%d DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus sh -c 'systemctl --user daemon-reload; systemctl --user reset-failed docker.service quagent-docker-proxy.service 2>/dev/null || true; systemctl --user enable quagent-docker-proxy.service; systemctl --user stop docker.service 2>/dev/null || true; rm -f /run/user/%d/docker.sock /run/user/%d/docker-real.sock; systemctl --user restart quagent-docker-proxy.service; systemctl --user start docker.service'"]
-`, vm.GuestUser, vm.GuestUser, vm.GuestUser, vm.GuestUID, vm.GuestUser, vm.GuestUID, vm.GuestUID, vm.GuestUID, vm.GuestUID)
+		dockerBwrapCmd = fmt.Sprintf(`  - [sh, -c, "chown -R %s:%s /home/%s/.config/systemd/user 2>/dev/null; for i in $(seq 1 60); do [ -S /run/user/%d/bus ] && break; sleep 1; done; runuser -u %s -- env HOME=/home/%s USER=%s LOGNAME=%s XDG_RUNTIME_DIR=/run/user/%d DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus sh -c 'systemctl --user daemon-reload; systemctl --user reset-failed docker.service quagent-docker-proxy.service 2>/dev/null || true; systemctl --user enable quagent-docker-proxy.service; systemctl --user stop docker.service 2>/dev/null || true; rm -f /run/user/%d/docker.sock /run/user/%d/docker-real.sock; systemctl --user restart quagent-docker-proxy.service; systemctl --user start docker.service'"]
+`, vm.GuestUser, vm.GuestUser, vm.GuestUser, vm.GuestUID, vm.GuestUser, vm.GuestUser, vm.GuestUser, vm.GuestUser, vm.GuestUID, vm.GuestUID, vm.GuestUID, vm.GuestUID)
 		note := ""
 		if sb.Landlock {
 			note = " + Landlock"
