@@ -203,6 +203,104 @@ func TestPublishUsesRepoSigningConfig(t *testing.T) {
 	}
 }
 
+// 既に PR が出ているリモートブランチの上に VM で印付きのコミットを積み、
+// 別名のブランチとして Publish する。リモート由来のコミットは run の捨て鍵で
+// 署名されるより前の第三者のもので、host の repo には無い。
+//
+// 同じブランチ名 (existing-pr) で Publish すると remoteTip があり reuseRemote が
+// 内容照合でリモート由来コミットを再利用するため、この不具合は再現しない
+// (現状でも成功する)。そこで guest 側のブランチ名を origin 側と変えて
+// remoteTip が無い経路に寄せている。
+//
+// 現状は rewrite の検査で拒否される:
+//   「コミット <hash> は VM の署名 (捨て鍵) が無く、host の repo にも無い。commit.gpgsign を無効にせずにコミットし直す」
+// 修正後は成功するはずなので、その段階で期待値を成功に書き換える。
+func TestPublishAcceptsExistingRemoteBranchCommits(t *testing.T) {
+	f := newFixture(t)
+	const remoteBranch = "existing-pr"
+	const branch = "based-on-existing-pr"
+
+	// host でも guest でもない第三者が origin 上に既存ブランチを作る。
+	// コミットは host の repo に無い (host で fetch しない)。
+	dir := t.TempDir()
+	third := filepath.Join(dir, "third")
+	otherKey := filepath.Join(dir, "otherkey")
+	keygen(t, otherKey)
+	run(t, dir, "git", "clone", "-q", f.origin, third)
+	run(t, third, "git", "switch", "-q", "-c", remoteBranch, "main")
+	commit(t, third, "third1.txt", "1\n",
+		"-c", "user.name=Third Party", "-c", "user.email=third@example.com", "-c", "commit.gpgsign=false")
+	commit(t, third, "third2.txt", "2\n",
+		"-c", "user.name=Third Party", "-c", "user.email=third@example.com",
+		"-c", "user.signingkey="+otherKey+".pub")
+	run(t, third, "git", "push", "-q", "origin", remoteBranch)
+	thirdTip := run(t, third, "git", "rev-parse", remoteBranch)
+	if err := exec.Command("git", "-C", f.host, "cat-file", "-e", thirdTip+"^{commit}").Run(); err == nil {
+		t.Fatal("前提が崩れている: host の repo に第三者のコミットがある")
+	}
+
+	// guest は origin の既存ブランチを取り込んで、その上に印付きのコミットを積む。
+	// origin 側に同名ブランチが無いので remoteTip は空になる。
+	run(t, f.guest, "git", "fetch", "-q", f.origin, remoteBranch)
+	run(t, f.guest, "git", "switch", "-q", "-c", branch, "FETCH_HEAD")
+	commit(t, f.guest, "mine.txt", "m\n")
+
+	res, err := f.p.Publish(Request{Branch: branch, Title: "t", Body: "b"})
+	if err == nil {
+		t.Fatalf("現状では拒否されるはず: %+v", res)
+	}
+	if !strings.Contains(err.Error(), "VM の署名 (捨て鍵) が無く、host の repo にも無い") {
+		t.Fatalf("rewrite の検査で拒否されるはず: %v", err)
+	}
+	t.Logf("Publish error: %v", err)
+	if out, _ := exec.Command("git", "-C", f.origin, "rev-parse", "--verify", "-q", "refs/heads/"+branch).Output(); len(out) > 0 {
+		t.Fatal("push されてしまった")
+	}
+}
+
+// 同名ブランチ existing-pr で、guest が取り込んだ後に origin 側のブランチが
+// 印なしコミット A2 で進んだ場合。guest のコミットは A の上に印付きコミット C を
+// 積んだ状態なので、origin の先端 A2 と対応しない。他人のブランチを書き換えない
+// 保護により、reuseRemote の検査で拒否されるのが正しい。
+func TestPublishExistingBranchMovedOnOrigin(t *testing.T) {
+	f := newFixture(t)
+	const branch = "existing-pr"
+
+	dir := t.TempDir()
+	third := filepath.Join(dir, "third")
+	run(t, dir, "git", "clone", "-q", f.origin, third)
+	run(t, third, "git", "switch", "-q", "-c", branch, "main")
+
+	// 第三者クローンが A を積んで origin へ push する。
+	commit(t, third, "third1.txt", "1\n",
+		"-c", "user.name=Third Party", "-c", "user.email=third@example.com", "-c", "commit.gpgsign=false")
+	run(t, third, "git", "push", "-q", "origin", branch)
+
+	// guest は A の状態を取り込み、その上に印付きコミット C を積む。
+	run(t, f.guest, "git", "fetch", "-q", f.origin, branch)
+	run(t, f.guest, "git", "switch", "-q", "-c", branch, "FETCH_HEAD")
+	commit(t, f.guest, "mine.txt", "m\n")
+
+	// その後、第三者クローンが同じ origin ブランチに A2 を積んで push する。
+	commit(t, third, "third2.txt", "2\n",
+		"-c", "user.name=Third Party", "-c", "user.email=third@example.com", "-c", "commit.gpgsign=false")
+	run(t, third, "git", "push", "-q", "origin", branch)
+	before := run(t, f.origin, "git", "rev-parse", branch)
+
+	// guest の基盤は A のままなので、同名ブランチの Publish は拒否されるべき。
+	_, err := f.p.Publish(Request{Branch: branch, Title: "t", Body: "b"})
+	if err == nil {
+		t.Fatal("origin 側が進んだ既存ブランチの上書きが通った")
+	}
+	if !strings.Contains(err.Error(), "リモートのブランチは guest のコミットと対応していない") {
+		t.Fatalf("reuseRemote の検査で拒否されるはず: %v", err)
+	}
+	t.Logf("Publish error: %v", err)
+	if got := run(t, f.origin, "git", "rev-parse", branch); got != before {
+		t.Fatalf("origin の既存ブランチが変わった: %s (before %s)", got, before)
+	}
+}
+
 func TestPublishKeepsOthersCommits(t *testing.T) {
 	f := newFixture(t)
 	// 同僚のブランチ: 別の鍵で署名されたコミットと、署名の無いコミット (host にある)
