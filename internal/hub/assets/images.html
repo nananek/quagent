@@ -19,15 +19,7 @@
     <pre id="image-build-log" tabindex="0" aria-label="更新の進捗ログ"></pre>
   </section>
 </main>
-<dialog id="image-remove-dialog" class="confirm-dialog" aria-labelledby="image-remove-title">
-  <h2 id="image-remove-title">イメージを削除しますか？</h2>
-  <p id="image-remove-message" class="reason"></p>
-  <p class="reason">削除したイメージは元に戻せません。</p>
-  <div class="dialog-actions">
-    <button type="button" id="image-remove-cancel">キャンセル</button>
-    <button type="button" id="image-remove-confirm" class="danger">削除する</button>
-  </div>
-</dialog>
+{{template "confirm-dialog"}}
 <script src="/assets/hub-ui.js"></script>
 <script src="/assets/app.js"></script>
 <script src="/assets/images.js"></script>

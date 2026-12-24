@@ -37,15 +37,15 @@
   </nav>
 {{- end}}
 
-{{define "terminate-dialog" -}}
-<dialog id="terminate-dialog" class="confirm-dialog" aria-labelledby="terminate-title">
-  <h2 id="terminate-title">エージェントを終了しますか？</h2>
-  <p id="terminate-message" class="reason"></p>
-  <p class="reason">終了すると VM も停止し、このセッションは登録から外れます。</p>
-  <p id="terminate-dialog-status" class="login-status" role="status" aria-live="polite"></p>
+{{define "confirm-dialog" -}}
+<dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-dialog-title">
+  <h2 id="confirm-dialog-title"></h2>
+  <p id="confirm-dialog-message" class="reason"></p>
+  <p id="confirm-dialog-note" class="reason" hidden></p>
+  <p id="confirm-dialog-status" class="login-status" role="status" aria-live="polite"></p>
   <div class="dialog-actions">
-    <button type="button" id="terminate-cancel">キャンセル</button>
-    <button type="button" id="terminate-confirm" class="danger">終了する</button>
+    <button type="button" id="confirm-dialog-cancel">キャンセル</button>
+    <button type="button" id="confirm-dialog-confirm" class="danger">OK</button>
   </div>
 </dialog>
 {{- end}}
