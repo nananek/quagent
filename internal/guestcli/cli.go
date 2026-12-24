@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ type Options struct {
 	TokenPath string
 	Stdout    io.Writer
 	Stderr    io.Writer
+	workDir   string // テスト用。空なら /work
 }
 
 // defaultBaseURL は guest 内から host 窓口 (relay) を見る URL。
@@ -381,6 +383,60 @@ func splitList(s string) []string {
 	return out
 }
 
+func (o Options) guestWorkDir() string {
+	if o.workDir != "" {
+		return o.workDir
+	}
+	return "/work"
+}
+
+// guestRepoDir は --repo の有無から git を実行するディレクトリを決める。
+// 単一リポジトリは /work、複数リポジトリは /work/<名前>。
+func (o Options) guestRepoDir(repo string) string {
+	base := o.guestWorkDir()
+	name := strings.TrimSpace(repo)
+	name = strings.TrimPrefix(name, "/work/")
+	name = strings.TrimPrefix(name, "./")
+	name = strings.TrimSuffix(name, "/")
+	if name == "" || name == "/work" || name == "." {
+		return base
+	}
+	return filepath.Join(base, name)
+}
+
+func gitConfigGet(dir, key string) (string, bool) {
+	cmd := exec.Command("git", "-C", dir, "config", "--get", key)
+	out, err := cmd.Output()
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(out)), true
+}
+
+// upstreamFromBranch は branch.<branch>.remote が origin、branch.<branch>.merge が
+// refs/heads/<名前> のときだけその名前を返す。取得できない・形が違うときは空。
+func upstreamFromBranch(dir, branch string) string {
+	if branch == "" {
+		return ""
+	}
+	remote, ok := gitConfigGet(dir, "branch."+branch+".remote")
+	if !ok || remote != "origin" {
+		return ""
+	}
+	merge, ok := gitConfigGet(dir, "branch."+branch+".merge")
+	if !ok {
+		return ""
+	}
+	name, ok := strings.CutPrefix(merge, "refs/heads/")
+	if !ok || name == "" || strings.HasPrefix(name, "-") {
+		return ""
+	}
+	if err := exec.Command("git", "-C", dir, "check-ref-format", "refs/heads/"+name).Run(); err != nil {
+		return ""
+	}
+	return name
+}
+
 func runPR(args []string, o Options) error {
 	if len(args) == 0 {
 		return fmt.Errorf("pr: create を指定する")
@@ -395,6 +451,7 @@ func runPR(args []string, o Options) error {
 	body := fs.String("body", "", "PR 本文")
 	bodyFile := fs.String("body-file", "", "PR 本文を書いたファイルのパス")
 	base := fs.String("base", "", "マージ先ブランチ (既定: origin の既定ブランチ)")
+	fromBranch := fs.String("from-branch", "", "PR の基盤にした origin の既存ブランチ (省略時は upstream から自動)")
 	draft := fs.Bool("draft", false, "ドラフト PR にする / 戻す")
 	ready := fs.Bool("ready", false, "既存のドラフト PR をレビュー可能にする")
 	jsonOut := fs.Bool("json", false, "JSON で出力する")
@@ -429,12 +486,22 @@ func runPR(args []string, o Options) error {
 		v := false
 		draftPtr = &v
 	}
+	fromBranchSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "from-branch" {
+			fromBranchSet = true
+		}
+	})
+	from := *fromBranch
+	if !fromBranchSet {
+		from = upstreamFromBranch(o.guestRepoDir(*repo), *branch)
+	}
 	cl, err := loadClient(o)
 	if err != nil {
 		return err
 	}
 	res, err := cl.PRCreate(control.PRRequest{
-		Repo: *repo, Branch: *branch, Title: *title, Body: text, Base: *base, Draft: draftPtr,
+		Repo: *repo, Branch: *branch, Title: *title, Body: text, Base: *base, FromBranch: from, Draft: draftPtr,
 	})
 	if err != nil {
 		return err

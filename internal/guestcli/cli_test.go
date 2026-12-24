@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -194,10 +195,10 @@ func TestPRCreateFlags(t *testing.T) {
 	}
 	var out bytes.Buffer
 	o.Stdout = &out
-	if err := Run([]string{"pr", "create", "--repo", "api", "--branch", "feat/x", "--title", "title", "--body-file", bodyFile, "--draft"}, o); err != nil {
+	if err := Run([]string{"pr", "create", "--repo", "api", "--branch", "feat/x", "--title", "title", "--body-file", bodyFile, "--from-branch", "existing-pr", "--draft"}, o); err != nil {
 		t.Fatal(err)
 	}
-	if got.Repo != "api" || got.Branch != "feat/x" || got.Title != "title" || got.Body != "body text\n" || got.Draft == nil || !*got.Draft {
+	if got.Repo != "api" || got.Branch != "feat/x" || got.Title != "title" || got.Body != "body text\n" || got.FromBranch != "existing-pr" || got.Draft == nil || !*got.Draft {
 		t.Fatalf("pr request = %+v", got)
 	}
 	if !strings.Contains(out.String(), "https://example.com/pr/1") {
@@ -210,9 +211,118 @@ func TestPRCreateFlags(t *testing.T) {
 	if got.Draft == nil || *got.Draft {
 		t.Fatalf("--ready draft = %v", got.Draft)
 	}
+	if got.FromBranch != "" {
+		t.Fatalf("upstream が無いときの from_branch = %q", got.FromBranch)
+	}
 	if err := Run([]string{"pr", "create", "--branch", "feat/x", "--title", "t", "--draft", "--ready"}, o); err == nil {
 		t.Fatal("--draft with --ready should fail")
 	}
+}
+
+func runGitTest(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+}
+
+func TestPRCreateFromBranchAutoUpstream(t *testing.T) {
+	var got control.PRRequest
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&got)
+		_ = json.NewEncoder(w).Encode(pr.Result{URL: "https://example.com/pr/1", Branch: got.Branch, Base: "main"})
+	})
+	setupRepo := func(t *testing.T, workDir, repoDir string) string {
+		t.Helper()
+		dir := workDir
+		if repoDir != "" {
+			dir = filepath.Join(workDir, repoDir)
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runGitTest(t, dir, "init", "-q")
+		return dir
+	}
+
+	t.Run("repo 指定で upstream を自動使用", func(t *testing.T) {
+		work := t.TempDir()
+		dir := setupRepo(t, work, "api")
+		runGitTest(t, dir, "config", "branch.feat/x.remote", "origin")
+		runGitTest(t, dir, "config", "branch.feat/x.merge", "refs/heads/existing-pr")
+		o := setupCLI(t, h)
+		o.workDir = work
+		got = control.PRRequest{}
+		if err := Run([]string{"pr", "create", "--repo", "api", "--branch", "feat/x", "--title", "t", "--body", "b"}, o); err != nil {
+			t.Fatal(err)
+		}
+		if got.FromBranch != "existing-pr" {
+			t.Fatalf("from_branch = %q, want existing-pr", got.FromBranch)
+		}
+	})
+
+	t.Run("repo 無しで upstream を自動使用", func(t *testing.T) {
+		work := t.TempDir()
+		dir := setupRepo(t, work, "")
+		runGitTest(t, dir, "config", "branch.feat/x.remote", "origin")
+		runGitTest(t, dir, "config", "branch.feat/x.merge", "refs/heads/existing-pr")
+		o := setupCLI(t, h)
+		o.workDir = work
+		got = control.PRRequest{}
+		if err := Run([]string{"pr", "create", "--branch", "feat/x", "--title", "t", "--body", "b"}, o); err != nil {
+			t.Fatal(err)
+		}
+		if got.FromBranch != "existing-pr" {
+			t.Fatalf("from_branch = %q, want existing-pr", got.FromBranch)
+		}
+	})
+
+	t.Run("upstream の形が違えば空のまま", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, remote, merge string
+		}{
+			{"remote が origin でない", "upstream", "refs/heads/existing-pr"},
+			{"merge が refs/heads でない", "origin", "refs/tags/existing-pr"},
+			{"remote が無い", "", "refs/heads/existing-pr"},
+			{"merge の名前が不正", "origin", "refs/heads/bad..name"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				work := t.TempDir()
+				dir := setupRepo(t, work, "")
+				if tc.remote != "" {
+					runGitTest(t, dir, "config", "branch.feat/x.remote", tc.remote)
+				}
+				runGitTest(t, dir, "config", "branch.feat/x.merge", tc.merge)
+				o := setupCLI(t, h)
+				o.workDir = work
+				got = control.PRRequest{}
+				if err := Run([]string{"pr", "create", "--branch", "feat/x", "--title", "t", "--body", "b"}, o); err != nil {
+					t.Fatal(err)
+				}
+				if got.FromBranch != "" {
+					t.Fatalf("from_branch = %q, want empty", got.FromBranch)
+				}
+			})
+		}
+	})
+
+	t.Run("明示指定は upstream より優先", func(t *testing.T) {
+		work := t.TempDir()
+		dir := setupRepo(t, work, "")
+		runGitTest(t, dir, "config", "branch.feat/x.remote", "origin")
+		runGitTest(t, dir, "config", "branch.feat/x.merge", "refs/heads/auto")
+		o := setupCLI(t, h)
+		o.workDir = work
+		got = control.PRRequest{}
+		if err := Run([]string{"pr", "create", "--branch", "feat/x", "--title", "t", "--body", "b", "--from-branch", "manual"}, o); err != nil {
+			t.Fatal(err)
+		}
+		if got.FromBranch != "manual" {
+			t.Fatalf("from_branch = %q, want manual", got.FromBranch)
+		}
+	})
 }
 
 func TestMissingToken(t *testing.T) {

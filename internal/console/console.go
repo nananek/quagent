@@ -56,12 +56,13 @@ type Msg struct {
 	Error string `json:"error,omitempty"`
 
 	// PR の作成承認 (prrequest / prsettled) の内容。
-	Repo   string `json:"repo,omitempty"`
-	Branch string `json:"branch,omitempty"`
-	Base   string `json:"base,omitempty"`
-	Title  string `json:"title,omitempty"`
-	Body   string `json:"body,omitempty"`
-	Draft  *bool  `json:"draft,omitempty"`
+	Repo       string `json:"repo,omitempty"`
+	Branch     string `json:"branch,omitempty"`
+	Base       string `json:"base,omitempty"`
+	FromBranch string `json:"from_branch,omitempty"`
+	Title      string `json:"title,omitempty"`
+	Body       string `json:"body,omitempty"`
+	Draft      *bool  `json:"draft,omitempty"`
 
 	// 動的ヘッダ・メソッド緩和 (relaxrequest / relaxsettled) の内容。
 	RelaxHost    string   `json:"relax_host,omitempty"`
@@ -199,11 +200,12 @@ const maxBatchReview = 10
 type PRInfo struct {
 	// Repo は複数リポジトリのうちどのリポジトリか (/work 下のディレクトリ名)。
 	// 単一リポジトリのときは空。
-	Repo   string
-	Branch string
-	Base   string
-	Title  string
-	Body   string
+	Repo       string
+	Branch     string
+	Base       string
+	FromBranch string
+	Title      string
+	Body       string
 	// Draft は PR のドラフト状態の希望。nil なら現状維持 (新規は通常の PR)。
 	Draft *bool
 }
@@ -665,7 +667,7 @@ func (s *Server) settlePR(id int, status access.Status) bool {
 func (s *Server) prRequestMsg(r *prRequest) Msg {
 	deadline := r.created.Add(s.decisionTimeout)
 	return Msg{Type: "prrequest", ID: r.id, Repo: r.info.Repo, Branch: r.info.Branch, Base: r.info.Base,
-		Title: r.info.Title, Body: r.info.Body, Draft: r.info.Draft,
+		FromBranch: r.info.FromBranch, Title: r.info.Title, Body: r.info.Body, Draft: r.info.Draft,
 		Deadline: deadline.Format("15:04:05"), DeadlineUnix: deadline.Unix()}
 }
 

@@ -185,6 +185,7 @@ func renderApprovalBodyWithMeta(m console.Msg, meta approvalCardMeta) string {
 			}
 		}
 		writeCodeSection(&b, "ブランチ", branch)
+		writeCodeSection(&b, "起動元ブランチ", strings.TrimSpace(m.FromBranch))
 		writeTextSection(&b, "タイトル", m.Title)
 		if m.Draft != nil {
 			if *m.Draft {

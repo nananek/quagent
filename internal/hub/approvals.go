@@ -419,6 +419,7 @@ func runApprovalSummary(m console.Msg) map[string]any {
 		s["repo"] = m.Repo
 		s["branch"] = m.Branch
 		s["base"] = m.Base
+		s["from_branch"] = m.FromBranch
 		s["title"] = m.Title
 		s["body"] = m.Body
 	case "dockerrequest":

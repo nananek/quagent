@@ -246,7 +246,7 @@ func TestCtlDecideValidation(t *testing.T) {
 
 func TestCtlEventLine(t *testing.T) {
 	line := ctlEventLine(console.Msg{
-		Type: "prrequest", ID: 1, Branch: "foo", Base: "main",
+		Type: "prrequest", ID: 1, Branch: "foo", Base: "main", FromBranch: "existing-pr",
 		Title: "fix: \x1b[31mred", Body: "secret body",
 	})
 	if strings.Contains(line, "secret body") {
@@ -255,7 +255,7 @@ func TestCtlEventLine(t *testing.T) {
 	if strings.Contains(line, "\x1b") {
 		t.Fatalf("制御文字が残っている: %q", line)
 	}
-	if !strings.Contains(line, "pr       id=1  foo -> main") {
+	if !strings.Contains(line, "pr       id=1  foo -> main  from=existing-pr") {
 		t.Fatalf("行: %q", line)
 	}
 

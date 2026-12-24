@@ -125,7 +125,8 @@
       case "relaxrequest":
         return "ヘッダ・メソッドの緩和: " + (s.relax_host || "");
       case "prrequest":
-        return "PR の作成: " + (s.branch || "") + " → " + (s.base || "");
+        return "PR の作成: " + (s.branch || "") + " → " + (s.base || "") +
+          (s.from_branch ? " (起動元: " + s.from_branch + ")" : "");
       case "dockerrequest":
         return "Docker イメージの取得";
       case "batchrequest":
@@ -198,6 +199,7 @@
       }
       case "prrequest": {
         appendReason(card, s.repo, "リポジトリ: ");
+        if (s.from_branch) appendReason(card, s.from_branch, "起動元ブランチ: ");
         appendReason(card, s.title);
         appendReason(card, s.body);
         appendDecisions();

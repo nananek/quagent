@@ -49,6 +49,9 @@ type Request struct {
 	Body   string
 	// Base は PR の向き先。空なら origin の既定ブランチ。
 	Base string
+	// FromBranch は PR の基盤にした origin の既存ブランチ。空なら従来どおり。
+	// 指定した場合はその先端から到達可能なコミットを署名し直さずそのまま使う。
+	FromBranch string
 	// Draft は PR をドラフトにするか。nil なら、作成時は通常の PR を作り、
 	// 既存 PR のドラフト状態は変えない。
 	Draft *bool
@@ -222,8 +225,9 @@ func (p *Publisher) prepare() error {
 	return nil
 }
 
-// CheckBranch はエージェントが使ってよいブランチ名かを確かめる。
-func (p *Publisher) CheckBranch(branch string) error {
+// checkBranchFormat はブランチ名として git が受け付ける形式かを確かめる。
+// refspec などに差し込む値なので、":" や ".." を含む値もここで弾く。
+func (p *Publisher) checkBranchFormat(branch string) error {
 	if branch == "" || strings.HasPrefix(branch, "-") {
 		return fmt.Errorf("ブランチ名が不正: %q", branch)
 	}
@@ -232,8 +236,18 @@ func (p *Publisher) CheckBranch(branch string) error {
 	if err := os.MkdirAll(p.Work, 0o700); err != nil {
 		return fmt.Errorf("ブランチ名を確認する作業ディレクトリを用意できない: %w", err)
 	}
-	if _, err := p.git(p.Work, "check-ref-format", "--branch", branch); err != nil {
+	// --branch は @{-n} を展開して通すことがあるため、refs/heads/ を付けた
+	// リテラルの ref 名として検証する。
+	if _, err := p.git(p.Work, "check-ref-format", "refs/heads/"+branch); err != nil {
 		return fmt.Errorf("ブランチ名が不正: %q: %w", branch, err)
+	}
+	return nil
+}
+
+// CheckBranch はエージェントが使ってよいブランチ名かを確かめる。
+func (p *Publisher) CheckBranch(branch string) error {
+	if err := p.checkBranchFormat(branch); err != nil {
+		return err
 	}
 	if slices.Contains(p.Protected, branch) {
 		return fmt.Errorf("%q は保護ブランチなので push できない。別のブランチで作業する", branch)
@@ -293,6 +307,11 @@ func (p *Publisher) publish(req Request) (Result, error) {
 	if strings.HasPrefix(base, "-") {
 		return Result{}, fmt.Errorf("base が不正: %q", base)
 	}
+	if req.FromBranch != "" {
+		if err := p.checkBranchFormat(req.FromBranch); err != nil {
+			return Result{}, fmt.Errorf("起動元ブランチ: %w", err)
+		}
+	}
 	if !p.branches[req.Branch] && len(p.branches) >= maxBranches {
 		return Result{}, &BranchLimitError{Limit: maxBranches}
 	}
@@ -316,6 +335,10 @@ func (p *Publisher) publish(req Request) (Result, error) {
 	baseRef := "refs/quagent/base/" + base
 	pushedRef := "refs/heads/" + req.Branch
 	remoteRef := "refs/quagent/remote/" + req.Branch
+	sourceRef := ""
+	if req.FromBranch != "" {
+		sourceRef = "refs/quagent/source/" + req.FromBranch
+	}
 	if _, err := p.git(p.bare, "fetch", "-q", "--no-tags", p.GuestURL, "+refs/heads/"+req.Branch+":"+incoming); err != nil {
 		return Result{}, fmt.Errorf("guest からブランチ %q を取り込めない (/work でコミット済みか確認): %w", req.Branch, err)
 	}
@@ -334,12 +357,32 @@ func (p *Publisher) publish(req Request) (Result, error) {
 			}
 		}
 	}
+	if sourceRef != "" {
+		out, err := p.git(p.bare, "ls-remote", origin, "refs/heads/"+req.FromBranch)
+		if err != nil {
+			return Result{}, fmt.Errorf("origin の起動元ブランチ %q を確認できない: %w", req.FromBranch, err)
+		}
+		found := false
+		for _, line := range strings.Split(out, "\n") {
+			f := strings.Fields(line)
+			if len(f) >= 2 && f[1] == "refs/heads/"+req.FromBranch {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return Result{}, fmt.Errorf("origin に起動元ブランチ %q が無い", req.FromBranch)
+		}
+		if _, err := p.git(p.bare, "fetch", "-q", "--no-tags", origin, "+refs/heads/"+req.FromBranch+":"+sourceRef); err != nil {
+			return Result{}, fmt.Errorf("origin の起動元ブランチ %q を取り込めない: %w", req.FromBranch, err)
+		}
+	}
 	tip, err := p.git(p.bare, "rev-parse", incoming)
 	if err != nil {
 		return Result{}, err
 	}
 
-	head, n, err := p.rewrite(tip, baseRef)
+	head, n, err := p.rewrite(tip, baseRef, sourceRef)
 	if err != nil {
 		return Result{}, err
 	}
@@ -359,9 +402,11 @@ func (p *Publisher) publish(req Request) (Result, error) {
 
 // rewrite は base に無いコミットを古い順に見て、捨て鍵の印があるもの (VM で
 // 作ったもの) だけを利用者の鍵で署名し直し、新しい先端と署名し直した数を返す。
-// host の repo に既にあるコミットはそのまま使う (ハッシュも署名も変えない)。
-// 印が無く host にも無いコミットは、VM で署名を切って作られたものなので拒否する。
-func (p *Publisher) rewrite(tip, baseRef string) (string, int, error) {
+// host の repo に既にあるコミットと、起動元ブランチから到達可能なコミットは
+// そのまま使う (ハッシュも署名も変えない)。
+// 印が無く host にも起動元ブランチにも無いコミットは、VM で署名を切って
+// 作られたものなので拒否する。
+func (p *Publisher) rewrite(tip, baseRef, sourceRef string) (string, int, error) {
 	out, err := p.git(p.bare, "rev-list", "--reverse", "--topo-order", tip, "--not", baseRef)
 	if err != nil {
 		return "", 0, err
@@ -372,6 +417,16 @@ func (p *Publisher) rewrite(tip, baseRef string) (string, int, error) {
 	if p.remoteTip != "" {
 		if err := p.reuseRemote(commits, baseRef); err != nil {
 			return "", 0, err
+		}
+	}
+	sourceHas := map[string]bool{}
+	if sourceRef != "" {
+		out, err := p.git(p.bare, "rev-list", "--topo-order", sourceRef, "--not", baseRef)
+		if err != nil {
+			return "", 0, err
+		}
+		for _, c := range strings.Fields(out) {
+			sourceHas[c] = true
 		}
 	}
 	fresh := 0
@@ -389,7 +444,7 @@ func (p *Publisher) rewrite(tip, baseRef string) (string, int, error) {
 		if _, ok := p.signed[c]; ok {
 			continue
 		}
-		if p.hostHas(c) {
+		if p.hostHas(c) || sourceHas[c] {
 			continue
 		}
 		if n >= maxNewCommits {

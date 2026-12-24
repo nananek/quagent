@@ -58,9 +58,11 @@ func TestApprovalRegistryRunUpsertAndSettle(t *testing.T) {
 	}
 
 	// prrequest は prsettled で消える。
-	reg.upsertRun(sess, console.Msg{Type: "prrequest", ID: 3, Branch: "feat/x", Base: "main", Title: "t"})
-	if len(reg.list()) != 1 {
+	reg.upsertRun(sess, console.Msg{Type: "prrequest", ID: 3, Branch: "feat/x", Base: "main", FromBranch: "existing-pr", Title: "t"})
+	if list := reg.list(); len(list) != 1 {
 		t.Fatalf("prrequest が登録されない")
+	} else if list[0].Summary["from_branch"] != "existing-pr" {
+		t.Fatalf("from_branch が承認サマリに無い: %v", list[0].Summary)
 	}
 	reg.settleRun("r1", console.Msg{Type: "prsettled", ID: 3})
 	if len(reg.list()) != 0 {

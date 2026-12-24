@@ -1131,8 +1131,10 @@
         if (m.relax_methods && m.relax_methods.length) d.push("(" + m.relax_methods.join(",") + ")");
         return d.join(" ");
       }
-      case "prrequest":
-        return (m.branch || "") + " → " + (m.base || "") + ": " + (m.title || "");
+      case "prrequest": {
+        const from = m.from_branch ? " (起動元: " + m.from_branch + ")" : "";
+        return (m.branch || "") + " → " + (m.base || "") + from + ": " + (m.title || "");
+      }
       case "dockerrequest":
         return (m.docker_registry || "") + "/" + (m.docker_repository || "") + ":" + (m.docker_reference || "");
       case "batchrequest":
@@ -1250,6 +1252,7 @@
       case "prrequest": {
         const key = "pr:" + m.id;
         const card = makeCard(key, m, "PR の作成: " + m.branch + " → " + m.base);
+        if (m.from_branch) card.appendChild(el("div", "reason", "起動元ブランチ: " + m.from_branch));
         card.appendChild(el("div", "reason", m.title || ""));
         if (m.body) card.appendChild(el("div", "reason", m.body));
         appendDecisionButtons(card, m);

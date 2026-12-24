@@ -203,25 +203,15 @@ func TestPublishUsesRepoSigningConfig(t *testing.T) {
 	}
 }
 
-// 既に PR が出ているリモートブランチの上に VM で印付きのコミットを積み、
-// 別名のブランチとして Publish する。リモート由来のコミットは run の捨て鍵で
-// 署名されるより前の第三者のもので、host の repo には無い。
-//
-// 同じブランチ名 (existing-pr) で Publish すると remoteTip があり reuseRemote が
-// 内容照合でリモート由来コミットを再利用するため、この不具合は再現しない
-// (現状でも成功する)。そこで guest 側のブランチ名を origin 側と変えて
-// remoteTip が無い経路に寄せている。
-//
-// 現状は rewrite の検査で拒否される:
-//   「コミット <hash> は VM の署名 (捨て鍵) が無く、host の repo にも無い。commit.gpgsign を無効にせずにコミットし直す」
-// 修正後は成功するはずなので、その段階で期待値を成功に書き換える。
-func TestPublishAcceptsExistingRemoteBranchCommits(t *testing.T) {
+// setupExistingRemoteBranch は origin に第三者の既存ブランチ existing-pr を作り、
+// guest がそれを取り込んで別名ブランチ based-on-existing-pr に印付きコミットを積む。
+// 第三者のコミットは host の repo には無い。
+func setupExistingRemoteBranch(t *testing.T) (fixture, string, string) {
+	t.Helper()
 	f := newFixture(t)
 	const remoteBranch = "existing-pr"
 	const branch = "based-on-existing-pr"
 
-	// host でも guest でもない第三者が origin 上に既存ブランチを作る。
-	// コミットは host の repo に無い (host で fetch しない)。
 	dir := t.TempDir()
 	third := filepath.Join(dir, "third")
 	otherKey := filepath.Join(dir, "otherkey")
@@ -239,22 +229,175 @@ func TestPublishAcceptsExistingRemoteBranchCommits(t *testing.T) {
 		t.Fatal("前提が崩れている: host の repo に第三者のコミットがある")
 	}
 
-	// guest は origin の既存ブランチを取り込んで、その上に印付きのコミットを積む。
-	// origin 側に同名ブランチが無いので remoteTip は空になる。
 	run(t, f.guest, "git", "fetch", "-q", f.origin, remoteBranch)
 	run(t, f.guest, "git", "switch", "-q", "-c", branch, "FETCH_HEAD")
 	commit(t, f.guest, "mine.txt", "m\n")
+	return f, branch, thirdTip
+}
 
-	res, err := f.p.Publish(Request{Branch: branch, Title: "t", Body: "b"})
+// 既に PR が出ている origin のブランチを基盤にし、その上に VM で印付きの
+// コミットを積んで別名ブランチとして Publish する。FromBranch を指定すると、
+// そのブランチから到達可能なリモート由来コミットは署名し直さず元の hash の
+// まま受け入れ、印付きコミットだけを利用者の鍵で署名し直す。
+func TestPublishAcceptsExistingRemoteBranchCommits(t *testing.T) {
+	f, branch, thirdTip := setupExistingRemoteBranch(t)
+	const remoteBranch = "existing-pr"
+	third1 := run(t, f.origin, "git", "rev-parse", remoteBranch+"~1")
+	sigBefore := run(t, f.origin, "git", "cat-file", "commit", thirdTip)
+
+	res, err := f.p.Publish(Request{Branch: branch, FromBranch: remoteBranch, Title: "t", Body: "b"})
+	if err != nil {
+		t.Fatalf("既存リモートブランチを基盤にした Publish = %v", err)
+	}
+	if res.Signed != 1 {
+		t.Fatalf("印付きコミットだけを署名し直すはず: %+v", res)
+	}
+	if got := run(t, f.origin, "git", "rev-parse", "refs/heads/"+branch); got != res.Head {
+		t.Fatalf("push された先端が結果と違う: %s (want %s)", got, res.Head)
+	}
+	if got := run(t, f.origin, "git", "rev-parse", branch+"~1"); got != thirdTip {
+		t.Fatalf("リモート由来コミットの hash が変わった: %s (want %s)", got, thirdTip)
+	}
+	if got := run(t, f.origin, "git", "rev-parse", branch+"~2"); got != third1 {
+		t.Fatalf("リモート由来の親コミットの hash が変わった: %s (want %s)", got, third1)
+	}
+	if got := run(t, f.origin, "git", "cat-file", "commit", thirdTip); got != sigBefore {
+		t.Fatal("リモート由来コミットの署名が書き換わった")
+	}
+	if got := sigFP(t, f.origin, branch, f.signers); got != fingerprint(t, f.hostKey+".pub") {
+		t.Fatalf("印付きコミットが利用者の鍵で署名されていない: %q", got)
+	}
+}
+
+// FromBranch を付けない古い guest は従来どおり、リモート由来の印なしコミットを
+// 受け入れず拒否する。
+func TestPublishRejectsRemoteCommitsWithoutFromBranch(t *testing.T) {
+	f, branch, _ := setupExistingRemoteBranch(t)
+	_, err := f.p.Publish(Request{Branch: branch, Title: "t", Body: "b"})
 	if err == nil {
-		t.Fatalf("現状では拒否されるはず: %+v", res)
+		t.Fatal("FromBranch なしでリモート由来コミットが通った")
 	}
 	if !strings.Contains(err.Error(), "VM の署名 (捨て鍵) が無く、host の repo にも無い") {
 		t.Fatalf("rewrite の検査で拒否されるはず: %v", err)
 	}
-	t.Logf("Publish error: %v", err)
 	if out, _ := exec.Command("git", "-C", f.origin, "rev-parse", "--verify", "-q", "refs/heads/"+branch).Output(); len(out) > 0 {
 		t.Fatal("push されてしまった")
+	}
+}
+
+// origin に無い起動元ブランチを指定するとエラーになり、push しない。
+func TestPublishRejectsMissingFromBranch(t *testing.T) {
+	f, branch, _ := setupExistingRemoteBranch(t)
+	_, err := f.p.Publish(Request{Branch: branch, FromBranch: "no-such-branch", Title: "t", Body: "b"})
+	if err == nil {
+		t.Fatal("origin に無い起動元ブランチが通った")
+	}
+	if !strings.Contains(err.Error(), "起動元ブランチ") || !strings.Contains(err.Error(), "無い") {
+		t.Fatalf("起動元ブランチが無いエラーになっていない: %v", err)
+	}
+	if out, _ := exec.Command("git", "-C", f.origin, "rev-parse", "--verify", "-q", "refs/heads/"+branch).Output(); len(out) > 0 {
+		t.Fatal("push されてしまった")
+	}
+}
+
+// 起動元ブランチに指定しても、guest の印なしコミットがそのブランチから
+// 到達可能でなければ従来どおり拒否する。
+func TestPublishRejectsUnrelatedFromBranch(t *testing.T) {
+	f, branch, _ := setupExistingRemoteBranch(t)
+	run(t, f.host, "git", "push", "-q", "origin", "main:refs/heads/unrelated")
+	_, err := f.p.Publish(Request{Branch: branch, FromBranch: "unrelated", Title: "t", Body: "b"})
+	if err == nil {
+		t.Fatal("到達可能でない印なしコミットが通った")
+	}
+	if !strings.Contains(err.Error(), "VM の署名 (捨て鍵) が無く、host の repo にも無い") {
+		t.Fatalf("rewrite の検査で拒否されるはず: %v", err)
+	}
+	if out, _ := exec.Command("git", "-C", f.origin, "rev-parse", "--verify", "-q", "refs/heads/"+branch).Output(); len(out) > 0 {
+		t.Fatal("push されてしまった")
+	}
+}
+
+// 起動元ブランチとの照合は hash の一致だけで行い、cherry-pick で作った
+// 内容の同じコピーは受け入れない。
+func TestPublishFromBranchMatchesExactCommitsOnly(t *testing.T) {
+	f, _, thirdTip := setupExistingRemoteBranch(t)
+	third1 := run(t, f.origin, "git", "rev-parse", thirdTip+"~1")
+	run(t, f.guest, "git", "switch", "-q", "-c", "copied", "main")
+	run(t, f.guest, "git", "cherry-pick", "--no-gpg-sign", third1)
+	if copyTip := run(t, f.guest, "git", "rev-parse", "copied"); copyTip == third1 {
+		t.Fatal("前提が崩れている: cherry-pick のコピーが元と同じ hash")
+	}
+	_, err := f.p.Publish(Request{Branch: "copied", FromBranch: "existing-pr", Title: "t", Body: "b"})
+	if err == nil {
+		t.Fatal("起動元ブランチのコピー (hash が違う) が通った")
+	}
+	if !strings.Contains(err.Error(), "VM の署名 (捨て鍵) が無く、host の repo にも無い") {
+		t.Fatalf("rewrite の検査で拒否されるはず: %v", err)
+	}
+	if out, _ := exec.Command("git", "-C", f.origin, "rev-parse", "--verify", "-q", "refs/heads/copied").Output(); len(out) > 0 {
+		t.Fatal("push されてしまった")
+	}
+}
+
+// 起動元ブランチ名に ":" や ".." を含む不正な値を指定するとエラーになり、
+// refspec を汚染したり push したりしない。
+func TestPublishRejectsInvalidFromBranch(t *testing.T) {
+	for _, bad := range []string{
+		"existing-pr:refs/heads/evil",
+		"existing-pr..main",
+		"-existing-pr",
+		"existing pr",
+		"@{-1}",
+	} {
+		t.Run(bad, func(t *testing.T) {
+			f, branch, _ := setupExistingRemoteBranch(t)
+			_, err := f.p.Publish(Request{Branch: branch, FromBranch: bad, Title: "t", Body: "b"})
+			if err == nil {
+				t.Fatalf("不正な起動元ブランチ %q が通った", bad)
+			}
+			if !strings.Contains(err.Error(), "起動元ブランチ") {
+				t.Fatalf("不正な起動元ブランチのエラーになっていない: %v", err)
+			}
+			if out, _ := exec.Command("git", "-C", f.origin, "rev-parse", "--verify", "-q", "refs/heads/"+branch).Output(); len(out) > 0 {
+				t.Fatal("push されてしまった")
+			}
+			if out, _ := exec.Command("git", "-C", f.origin, "rev-parse", "--verify", "-q", "refs/heads/evil").Output(); len(out) > 0 {
+				t.Fatal("refspec 汚染で別 ref が作られた")
+			}
+		})
+	}
+}
+
+// FromBranch に同名ブランチを指定しても、origin 側で進んだ既存ブランチの
+// 保護 (reuseRemote の検査と lease) を迂回できない。
+func TestPublishFromBranchDoesNotBypassExistingBranchProtection(t *testing.T) {
+	f := newFixture(t)
+	const branch = "existing-pr"
+
+	dir := t.TempDir()
+	third := filepath.Join(dir, "third")
+	run(t, dir, "git", "clone", "-q", f.origin, third)
+	run(t, third, "git", "switch", "-q", "-c", branch, "main")
+	commit(t, third, "third1.txt", "1\n",
+		"-c", "user.name=Third Party", "-c", "user.email=third@example.com", "-c", "commit.gpgsign=false")
+	run(t, third, "git", "push", "-q", "origin", branch)
+	run(t, f.guest, "git", "fetch", "-q", f.origin, branch)
+	run(t, f.guest, "git", "switch", "-q", "-c", branch, "FETCH_HEAD")
+	commit(t, f.guest, "mine.txt", "m\n")
+	commit(t, third, "third2.txt", "2\n",
+		"-c", "user.name=Third Party", "-c", "user.email=third@example.com", "-c", "commit.gpgsign=false")
+	run(t, third, "git", "push", "-q", "origin", branch)
+	before := run(t, f.origin, "git", "rev-parse", branch)
+
+	_, err := f.p.Publish(Request{Branch: branch, FromBranch: branch, Title: "t", Body: "b"})
+	if err == nil {
+		t.Fatal("FromBranch 指定で origin 側が進んだ既存ブランチの上書きが通った")
+	}
+	if !strings.Contains(err.Error(), "リモートのブランチは guest のコミットと対応していない") {
+		t.Fatalf("reuseRemote の検査で拒否されるはず: %v", err)
+	}
+	if got := run(t, f.origin, "git", "rev-parse", branch); got != before {
+		t.Fatalf("origin の既存ブランチが変わった: %s (before %s)", got, before)
 	}
 }
 

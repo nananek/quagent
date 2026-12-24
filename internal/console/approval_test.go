@@ -160,8 +160,13 @@ func TestApplyDecisionPRAndDocker(t *testing.T) {
 	s.SetApprovalObserver(o)
 
 	prErr := make(chan error, 1)
-	go func() { prErr <- s.AskPR(PRInfo{Branch: "feat/x", Base: "main", Title: "t"}) }()
+	go func() {
+		prErr <- s.AskPR(PRInfo{Branch: "feat/x", Base: "main", FromBranch: "existing-pr", Title: "t"})
+	}()
 	prMsg := waitObserved(t, o, "prrequest", func(m Msg) bool { return m.Type == "prrequest" })
+	if prMsg.FromBranch != "existing-pr" {
+		t.Fatalf("from_branch = %q, want existing-pr", prMsg.FromBranch)
+	}
 	if applied, err := s.ApplyDecision(Msg{Type: "prdecide", ID: prMsg.ID, Status: access.Denied}); !applied || err != nil {
 		t.Fatalf("prdecide: applied=%v err=%v", applied, err)
 	}
