@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,15 +22,26 @@ import (
 // 認証は hostsvc の run ごとの合言葉に任せ、このハンドラは内容だけを見る。
 const opencodeEventsPath = "/agent/opencode/events"
 
+// opencodeEventsWaitPath はプラグインが Discord からの回答を待つ long-poll のパス。
+const opencodeEventsWaitPath = opencodeEventsPath + "/wait"
+
 const (
-	opencodeEventsMaxBody      = 64 << 10
-	opencodeMaxActiveForms     = 256
-	opencodeMaxNoticeFields    = 12
-	opencodeMaxNoticeOptions   = 20
-	opencodeMaxFieldRunes      = 2000
-	opencodeMaxStatusRunes     = 600
-	opencodeMaxAnswerLineRunes = 200
+	opencodeEventsMaxBody       = 64 << 10
+	opencodeWaitMaxBody         = 4 << 10
+	opencodeWaitChunk           = 25 * time.Second
+	opencodeMaxActiveForms      = 256
+	opencodeMaxInteractiveForms = 8
+	opencodeMaxNoticeFields     = 12
+	opencodeMaxNoticeOptions    = 20
+	opencodeMaxModalInputs      = 5
+	opencodeMaxFieldRunes       = 2000
+	opencodeMaxStatusRunes      = 600
+	opencodeMaxAnswerLineRunes  = 200
 )
+
+// opencodeNoticeAnswerDecision は Discord から返ったフォーム回答を run 側の
+// 中継へ渡す console.Msg.Type。
+const opencodeNoticeAnswerDecision = "noticeanswer"
 
 var opencodeFormIDRe = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
 
@@ -62,6 +74,17 @@ type opencodeFormEvent struct {
 	Message   string              `json:"message"`
 }
 
+type opencodeWaitRequest struct {
+	SessionID string `json:"session_id"`
+	FormID    string `json:"form_id"`
+}
+
+type opencodeWaitResult struct {
+	Status  string         `json:"status"` // pending / unavailable / settled / answered / cancelled
+	Answer  map[string]any `json:"answer,omitempty"`
+	Message string         `json:"message,omitempty"`
+}
+
 // opencodeNoticeSink は通知の送り先 (通常は notifyhub.Bridge)。
 type opencodeNoticeSink interface {
 	Notify(key string, msg console.Msg)
@@ -69,10 +92,13 @@ type opencodeNoticeSink interface {
 }
 
 type opencodeActiveForm struct {
-	order   []string
-	labels  map[string]string
-	kind    string
-	created time.Time
+	order       []string
+	labels      map[string]string
+	kind        string
+	created     time.Time
+	interactive bool
+	result      *opencodeWaitResult
+	waiters     map[chan opencodeWaitResult]struct{}
 }
 
 // opencodeNoticeRelay は opencode のフォーム通知を Discord 向けの通知に変換する。
@@ -92,6 +118,26 @@ func newOpencodeNoticeRelay(sink opencodeNoticeSink) *opencodeNoticeRelay {
 	}
 }
 
+// SetSink は通知の送り先を差し替える。run は Bridge を作る前に中継を作り、
+// Bridge の判断受け口から中継を呼ぶため、接続後に呼ぶ。
+func (r *opencodeNoticeRelay) hasSink() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.sink != nil
+}
+
+func (r *opencodeNoticeRelay) SetSink(sink opencodeNoticeSink) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.sink = sink
+	r.mu.Unlock()
+}
+
 func opencodeEventsHandler(relay *opencodeNoticeRelay) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -99,7 +145,7 @@ func opencodeEventsHandler(relay *opencodeNoticeRelay) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if relay == nil || relay.sink == nil {
+		if relay == nil || !relay.hasSink() {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -118,11 +164,60 @@ func opencodeEventsHandler(relay *opencodeNoticeRelay) http.Handler {
 		switch ev.Phase {
 		case "created":
 			relay.Created(key, ev)
-		case "replied", "cancelled":
+		case "replied", "cancelled", "failed":
 			relay.Settled(key, ev)
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+}
+
+// opencodeWaitHandler はプラグインが Discord からの回答を待つ long-poll。
+// 回答が来るか 25 秒経つと JSON を返し、プラグインは pending なら張り直す。
+func opencodeWaitHandler(relay *opencodeNoticeRelay) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if relay == nil || !relay.hasSink() {
+			writeOpencodeWaitResult(w, opencodeWaitResult{Status: "unavailable"})
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, opencodeWaitMaxBody)
+		req, err := decodeOpencodeWaitRequest(r.Body)
+		if err != nil {
+			http.Error(w, "opencode wait が不正", http.StatusBadRequest)
+			return
+		}
+		res, ok := relay.Wait(r.Context(), "opencode:"+req.FormID, opencodeWaitChunk)
+		if !ok {
+			return
+		}
+		writeOpencodeWaitResult(w, res)
+	})
+}
+
+func writeOpencodeWaitResult(w http.ResponseWriter, res opencodeWaitResult) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(res)
+}
+
+func decodeOpencodeWaitRequest(body io.Reader) (opencodeWaitRequest, error) {
+	var req opencodeWaitRequest
+	dec := json.NewDecoder(body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return req, err
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return req, errors.New("末尾に余分なデータがある")
+	}
+	if !opencodeFormIDRe.MatchString(req.FormID) {
+		return req, errors.New("form_id が不正")
+	}
+	return req, nil
 }
 
 func decodeOpencodeFormEvent(body io.Reader) (opencodeFormEvent, error) {
@@ -139,7 +234,7 @@ func decodeOpencodeFormEvent(body io.Reader) (opencodeFormEvent, error) {
 		return ev, errors.New("未対応の種別")
 	}
 	switch ev.Phase {
-	case "created", "replied", "cancelled":
+	case "created", "replied", "cancelled", "failed":
 	default:
 		return ev, errors.New("未対応の段階")
 	}
@@ -161,20 +256,43 @@ func opencodeNoticeKind(kind string) string {
 }
 
 func (r *opencodeNoticeRelay) Created(key string, ev opencodeFormEvent) {
-	if r == nil || r.sink == nil {
+	if r == nil {
 		return
 	}
 	kind := opencodeNoticeKind(ev.Kind)
 	fields, order, labels := opencodeNoticeFields(ev, kind)
+	inputs := opencodeNoticeInputs(ev)
+	interactive := opencodeNoticeInteractive(inputs)
 	r.mu.Lock()
+	sink := r.sink
+	if sink == nil {
+		r.mu.Unlock()
+		return
+	}
+	if interactive {
+		activeCount := 0
+		for _, f := range r.forms {
+			if f != nil && f.interactive && f.result == nil {
+				activeCount++
+			}
+		}
+		if activeCount >= opencodeMaxInteractiveForms {
+			interactive = false
+		}
+	}
 	if len(r.forms) >= opencodeMaxActiveForms {
 		r.evictOldestLocked()
 	}
 	r.forms[key] = &opencodeActiveForm{
 		order: order, labels: labels, kind: kind, created: r.now(),
+		interactive: interactive,
+		waiters:     map[chan opencodeWaitResult]struct{}{},
 	}
 	r.mu.Unlock()
-	r.sink.Notify(key, console.Msg{Type: "notice", NoticeKind: kind, NoticeFields: fields})
+	sink.Notify(key, console.Msg{
+		Type: "notice", NoticeKind: kind, NoticeFields: fields,
+		NoticeInteractive: interactive, NoticeInputs: inputs,
+	})
 }
 
 func (r *opencodeNoticeRelay) evictOldestLocked() {
@@ -195,13 +313,20 @@ func (r *opencodeNoticeRelay) evictOldestLocked() {
 }
 
 func (r *opencodeNoticeRelay) Settled(key string, ev opencodeFormEvent) {
-	if r == nil || r.sink == nil {
+	if r == nil {
 		return
 	}
 	r.mu.Lock()
+	sink := r.sink
 	active := r.forms[key]
-	delete(r.forms, key)
+	if active != nil {
+		wakeOpencodeWaitersLocked(active, opencodeWaitResult{Status: "settled"})
+		delete(r.forms, key)
+	}
 	r.mu.Unlock()
+	if sink == nil {
+		return
+	}
 	kind := "form"
 	if active != nil {
 		kind = active.kind
@@ -221,13 +346,131 @@ func (r *opencodeNoticeRelay) Settled(key string, ev opencodeFormEvent) {
 			statusText += ": " + truncateNoticeText(msg, 300)
 		}
 		status = access.Denied
+	case "failed":
+		statusText = "回答を送信できなかった"
+		if msg := normalizeAnswerText(ev.Message); msg != "" {
+			statusText += ": " + truncateNoticeText(msg, 300)
+		}
+		status = access.Denied
 	default:
 		return
 	}
 	statusText = truncateNoticeText(statusText, opencodeMaxStatusRunes)
-	r.sink.NotifySettled(key, console.Msg{
+	sink.NotifySettled(key, console.Msg{
 		Type: "noticesettled", NoticeKind: kind, NoticeStatus: statusText, Status: status,
 	})
+}
+
+// Wait は Discord からの回答 (またはフォームの決着) を timeout まで待つ。
+// ok=false は呼び出し元のリクエストが切断されたことを表す。
+func (r *opencodeNoticeRelay) Wait(ctx context.Context, key string, timeout time.Duration) (opencodeWaitResult, bool) {
+	if r == nil {
+		return opencodeWaitResult{Status: "unavailable"}, true
+	}
+	ch := make(chan opencodeWaitResult, 1)
+	r.mu.Lock()
+	if r.sink == nil {
+		r.mu.Unlock()
+		return opencodeWaitResult{Status: "unavailable"}, true
+	}
+	active := r.forms[key]
+	if active == nil {
+		r.mu.Unlock()
+		return opencodeWaitResult{Status: "settled"}, true
+	}
+	if !active.interactive {
+		r.mu.Unlock()
+		return opencodeWaitResult{Status: "unavailable"}, true
+	}
+	if active.result != nil {
+		res := *active.result
+		r.mu.Unlock()
+		return res, true
+	}
+	if active.waiters == nil {
+		active.waiters = map[chan opencodeWaitResult]struct{}{}
+	}
+	active.waiters[ch] = struct{}{}
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		if active.waiters != nil {
+			delete(active.waiters, ch)
+		}
+		r.mu.Unlock()
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case res := <-ch:
+		return res, true
+	case <-timer.C:
+		return opencodeWaitResult{Status: "pending"}, true
+	case <-ctx.Done():
+		return opencodeWaitResult{}, false
+	}
+}
+
+// ApplyDecision は Discord のモーダルから返ったフォーム回答を待ち手へ配る。
+// 対象のフォームがもう無い (画面側で決着済みなど) 場合は false を返す。
+func (r *opencodeNoticeRelay) ApplyDecision(msg console.Msg) (bool, error) {
+	if msg.Type != opencodeNoticeAnswerDecision {
+		return false, nil
+	}
+	if r == nil {
+		return false, nil
+	}
+	key := strings.TrimSpace(msg.NoticeKey)
+	if key == "" {
+		return false, nil
+	}
+	r.mu.Lock()
+	active := r.forms[key]
+	if active == nil || !active.interactive || active.result != nil {
+		r.mu.Unlock()
+		return false, nil
+	}
+	res := opencodeWaitResult{Status: "answered", Answer: msg.NoticeAnswer}
+	if msg.Status == access.Denied {
+		res = opencodeWaitResult{Status: "cancelled", Message: msg.NoticeStatus}
+	}
+	active.result = &res
+	wakeOpencodeWaitersLocked(active, res)
+	r.mu.Unlock()
+	return true, nil
+}
+
+func wakeOpencodeWaitersLocked(active *opencodeActiveForm, res opencodeWaitResult) {
+	if active == nil {
+		return
+	}
+	for ch := range active.waiters {
+		select {
+		case ch <- res:
+		default:
+		}
+	}
+}
+
+// opencodeDecisionApplier は Bridge からの判断を、フォーム回答なら中継へ、
+// それ以外は従来どおり承認コンソールへ渡す。
+type opencodeDecisionApplier struct {
+	approvals decisionApplier
+	relay     *opencodeNoticeRelay
+}
+
+type decisionApplier interface {
+	ApplyDecision(console.Msg) (bool, error)
+}
+
+func (a opencodeDecisionApplier) ApplyDecision(msg console.Msg) (bool, error) {
+	if msg.Type == opencodeNoticeAnswerDecision {
+		return a.relay.ApplyDecision(msg)
+	}
+	if a.approvals == nil {
+		return false, nil
+	}
+	return a.approvals.ApplyDecision(msg)
 }
 
 func truncateNoticeText(s string, max int) string {
@@ -248,22 +491,7 @@ func opencodeNoticeFields(ev opencodeFormEvent, kind string) ([]console.NoticeFi
 				order = append(order, key)
 			}
 		}
-		label := strings.TrimSpace(f.Title)
-		if label == "" {
-			switch key {
-			case "choice":
-				label = "選択"
-			case "provider":
-				label = "プロバイダー"
-			default:
-				if key != "" {
-					label = key
-				} else {
-					label = fmt.Sprintf("項目 %d", i+1)
-				}
-			}
-		}
-		label = truncateNoticeText(label, 80)
+		label := opencodeFieldLabel(f, i)
 		if key != "" {
 			labels[key] = label
 		}
@@ -331,6 +559,83 @@ func opencodeNoticeFields(ev opencodeFormEvent, kind string) ([]console.NoticeFi
 		})
 	}
 	return fields, order, labels
+}
+
+func opencodeFieldLabel(f opencodeFormField, i int) string {
+	key := strings.TrimSpace(f.Key)
+	label := strings.TrimSpace(f.Title)
+	if label == "" {
+		switch key {
+		case "choice":
+			label = "選択"
+		case "provider":
+			label = "プロバイダー"
+		default:
+			if key != "" {
+				label = key
+			} else {
+				label = fmt.Sprintf("項目 %d", i+1)
+			}
+		}
+	}
+	return truncateNoticeText(label, 80)
+}
+
+func opencodeNoticeInputs(ev opencodeFormEvent) []console.NoticeInput {
+	inputs := make([]console.NoticeInput, 0, len(ev.Fields))
+	for i, f := range ev.Fields {
+		if i >= opencodeMaxNoticeFields {
+			break
+		}
+		key := strings.TrimSpace(f.Key)
+		if key == "" {
+			continue
+		}
+		typ := strings.TrimSpace(f.Type)
+		if typ == "" {
+			typ = "string"
+		}
+		opts := make([]console.NoticeOption, 0, len(f.Options))
+		for j, opt := range f.Options {
+			if j >= opencodeMaxNoticeOptions {
+				break
+			}
+			label := strings.TrimSpace(opt.Label)
+			value := strings.TrimSpace(opt.Value)
+			if value == "" {
+				value = label
+			}
+			if label == "" {
+				label = value
+			}
+			if label == "" && value == "" {
+				continue
+			}
+			opts = append(opts, console.NoticeOption{
+				Label: label, Value: value, Description: strings.TrimSpace(opt.Description),
+			})
+		}
+		inputs = append(inputs, console.NoticeInput{
+			Key: key, Label: opencodeFieldLabel(f, i), Type: typ,
+			Required: f.Required, Custom: f.Custom, Multiple: f.Multiple,
+			Options: opts,
+		})
+	}
+	return inputs
+}
+
+func opencodeNoticeInteractive(inputs []console.NoticeInput) bool {
+	if len(inputs) == 0 || len(inputs) > opencodeMaxModalInputs {
+		return false
+	}
+	for _, in := range inputs {
+		switch in.Type {
+		case "string", "number", "integer", "boolean", "multiselect":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func opencodeAnswerSummary(answer map[string]any, active *opencodeActiveForm) string {

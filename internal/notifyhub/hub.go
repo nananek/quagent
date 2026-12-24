@@ -783,11 +783,21 @@ func (s *Server) handleInteraction(ctx context.Context, in notify.Interaction) {
 			s.handleDecisionButton(ctx, in, reqID, action)
 		case "q":
 			s.handleQuestionButton(ctx, in, reqID)
+		case "f":
+			s.handleNoticeFormButton(ctx, in, reqID)
 		}
 		return
 	}
 	if action == "m" {
-		s.handleModalSubmit(ctx, in, reqID)
+		s.mu.Lock()
+		rec := s.requests[reqID]
+		isNotice := rec != nil && rec.Kind == "notice"
+		s.mu.Unlock()
+		if isNotice {
+			s.handleNoticeModalSubmit(ctx, in, reqID)
+		} else {
+			s.handleModalSubmit(ctx, in, reqID)
+		}
 	}
 }
 

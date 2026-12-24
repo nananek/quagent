@@ -473,11 +473,115 @@ export default Plugin.define({
           // 通知できなくても opencode 本体の動作は止めない。
         }
       }
+      type FormWaitState = {
+        formID: string
+        sessionID: string
+        done: boolean
+        controller?: AbortController
+      }
+      const activeForms = new Map<string, FormWaitState>()
+      const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+      const finishForm = (state: FormWaitState) => {
+        state.done = true
+        state.controller?.abort()
+        if (activeForms.get(state.formID) === state) activeForms.delete(state.formID)
+      }
+      const waitForAnswer = async (state: FormWaitState) => {
+        let attempts = 0
+        while (!state.done) {
+          const controller = new AbortController()
+          state.controller = controller
+          let res: any
+          try {
+            const response = await fetch(eventsURL + "/wait", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Authorization: "Bearer " + eventsToken },
+              body: JSON.stringify({ session_id: state.sessionID, form_id: state.formID }),
+              signal: controller.signal,
+            })
+            if (!response.ok) {
+              finishForm(state)
+              return
+            }
+            res = await response.json()
+            attempts = 0
+          } catch {
+            if (state.done) return
+            attempts++
+            await sleep(Math.min(5000, 1000 * attempts))
+            continue
+          }
+          if (state.done) return
+          const status = typeof res?.status === "string" ? res.status : ""
+          if (status === "pending") continue
+          if (status === "answered") {
+            try {
+              await ctx.session.form.reply({
+                sessionID: state.sessionID,
+                formID: state.formID,
+                answer: res.answer ?? {},
+              })
+            } catch (e: any) {
+              await postEvent({
+                type: "form",
+                phase: "failed",
+                session_id: state.sessionID,
+                form_id: state.formID,
+                message: clipAny(e instanceof Error ? e.message : String(e ?? ""), 300),
+              })
+            }
+            finishForm(state)
+            return
+          }
+          if (status === "cancelled") {
+            try {
+              await ctx.session.form.cancel({
+                sessionID: state.sessionID,
+                formID: state.formID,
+                message: clipAny(res.message, 300),
+              })
+            } catch {}
+            finishForm(state)
+            return
+          }
+          finishForm(state)
+          return
+        }
+      }
+      const handleFormEvent = async (ev: any) => {
+        if (!ev || typeof ev !== "object") return
+        if (ev.type === "form.created") {
+          const payload = formPayload(ev)
+          if (!payload) return
+          await postEvent(payload)
+          const data = ev.data ?? {}
+          const form = data.form ?? {}
+          if (typeof form.id !== "string" || form.id.length === 0) return
+          const state: FormWaitState = {
+            formID: form.id,
+            sessionID: typeof form.sessionID === "string" ? form.sessionID : "",
+            done: false,
+          }
+          const prev = activeForms.get(state.formID)
+          if (prev) finishForm(prev)
+          activeForms.set(state.formID, state)
+          void waitForAnswer(state)
+          return
+        }
+        if (ev.type === "form.replied" || ev.type === "form.cancelled") {
+          const data = ev.data ?? {}
+          if (typeof data.id === "string") {
+            const state = activeForms.get(data.id)
+            if (state) finishForm(state)
+          }
+          const payload = formPayload(ev)
+          if (payload) await postEvent(payload)
+        }
+      }
       void (async () => {
         try {
           for await (const ev of events.subscribe({ types: ["form.created", "form.replied", "form.cancelled"] })) {
-            const payload = formPayload(ev)
-            if (payload) await postEvent(payload)
+            await handleFormEvent(ev)
           }
         } catch {
           // 購読が切れても opencode 本体の動作は止めない。

@@ -86,16 +86,41 @@ type Msg struct {
 	BatchRevision int `json:"batch_revision,omitempty"`
 
 	// 承認不要の通知 (Type "notice" / "noticesettled")。エージェントやツールが
-	// 利用者へ知らせるだけで、判断は求めない。NoticeKind は表示の見出しに使う。
+	// 利用者へ知らせるだけで、原則として判断は求めない。NoticeKind は表示の見出しに使う。
 	NoticeKind   string        `json:"notice_kind,omitempty"`
 	NoticeFields []NoticeField `json:"notice_fields,omitempty"`
 	NoticeStatus string        `json:"notice_status,omitempty"`
+	// 通知に回答ボタンとモーダルを付ける場合の入力仕様と、Discord から返った
+	// 回答 (noticeanswer) を運ぶ。
+	NoticeInteractive bool           `json:"notice_interactive,omitempty"`
+	NoticeInputs      []NoticeInput  `json:"notice_inputs,omitempty"`
+	NoticeKey         string         `json:"notice_key,omitempty"`
+	NoticeAnswer      map[string]any `json:"notice_answer,omitempty"`
 }
 
 // NoticeField は承認不要の通知に並べる 1 項目。Label は見出し、Text は本文。
 type NoticeField struct {
 	Label string `json:"label,omitempty"`
 	Text  string `json:"text,omitempty"`
+}
+
+// NoticeInput は通知の回答フォーム 1 項目の入力仕様。Type は string / number /
+// integer / boolean / multiselect。Key はエージェントへ返す回答のキー。
+type NoticeInput struct {
+	Key      string         `json:"key"`
+	Label    string         `json:"label,omitempty"`
+	Type     string         `json:"type,omitempty"`
+	Required bool           `json:"required,omitempty"`
+	Custom   bool           `json:"custom,omitempty"`
+	Multiple bool           `json:"multiple,omitempty"`
+	Options  []NoticeOption `json:"options,omitempty"`
+}
+
+// NoticeOption は選択肢 1 つ。Value を回答としてエージェントへ返す。
+type NoticeOption struct {
+	Label       string `json:"label,omitempty"`
+	Value       string `json:"value,omitempty"`
+	Description string `json:"description,omitempty"`
 }
 
 // BatchItem はバッチ承認でダウンロードされる 1 つの項目。

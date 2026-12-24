@@ -20,6 +20,9 @@ func TestOpencodePluginHasToolFilter(t *testing.T) {
 		"form.cancelled",
 		"eventsURL",
 		"eventsToken",
+		`eventsURL + "/wait"`,
+		"ctx.session.form.reply",
+		"ctx.session.form.cancel",
 	} {
 		if !strings.Contains(opencodeProxyPlugin, want) {
 			t.Errorf("opencodeProxyPlugin does not contain %q", want)
