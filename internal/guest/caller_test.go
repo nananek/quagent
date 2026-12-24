@@ -219,6 +219,9 @@ func TestIsAllowedCaller_DetachedBackgroundService(t *testing.T) {
 			_ = os.WriteFile(filepath.Join(pDir, "cmdline"), []byte(cmdline), 0o644)
 		}
 	}
+	setExe := func(pid int, target string) {
+		_ = os.Symlink(target, filepath.Join(tmp, fmt.Sprint(pid), "exe"))
+	}
 
 	const (
 		leader = 100
@@ -231,26 +234,44 @@ func TestIsAllowedCaller_DetachedBackgroundService(t *testing.T) {
 
 	// CLI が終了して PID 1 に reparent された opencode の正規サービスは許可する。
 	makeProc(310, "opencode", 1, "/usr/bin/opencode\x00serve\x00--service\x00")
+	setExe(310, "/usr/bin/opencode")
 	if !IsAllowedCaller(tmp, 310, leader) {
 		t.Error("expected detached opencode serve --service to be allowed")
 	}
 
 	// --service の無い opencode は孤立しても許可しない。
 	makeProc(320, "opencode", 1, "/usr/bin/opencode\x00serve\x00")
+	setExe(320, "/usr/bin/opencode")
 	if IsAllowedCaller(tmp, 320, leader) {
 		t.Error("expected detached opencode serve without --service to be denied")
 	}
 
 	// エージェントの子ツールが起動した opencode serve は親が残っているので拒否する。
 	makeProc(330, "opencode", tool, "/usr/bin/opencode\x00serve\x00--service\x00")
+	setExe(330, "/usr/bin/opencode")
 	if IsAllowedCaller(tmp, 330, leader) {
 		t.Error("expected opencode service under tool to be denied")
 	}
 
 	// エージェントでないプロセスは引数が同じでも許可しない。
 	makeProc(340, "curl", 1, "/usr/bin/curl\x00http://127.0.0.1:7070/\x00")
+	setExe(340, "/usr/bin/curl")
 	if IsAllowedCaller(tmp, 340, leader) {
 		t.Error("expected non-agent orphan process to be denied")
+	}
+
+	// comm と引数を偽装しても実行ファイルが opencode 本体でなければ許可しない。
+	makeProc(350, "opencode", 1, "/usr/bin/opencode\x00serve\x00--service\x00")
+	setExe(350, "/tmp/opencode")
+	if IsAllowedCaller(tmp, 350, leader) {
+		t.Error("expected detached process with untrusted executable to be denied")
+	}
+
+	// opencode 以外のエージェント名は実行ファイルが同名でも許可しない。
+	makeProc(360, "claude", 1, "/usr/bin/claude\x00serve\x00--service\x00")
+	setExe(360, "/usr/bin/claude")
+	if IsAllowedCaller(tmp, 360, leader) {
+		t.Error("expected detached non-opencode service to be denied")
 	}
 }
 

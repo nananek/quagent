@@ -237,13 +237,31 @@ func isShellProcess(comm string) bool {
 	return comm == "bash" || comm == "sh" || comm == "entrypoint.sh" || strings.HasSuffix(comm, ".sh")
 }
 
+// isTrustedAgentServiceExecutable はカーネルが示す実行ファイルのパスが
+// 正規インストール先の opencode 本体かを判定する。
+// /proc/<pid>/comm と cmdline はプロセス自身が書き換えられるため、判定に使わない。
+func isTrustedAgentServiceExecutable(exe, comm string) bool {
+	if comm != "opencode" {
+		return false
+	}
+	switch exe {
+	case "/usr/bin/opencode", "/usr/local/bin/opencode":
+		return true
+	}
+	return false
+}
+
 // isAgentBackgroundService はエージェント本体が起動する常駐サービス
 // (opencode serve --service 等) かを判定する。
 // opencode は TUI/CLI とは別にバックグラウンドサービスを常駐させる。CLI が終了すると
 // サービスは PID 1 に reparent されるため、親子関係だけでは正規のサービスを判別できない。
-// 実行ファイル名と引数からサービス起動かを確認する。
+// 実行ファイルの実体と引数からサービス起動かを確認する。
 func isAgentBackgroundService(dir string, pid int, comm string) bool {
 	if !isAgentProcess(comm) {
+		return false
+	}
+	exe, err := ProcessExe(dir, pid)
+	if err != nil || !isTrustedAgentServiceExecutable(exe, comm) {
 		return false
 	}
 	args, err := ProcessCmdline(dir, pid)
