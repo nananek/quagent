@@ -279,7 +279,7 @@ func TestOpencodeEntrypoint(t *testing.T) {
 	if !ok {
 		t.Fatal("agents[opencode] not found")
 	}
-	if !strings.Contains(spec.entrypoint, "opencode --standalone --auto /work") {
-		t.Errorf("entrypoint does not contain '--standalone --auto /work': %q", spec.entrypoint)
+	if !strings.Contains(spec.entrypoint, "opencode --auto /work") {
+		t.Errorf("entrypoint does not contain '--auto /work': %q", spec.entrypoint)
 	}
 }
