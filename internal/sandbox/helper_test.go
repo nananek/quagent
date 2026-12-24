@@ -38,6 +38,8 @@ func TestSandboxHelper(t *testing.T) {
 		os.Exit(0) // exec に成功すれば戻らない
 	case "landlock":
 		checkLandlock()
+	case "landlock-readwrite":
+		checkLandlockReadWrite()
 	case "landlock-missing":
 		checkLandlockMissing("")
 	case "landlock-mixed":
@@ -200,6 +202,48 @@ func checkLandlock() {
 	os.Exit(0)
 }
 
+func checkLandlockReadWrite() {
+	base := os.Getenv("QUAGENT_LANDLOCK_BASE")
+	ro := filepath.Join(base, "ro")
+	rw := filepath.Join(base, "rw")
+	secret := filepath.Join(base, "secret")
+	mustMkdir(ro)
+	mustMkdir(rw)
+	mustMkdir(secret)
+	mustWrite(filepath.Join(ro, "ok.txt"), "ro-ok")
+	mustWrite(filepath.Join(secret, "secret.txt"), "secret")
+
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+		fmt.Fprintln(os.Stderr, "Prctl:", err)
+		os.Exit(2)
+	}
+	if err := ApplyLandlockReadWrite([]string{ro, rw}, []string{rw}); err != nil {
+		fmt.Fprintln(os.Stderr, "ApplyLandlockReadWrite:", err)
+		os.Exit(2)
+	}
+	if b, err := os.ReadFile(filepath.Join(ro, "ok.txt")); err != nil || string(b) != "ro-ok" {
+		fmt.Fprintln(os.Stderr, "read-only path not readable:", err)
+		os.Exit(3)
+	}
+	if _, err := os.ReadFile(filepath.Join(secret, "secret.txt")); err == nil {
+		fmt.Fprintln(os.Stderr, "secret path was readable")
+		os.Exit(4)
+	}
+	if err := os.WriteFile(filepath.Join(rw, "new.txt"), []byte("x"), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, "rw path not writable:", err)
+		os.Exit(5)
+	}
+	if err := os.WriteFile(filepath.Join(ro, "new.txt"), []byte("x"), 0o644); err == nil {
+		fmt.Fprintln(os.Stderr, "ro path was writable")
+		os.Exit(6)
+	}
+	if err := os.WriteFile(filepath.Join(secret, "new.txt"), []byte("x"), 0o644); err == nil {
+		fmt.Fprintln(os.Stderr, "secret path was writable")
+		os.Exit(7)
+	}
+	os.Exit(0)
+}
+
 func mustMkdir(dir string) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -240,6 +284,14 @@ func TestLandlockConfinesWrites(t *testing.T) {
 	skipIfNoLandlock(t)
 	runHelper(t, map[string]string{
 		"QUAGENT_SANDBOX_HELPER": "landlock",
+		"QUAGENT_LANDLOCK_BASE":  t.TempDir(),
+	})
+}
+
+func TestLandlockReadWriteConfinesReadsAndWrites(t *testing.T) {
+	skipIfNoLandlock(t)
+	runHelper(t, map[string]string{
+		"QUAGENT_SANDBOX_HELPER": "landlock-readwrite",
 		"QUAGENT_LANDLOCK_BASE":  t.TempDir(),
 	})
 }

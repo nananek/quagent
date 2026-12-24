@@ -173,6 +173,13 @@ func dockerWriteFiles(seccompJSON, daemonJSON []byte) string {
 		daemonPath, indentBlock(string(daemonJSON), "      "))
 }
 
+// subboxLauncherWriteFile は opencode の shell / terminal ツールが使う subbox の入口を置く。
+func subboxLauncherWriteFile() string {
+	return writeFileItem("/usr/local/bin/quagent-subbox-shell", "0755", `#!/bin/sh
+exec /usr/local/bin/quagent-guest __subbox -- /bin/bash "$@"
+`)
+}
+
 // subboxWrapperFiles はエージェントの子孫プロセスから機密設定を不可視化する bash/sh ラッパーを置く write_files の断片。
 func subboxWrapperFiles() string {
 	bashWrapper := `#!/bin/bash
@@ -747,7 +754,8 @@ func run(o runOpts) error {
 	}
 
 	// /usr/local/bin/quagent ラッパーは常に置く (remote へ切り替えたときにも使う)。
-	rootFiles := cliWrapperWriteFile()
+	// subbox の入口も常に置き、sandbox が無効なら __subbox がそのままコマンドを起動する。
+	rootFiles := cliWrapperWriteFile() + "\n" + subboxLauncherWriteFile()
 	remoteCmd := ""
 	sshOffCmd := maskCmd(sshUnits())
 	if remoteLogin {

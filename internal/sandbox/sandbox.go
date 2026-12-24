@@ -34,8 +34,23 @@ const LauncherCommandSubbox = "__subbox"
 // .ssh は不可視化の対象に含めない (VM 内にはホスト側の SSH 秘密鍵は持ち込まれない)。
 var SensitiveAgentConfigPaths = []string{
 	".config/opencode",
+	".local/state/opencode",
+	".local/share/opencode",
+	".cache/opencode",
 	".claude",
 	".claude.json",
+	".gemini",
+	".codex",
+	".config/quagent",
+}
+
+// sensitiveAgentConfigDirs は上のうちディレクトリとして存在する想定のもの。
+var sensitiveAgentConfigDirs = []string{
+	".config/opencode",
+	".local/state/opencode",
+	".local/share/opencode",
+	".cache/opencode",
+	".claude",
 	".gemini",
 	".codex",
 	".config/quagent",
@@ -151,7 +166,8 @@ var strictDeny = []string{
 	"mount", "umount2", "pivot_root", "chroot",
 	"setns", "unshare",
 	"acct", "quotactl", "lookup_dcookie",
-	"perf_event_open", "process_vm_readv", "process_vm_writev",
+	"perf_event_open", "process_vm_readv", "process_vm_writev", "process_madvise",
+	"pidfd_getfd",
 	"io_uring_setup", "io_uring_enter", "io_uring_register",
 	"mount_setattr", "move_mount", "fsopen", "fsconfig", "fsmount", "open_tree",
 }
@@ -170,6 +186,29 @@ func (p *Policy) DenyNames() []string {
 }
 
 func (p *Policy) denyNames() []string { return p.DenyNames() }
+
+// SubboxDenyNames は subbox の子プロセスに拒否する syscall 名を返す。subbox は
+// 一度かけたマスクや名前空間を外せないよう、mode に関係なく strict 相当を足す。
+func (p *Policy) SubboxDenyNames() []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(names []string) {
+		for _, n := range names {
+			if !seen[n] {
+				seen[n] = true
+				out = append(out, n)
+			}
+		}
+	}
+	add(p.DenyNames())
+	add(strictDeny)
+	return out
+}
+
+// SubboxDenyNumbers は SubboxDenyNames の syscall 番号を返す。
+func (p *Policy) SubboxDenyNumbers() ([]int, error) {
+	return SyscallNumbers(p.SubboxDenyNames())
+}
 
 // DenyNumbers は拒否する syscall 番号を返す。未知の名前はエラー (書いた方針を
 // 黙って無視しない)。
@@ -211,6 +250,8 @@ var syscallNumbers = map[string]int{
 	"perf_event_open":   unix.SYS_PERF_EVENT_OPEN,
 	"process_vm_readv":  unix.SYS_PROCESS_VM_READV,
 	"process_vm_writev": unix.SYS_PROCESS_VM_WRITEV,
+	"process_madvise":   unix.SYS_PROCESS_MADVISE,
+	"pidfd_getfd":       unix.SYS_PIDFD_GETFD,
 	"io_uring_setup":    unix.SYS_IO_URING_SETUP,
 	"io_uring_enter":    unix.SYS_IO_URING_ENTER,
 	"io_uring_register": unix.SYS_IO_URING_REGISTER,

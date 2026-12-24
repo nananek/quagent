@@ -40,8 +40,6 @@ func TestRunSubbox_Empty(t *testing.T) {
 }
 
 func TestRunSubboxWith_InvalidPolicy(t *testing.T) {
-	// Inside NS mode
-	t.Setenv("QUAGENT_SUBBOX_NS", "1")
 	dir := t.TempDir()
 	badJSON := filepath.Join(dir, "bad.json")
 	if err := os.WriteFile(badJSON, []byte("{invalid json"), 0644); err != nil {
@@ -55,43 +53,135 @@ func TestRunSubboxWith_InvalidPolicy(t *testing.T) {
 }
 
 func TestRunSubboxWith_CommandNotFound(t *testing.T) {
-	t.Setenv("QUAGENT_SUBBOX_NS", "1")
 	dir := t.TempDir()
-	emptyJSON := filepath.Join(dir, "policy.json")
-	if err := os.WriteFile(emptyJSON, []byte("{}"), 0644); err != nil {
+	disabledJSON := filepath.Join(dir, "policy.json")
+	if err := os.WriteFile(disabledJSON, []byte(`{"enabled":false}`), 0644); err != nil {
 		t.Fatal(err)
 	}
 
-	err := RunSubboxWith([]string{"nonexistent_command_123456789"}, emptyJSON)
+	err := RunSubboxWith([]string{"nonexistent_command_123456789"}, disabledJSON)
 	if err == nil {
 		t.Fatalf("expected error for non-existent command")
 	}
 }
 
-func TestRunSubboxWith_ExecInsideNS(t *testing.T) {
-	if os.Getenv("TEST_SUBBOX_EXEC_HELPER") == "1" {
-		t.Setenv("QUAGENT_SUBBOX_NS", "1")
-		policyFile := os.Getenv("TEST_POLICY_FILE")
-		if err := RunSubboxWith([]string{"echo", "subbox_ok"}, policyFile); err != nil {
-			os.Exit(2)
+func TestSensitiveMaskTargets_IncludesXDGAndOpenCodeDB(t *testing.T) {
+	home := "/srv/agent-home"
+	env := []string{
+		"HOME=" + home,
+		"XDG_STATE_HOME=/custom/state",
+		"XDG_DATA_HOME=/custom/data",
+		"XDG_CONFIG_HOME=/custom/config",
+		"XDG_CACHE_HOME=/custom/cache",
+		"OPENCODE_DB=/custom/db/secret.db",
+		"OPENCODE_CONFIG=/custom/opencode.json",
+		"OPENCODE_CONFIG_DIR=/custom/cfgdir",
+	}
+	targets := SensitiveMaskTargets(home, env)
+	want := []string{
+		"/custom/state/opencode",
+		"/custom/data/opencode",
+		"/custom/config/opencode",
+		"/custom/cache/opencode",
+		"/custom/db/secret.db",
+		"/custom/db/secret.db-wal",
+		"/custom/db/secret.db-shm",
+		"/custom/opencode.json",
+		"/custom/cfgdir",
+		home + "/.local/state/opencode",
+		home + "/.local/share/opencode",
+		home + "/.config/opencode",
+		home + "/.cache/opencode",
+		home + "/.config/quagent",
+		home + "/.claude",
+		home + "/.gemini",
+		home + "/.codex",
+		home + "/.claude.json",
+	}
+	seen := map[string]bool{}
+	for _, tgt := range targets {
+		seen[tgt.Path] = true
+	}
+	for _, p := range want {
+		if !seen[p] {
+			t.Errorf("mask target %q is missing (got %+v)", p, targets)
 		}
-		os.Exit(0)
 	}
-
-	dir := t.TempDir()
-	policyFile := filepath.Join(dir, "policy.json")
-	p := Default()
-	b, _ := p.JSON()
-	_ = os.WriteFile(policyFile, b, 0644)
-
-	cmd := exec.Command(os.Args[0], "-test.run=^TestRunSubboxWith_ExecInsideNS$")
-	cmd.Env = append(os.Environ(), "TEST_SUBBOX_EXEC_HELPER=1", "TEST_POLICY_FILE="+policyFile)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("helper failed: %v: %s", err, out)
+	for _, tgt := range targets {
+		if strings.Contains(tgt.Path, ".ssh") {
+			t.Errorf(".ssh must not be masked: %+v", targets)
+		}
 	}
-	if !strings.Contains(string(out), "subbox_ok") {
-		t.Fatalf("expected subbox_ok in output: %s", out)
+}
+
+func TestSensitiveMaskTargets_DedupesNested(t *testing.T) {
+	home := "/srv/agent-home"
+	env := []string{
+		"HOME=" + home,
+		"OPENCODE_DB=" + home + "/.local/state/opencode/opencode.db",
+	}
+	targets := SensitiveMaskTargets(home, env)
+	for _, tgt := range targets {
+		if strings.HasSuffix(tgt.Path, "opencode.db") {
+			t.Errorf("DB under already masked directory should be dropped: %+v", targets)
+		}
+	}
+}
+
+func TestSubboxEnv_AllowlistAndNoSecrets(t *testing.T) {
+	env := []string{
+		"HOME=/srv/agent-home",
+		"PATH=/usr/local/bin:/usr/bin:/bin",
+		"OPENCODE_PASSWORD=secret",
+		"OPENCODE_CONFIG_CONTENT=secret",
+		"ANTHROPIC_API_KEY=secret",
+		"XDG_STATE_HOME=/evil/state",
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus",
+		"GOPROXY=http://127.0.0.1:51337/go,direct",
+		"NODE_EXTRA_CA_CERTS=/etc/ssl/test.crt",
+		"XDG_RUNTIME_DIR=/run/user/1000",
+		"USER=agent",
+		"LANG=en_US.UTF-8",
+	}
+	got := envMap(subboxEnv(env, "/srv/agent-home", "/run/user/1000"))
+	for _, secret := range []string{"OPENCODE_PASSWORD", "OPENCODE_CONFIG_CONTENT", "ANTHROPIC_API_KEY", "DBUS_SESSION_BUS_ADDRESS"} {
+		if _, ok := got[secret]; ok {
+			t.Errorf("secret env %s must not be inherited", secret)
+		}
+	}
+	for k, want := range map[string]string{
+		"PATH":                  "/usr/local/bin:/usr/bin:/bin",
+		"GOPROXY":               "http://127.0.0.1:51337/go,direct",
+		"NODE_EXTRA_CA_CERTS":   "/etc/ssl/test.crt",
+		"SHELL":                 "/bin/bash",
+		"XDG_RUNTIME_DIR":       "/run/user/1000",
+		"HOME":                  "/srv/agent-home",
+		"QUAGENT_SUBBOX_ACTIVE": "1",
+	} {
+		if got[k] != want {
+			t.Errorf("%s = %q, want %q", k, got[k], want)
+		}
+	}
+	if got["XDG_STATE_HOME"] == "/evil/state" {
+		t.Errorf("XDG_STATE_HOME override must not be inherited into subbox env")
+	}
+	if !strings.Contains(got["XDG_STATE_HOME"], "quagent-subbox") {
+		t.Errorf("XDG_STATE_HOME should point to a subbox-private directory: %q", got["XDG_STATE_HOME"])
+	}
+}
+
+func TestSubboxLandlockPaths_DoesNotAllowBroadHome(t *testing.T) {
+	home := "/srv/agent-home"
+	read, write := subboxLandlockPaths(home, "/run/user/1000")
+	for _, p := range append(append([]string{}, read...), write...) {
+		if p == home {
+			t.Errorf("home itself must not be in the allowlist: %+v", p)
+		}
+		for _, secret := range []string{".local/state/opencode", ".local/share/opencode", ".config/opencode", ".claude"} {
+			if strings.HasPrefix(p, filepath.Join(home, secret)) {
+				t.Errorf("sensitive path %q must not be writable/readable via allowlist", p)
+			}
+		}
 	}
 }
 
@@ -177,5 +267,105 @@ func TestSensitiveAgentConfigPaths_ExcludesSSH(t *testing.T) {
 		if p == ".ssh" {
 			t.Errorf("SensitiveAgentConfigPaths に .ssh を含めてはならない (コミット署名用の捨て鍵 quagent-mark にアクセスできなくなる)")
 		}
+	}
+}
+
+func TestSubboxNamespaceHelper(t *testing.T) {
+	if os.Getenv("QUAGENT_TEST_SUBBOX_NS_HELPER") != "1" {
+		t.Skip("サブプロセス専用")
+	}
+	policy := os.Getenv("TEST_SUBBOX_POLICY")
+	script := os.Getenv("TEST_SUBBOX_SCRIPT")
+	if err := RunSubboxWith([]string{"--", "/bin/sh", "-c", script}, policy); err != nil {
+		fmt.Fprintln(os.Stderr, "RunSubboxWith:", err)
+		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+			os.Exit(exitSkipMountUnsupported)
+		}
+		os.Exit(2)
+	}
+	os.Exit(0)
+}
+
+func TestSubboxMasksSecretsAndEnvironment(t *testing.T) {
+	home := t.TempDir()
+	runtimeDir := filepath.Join(home, "run")
+	writeFile := func(path, data string, mode os.FileMode) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(filepath.Join(home, ".local/state/opencode/service.json"), `{"password":"secret"}`, 0o600)
+	writeFile(filepath.Join(home, ".local/share/opencode/opencode.db"), "secret-db", 0o600)
+	writeFile(filepath.Join(home, ".config/opencode/service.json"), "secret-config", 0o600)
+	writeFile(filepath.Join(home, ".claude/token"), "secret-claude", 0o600)
+	writeFile(filepath.Join(home, ".ssh/quagent-mark"), "allowed-signing-key", 0o600)
+	writeFile(filepath.Join(home, "xdg-state/opencode/service.json"), "secret-xdg", 0o600)
+	writeFile(filepath.Join(home, "custom/opencode.db"), "secret-custom-db", 0o600)
+	writeFile(filepath.Join(runtimeDir, "bus"), "secret-bus", 0o660)
+
+	dir := t.TempDir()
+	policyFile := filepath.Join(dir, "policy.json")
+	b, _ := Default().JSON()
+	if err := os.WriteFile(policyFile, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 親側の PID は新しい PID 名前空間からは見えない。
+	script := `
+set -e
+if [ -s "$HOME/.local/state/opencode/service.json" ]; then echo leaked-state; exit 10; fi
+if [ -s "$HOME/.local/share/opencode/opencode.db" ]; then echo leaked-db; exit 11; fi
+if [ -s "$HOME/.config/opencode/service.json" ]; then echo leaked-config; exit 12; fi
+if [ -s "$HOME/.claude/token" ]; then echo leaked-claude; exit 13; fi
+if [ -s "$HOME/xdg-state/opencode/service.json" ]; then echo leaked-xdg; exit 14; fi
+if [ -s "$HOME/custom/opencode.db" ]; then echo leaked-db-env; exit 15; fi
+if [ -n "${OPENCODE_PASSWORD+x}" ]; then echo leaked-env; exit 16; fi
+if [ -s "$HOME/run/bus" ]; then echo leaked-bus; exit 17; fi
+if [ ! -r "$HOME/.ssh/quagent-mark" ]; then echo missing-key; exit 18; fi
+if [ "$(cat "$HOME/.ssh/quagent-mark")" != "allowed-signing-key" ]; then echo bad-key; exit 19; fi
+if [ -e "/proc/PARENT_PID_PLACEHOLDER" ]; then echo leaked-proc; exit 20; fi
+echo subbox-ok
+`
+	script = strings.ReplaceAll(script, "PARENT_PID_PLACEHOLDER", fmt.Sprint(os.Getpid()))
+	cmd := exec.Command(os.Args[0], "-test.run=^TestSubboxNamespaceHelper$")
+	cmd.Env = append(os.Environ(),
+		"QUAGENT_TEST_SUBBOX_NS_HELPER=1",
+		"QUAGENT_SUBBOX_NS=1",
+		"QUAGENT_SUBBOX_NEW_NS=1",
+		"QUAGENT_SUBBOX_HOME="+home,
+		"QUAGENT_SUBBOX_RUNTIME_DIR="+runtimeDir,
+		"TEST_SUBBOX_POLICY="+policyFile,
+		"TEST_SUBBOX_SCRIPT="+script,
+		"HOME="+home,
+		"XDG_RUNTIME_DIR="+runtimeDir,
+		"XDG_STATE_HOME="+filepath.Join(home, "xdg-state"),
+		"OPENCODE_DB="+filepath.Join(home, "custom/opencode.db"),
+		"OPENCODE_PASSWORD=super-secret",
+	)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags: syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWPID,
+		UidMappings: []syscall.SysProcIDMap{
+			{ContainerID: 0, HostID: os.Getuid(), Size: 1},
+		},
+		GidMappings: []syscall.SysProcIDMap{
+			{ContainerID: 0, HostID: os.Getgid(), Size: 1},
+		},
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == exitSkipMountUnsupported {
+			t.Skipf("unprivileged namespaces or proc mount not permitted in this environment: %s", strings.TrimSpace(string(out)))
+		}
+		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+			t.Skipf("unprivileged namespaces not permitted: %v", err)
+		}
+		t.Fatalf("subbox helper failed: %v: %s", err, out)
+	}
+	if !strings.Contains(string(out), "subbox-ok") {
+		t.Fatalf("unexpected output: %s", out)
 	}
 }
