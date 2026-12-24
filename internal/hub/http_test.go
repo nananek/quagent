@@ -204,33 +204,37 @@ func TestThemeAssets(t *testing.T) {
 		t.Error("共通レイアウトが theme.js を読み込んでいない")
 	}
 
-	css := readAsset(t, "assets/app.css")
+	css := readAsset(t, "assets/theme.css")
 	if !strings.Contains(css, "prefers-color-scheme: light") {
-		t.Error("app.css にシステム追従 (prefers-color-scheme: light) が無い")
+		t.Error("theme.css にシステム追従 (prefers-color-scheme: light) が無い")
 	}
 	if !strings.Contains(css, `:root[data-theme="light"]`) {
-		t.Error("app.css に明示ライトテーマ (data-theme=\"light\") が無い")
+		t.Error("theme.css に明示ライトテーマ (data-theme=\"light\") が無い")
 	}
 	// Shirasagi 配色の代表色 (背景・本文・カーソル・アクセント) が入っていること。
 	for _, c := range []string{"#f9f8f5", "#243a58", "#9d3e68", "#31547f"} {
 		if !strings.Contains(css, c) {
-			t.Errorf("app.css のライト配色に %s が無い", c)
+			t.Errorf("theme.css のライト配色に %s が無い", c)
 		}
 	}
 
 	themeJS := readAsset(t, "assets/theme.js")
-	for _, want := range []string{`"auto"`, `"light"`, `"dark"`, "quagentTheme"} {
+	for _, want := range []string{`"auto"`, `"light"`, `"dark"`, "quagentTheme", "THEME_UI"} {
 		if !strings.Contains(themeJS, want) {
 			t.Errorf("theme.js に %s が無い", want)
 		}
 	}
 
 	// 端末 (xterm.js) のライト配色が CSS と同じ値で定義されていること。
-	appJS := readAsset(t, "assets/app.js")
-	for _, want := range []string{"brightWhite", "#9d3e68", "selectionBackground", "TERM_THEMES"} {
-		if !strings.Contains(appJS, want) {
-			t.Errorf("app.js の端末テーマに %s が無い", want)
+	termThemes := readAsset(t, "assets/theme-data.js")
+	for _, want := range []string{"brightWhite", "#9d3e68", "selectionBackground", "quagentTermThemes"} {
+		if !strings.Contains(termThemes, want) {
+			t.Errorf("theme-data.js の端末テーマに %s が無い", want)
 		}
+	}
+	appJS := readAsset(t, "assets/app.js")
+	if !strings.Contains(appJS, "window.quagentTermThemes") {
+		t.Error("app.js が window.quagentTermThemes を参照していない")
 	}
 }
 

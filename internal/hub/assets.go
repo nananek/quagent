@@ -5,6 +5,8 @@ import (
 	"html/template"
 )
 
+//go:generate go run ../theme/cmd/themegen -out assets
+
 //go:embed assets
 var assetsFS embed.FS
 
