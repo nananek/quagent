@@ -278,6 +278,9 @@ func TestSubboxNamespaceHelper(t *testing.T) {
 	script := os.Getenv("TEST_SUBBOX_SCRIPT")
 	if err := RunSubboxWith([]string{"--", "/bin/sh", "-c", script}, policy); err != nil {
 		fmt.Fprintln(os.Stderr, "RunSubboxWith:", err)
+		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+			os.Exit(exitSkipMountUnsupported)
+		}
 		os.Exit(2)
 	}
 	os.Exit(0)
@@ -353,12 +356,12 @@ echo subbox-ok
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == exitSkipMountUnsupported {
+			t.Skipf("unprivileged namespaces or proc mount not permitted in this environment: %s", strings.TrimSpace(string(out)))
+		}
 		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
 			t.Skipf("unprivileged namespaces not permitted: %v", err)
-		}
-		if strings.Contains(string(out), "proc をマウントし直せない") &&
-			strings.Contains(string(out), "operation not permitted") {
-			t.Skipf("unprivileged proc mount is not permitted in this environment: %s", strings.TrimSpace(string(out)))
 		}
 		t.Fatalf("subbox helper failed: %v: %s", err, out)
 	}
