@@ -236,7 +236,11 @@ func buildOpencodeConfig(cfg *config.Config, providers []string, token string) m
 		"providers":  provV2,
 		"plugins": []any{map[string]any{
 			"package": opencodePluginDir,
-			"options": map[string]any{"baseURLs": baseURLs},
+			"options": map[string]any{
+				"baseURLs":    baseURLs,
+				"eventsURL":   hostsvc.GuestOrigin() + opencodeEventsPath,
+				"eventsToken": token,
+			},
 		}},
 		"mcp": map[string]any{
 			"quagent": map[string]any{"type": "remote", "url": guestMCPURL(), "enabled": true, "oauth": false,

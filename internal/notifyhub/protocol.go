@@ -172,6 +172,8 @@ func settledKind(t string) string {
 		return "mcplaunchsettled"
 	case "mcpterminate":
 		return "mcpterminatesettled"
+	case "notice":
+		return "noticesettled"
 	}
 	return ""
 }

@@ -167,6 +167,8 @@ func pendingKindFromSettled(t string) string {
 		return "mcplaunch"
 	case "mcpterminatesettled":
 		return "mcpterminate"
+	case "noticesettled":
+		return "notice"
 	}
 	return ""
 }
@@ -187,6 +189,83 @@ func (b *Bridge) Observe(msg console.Msg) {
 	case "request", "relaxrequest", "clip", "prrequest", "dockerrequest", "batchrequest", "mcplaunch", "mcpterminate":
 		b.observePending(msg)
 	}
+}
+
+// Notify は承認を求めない一方向の通知を discord-hub へ送る。key は同じ通知の
+// 更新・決着で共通に使う (run 内で一意)。msg.Type は "notice" を渡す。
+func (b *Bridge) Notify(key string, msg console.Msg) {
+	if b == nil {
+		return
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return
+	}
+	select {
+	case <-b.ctx.Done():
+		return
+	default:
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if st := b.states[key]; st != nil {
+		if st.settled {
+			return
+		}
+		if !reflect.DeepEqual(st.msg, msg) {
+			st.msg = msg
+			st.changeSeq++
+			st.dirty = true
+			b.signal()
+		}
+		return
+	}
+	pendingCount := 0
+	for _, st := range b.states {
+		if !st.settled {
+			pendingCount++
+		}
+	}
+	if pendingCount >= bridgeMaxStates {
+		b.logf("Discord 通知の同時待ちが上限に達したので送らない: " + key)
+		return
+	}
+	b.states[key] = &approvalState{
+		key: key, kind: "notice", msg: msg,
+		dirty: true, changeSeq: 1,
+	}
+	b.signal()
+}
+
+// NotifySettled は Notify で送った通知を決着・更新する。既に決着済みなら
+// 最新の結果で上書きする (discord-hub が編集できるあいだは反映させる)。
+func (b *Bridge) NotifySettled(key string, settle console.Msg) {
+	if b == nil {
+		return
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return
+	}
+	select {
+	case <-b.ctx.Done():
+		return
+	default:
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	st := b.states[key]
+	if st == nil {
+		return
+	}
+	if st.settled && reflect.DeepEqual(st.settleMsg, settle) {
+		return
+	}
+	st.settled = true
+	st.settleMsg = settle
+	st.changeSeq++
+	st.dirty = true
+	b.signal()
 }
 
 func (b *Bridge) observePending(msg console.Msg) {

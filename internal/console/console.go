@@ -84,6 +84,18 @@ type Msg struct {
 	// BatchRevision は表示中の項目一覧の版。合流で内容が変わるたびに増える。
 	// 判断は自分が見た版を返し、サーバーは版が一致しない判断を拒否する。
 	BatchRevision int `json:"batch_revision,omitempty"`
+
+	// 承認不要の通知 (Type "notice" / "noticesettled")。エージェントやツールが
+	// 利用者へ知らせるだけで、判断は求めない。NoticeKind は表示の見出しに使う。
+	NoticeKind   string        `json:"notice_kind,omitempty"`
+	NoticeFields []NoticeField `json:"notice_fields,omitempty"`
+	NoticeStatus string        `json:"notice_status,omitempty"`
+}
+
+// NoticeField は承認不要の通知に並べる 1 項目。Label は見出し、Text は本文。
+type NoticeField struct {
+	Label string `json:"label,omitempty"`
+	Text  string `json:"text,omitempty"`
 }
 
 // BatchItem はバッチ承認でダウンロードされる 1 つの項目。

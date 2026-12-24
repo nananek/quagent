@@ -942,6 +942,7 @@ runcmd:
 	}
 	defer con.Close()
 	con.SetNotifyCommand(cfg.NotifyCommand)
+	var opencodeRelay *opencodeNoticeRelay
 	if cfg.Discord != nil && cfg.Discord.Configured() {
 		// Bot トークンと Gateway 接続は discord-hub だけが持つ。run は
 		// Unix domain socket で hub に登録し、承認依頼だけを送る。
@@ -956,6 +957,7 @@ runcmd:
 		}, con, func(s string) { logf("%s", s) })
 		con.SetApprovalObserver(bridge)
 		defer bridge.Close()
+		opencodeRelay = newOpencodeNoticeRelay(bridge)
 		logf("Discord 承認: 有効 (hub 経由 socket=%s, channel=%s, api=%s)",
 			paths.DiscordHubSocket(), cfg.Discord.ChannelIDResolved(), cfg.Discord.BaseURLResolved())
 	}
@@ -1074,6 +1076,7 @@ runcmd:
 	}
 	svc.Mux.Handle(control.Prefix+"/", control.Handler(mgr, publisher, con.Log, toolRegistry))
 	svc.Mux.Handle(mcpsrv.Path, mcpsrv.Handler(mgr, publisher, con.Log, toolRegistry))
+	svc.Mux.Handle(opencodeEventsPath, opencodeEventsHandler(opencodeRelay))
 
 	// 待機中の Ctrl-C でも後始末を通す。対話中の入力は tmux の端末が受けるので届かない。
 	sigs := make(chan os.Signal, 1)

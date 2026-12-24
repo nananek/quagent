@@ -260,6 +260,12 @@ func TestBuildOpencodeConfig(t *testing.T) {
 			t.Errorf("plugins[0].options.baseURLs[%q] = %v, want %v", id, gotURLs[id], wantURL)
 		}
 	}
+	if got, want := options["eventsURL"], "http://quagent.host:7070"+opencodeEventsPath; got != want {
+		t.Errorf("plugins[0].options.eventsURL = %v, want %v", got, want)
+	}
+	if got := options["eventsToken"]; got != token {
+		t.Errorf("plugins[0].options.eventsToken = %v, want %v", got, token)
+	}
 }
 
 func TestOpencodeProxyPlugin(t *testing.T) {
