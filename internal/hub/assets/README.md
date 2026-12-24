@@ -5,7 +5,8 @@
 (`internal/hub/assets.go` の `//go:embed`)。`theme.js` は描画前にテーマを確定するための
 自前スクリプトです (CSP でインライン script を使えないため外部ファイルにしています)。
 `passkey.js` は WebAuthn の challenge / credential id の base64url 変換と応答の
-組み立てをログイン (`login.js`) とパスキー管理 (`app.js`) で共有します。`login.js` は
+組み立てをログイン (`login.js`) とパスキー管理 (`app.js`) で共有します。`images.js` は
+ベースイメージ管理画面 (`images.html`) の一覧・更新・削除を扱います。`login.js` は
 ログイン画面のパスワードログインとパスキーログインを、`app.js` は設定画面の
 パスキーセクション (一覧・登録・名前変更・削除)、構造化されたセッション操作画面
 (`session_detail.html`) の端末・承認パネル・終了操作、起動ログ画面 (`startup.html`) の

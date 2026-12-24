@@ -348,6 +348,7 @@ var assetContentType = map[string]string{
 	"mcp-tokens.js": "text/javascript; charset=utf-8",
 	"approvals.js":  "text/javascript; charset=utf-8",
 	"resources.js":  "text/javascript; charset=utf-8",
+	"images.js":     "text/javascript; charset=utf-8",
 	"theme.js":      "text/javascript; charset=utf-8",
 	"xterm.js":      "text/javascript; charset=utf-8",
 	"xterm.css":     "text/css; charset=utf-8",

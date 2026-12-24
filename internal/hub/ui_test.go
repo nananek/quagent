@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bufio"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -336,6 +337,143 @@ func TestStartupPageOldRunWithoutLog(t *testing.T) {
 	}
 	if code, _, _ := getWithCookie(t, http.MethodGet, ts.URL+"/api/startup/", opTok); code != http.StatusNotFound {
 		t.Errorf("ID の無い起動ログ API = %d, want 404", code)
+	}
+}
+
+// TestStartupLogSSEStreamsUpdates は起動ログが SSE で初期状態・追記・完了を
+// 順に流し、terminal 状態を送ったら閉じることを確かめる。
+func TestStartupLogSSEStreamsUpdates(t *testing.T) {
+	s := newTestServer()
+	s.BeginStartupLog("launch-sse", "repo")
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+
+	// 未認証は開けない。
+	if status, _, _ := getWithCookie(t, http.MethodGet, ts.URL+"/api/startup/launch-sse/events", ""); status != http.StatusUnauthorized {
+		t.Errorf("未認証の SSE = %d, want 401", status)
+	}
+
+	opTok, err := s.newLoginToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/api/startup/launch-sse/events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(&http.Cookie{Name: cookieName, Value: opTok})
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("SSE 応答 = %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	type result struct {
+		info startupInfo
+		err  error
+	}
+	events := make(chan result, 8)
+	go func() {
+		br := bufio.NewReader(resp.Body)
+		for {
+			var data string
+			for {
+				line, err := br.ReadString('\n')
+				if err != nil {
+					events <- result{err: err}
+					close(events)
+					return
+				}
+				line = strings.TrimRight(line, "\r\n")
+				if line == "" {
+					break
+				}
+				if strings.HasPrefix(line, "data: ") {
+					data = strings.TrimPrefix(line, "data: ")
+				}
+			}
+			var info startupInfo
+			if err := json.Unmarshal([]byte(data), &info); err != nil {
+				events <- result{err: err}
+				close(events)
+				return
+			}
+			events <- result{info: info}
+		}
+	}()
+	next := func() startupInfo {
+		t.Helper()
+		select {
+		case r, ok := <-events:
+			if !ok {
+				t.Fatal("SSE が閉じた")
+			}
+			if r.err != nil {
+				t.Fatalf("SSE を読めない: %v", r.err)
+			}
+			return r.info
+		case <-time.After(3 * time.Second):
+			t.Fatal("SSE の更新が届かない")
+		}
+		return startupInfo{}
+	}
+
+	if info := next(); info.ID != "launch-sse" || info.State != StartupStateStarting {
+		t.Fatalf("初回イベント = %+v", info)
+	}
+	s.AppendStartupLog("launch-sse", []byte("booting\n"))
+	if info := next(); info.State != StartupStateStarting || !strings.Contains(info.Log, "booting") {
+		t.Fatalf("追記イベント = %+v", info)
+	}
+	s.FinishStartupLog("launch-sse")
+	if info := next(); info.State != StartupStateRunning {
+		t.Fatalf("完了イベント = %+v", info)
+	}
+	select {
+	case r, ok := <-events:
+		if ok && r.err == nil {
+			t.Fatalf("terminal 後もイベントが来た: %+v", r.info)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("terminal 後に SSE が閉じない")
+	}
+}
+
+// TestSessionEndReturnsToSessionList は終了や切断でセッションが消えたとき、
+// 画面に留まって再接続を繰り返さずセッション一覧へ戻すことを確かめる。
+func TestSessionEndReturnsToSessionList(t *testing.T) {
+	js := readAsset(t, "assets/app.js")
+	for _, want := range []string{
+		"function leaveToSessionList() {",
+		`location.replace("/");`,
+		"function currentSessionID() {",
+		"async function waitAndLeaveToSessionList(id) {",
+		"waitAndLeaveToSessionList(sessionID);",
+		"if (!aliveTimer) aliveTimer = setInterval(checkAlive, 3000);",
+		"leaveToSessionList();",
+		`if (ev && ev.code === 1000) {`,
+		`showTerminalNotice("セッションが終了しました。セッション一覧へ戻ります…", false);`,
+	} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js に %q が無い", want)
+		}
+	}
+	detail := extractJSFunction(t, js, "initSessionDetail")
+	pollStart := strings.Index(detail, "pollTimer = setInterval(async () => {")
+	if pollStart < 0 {
+		t.Fatal("終了後ポーリングが無い")
+	}
+	open := strings.Index(detail[pollStart:], "{") + pollStart
+	closePos := matchJSBrace(detail, open)
+	if closePos < 0 {
+		t.Fatal("終了後ポーリングの終端が無い")
+	}
+	callback := detail[pollStart : closePos+1]
+	gone := jsBraceBlock(t, callback, `if (result === "gone") {`)
+	if !strings.Contains(gone, "leaveToSessionList();") {
+		t.Error("終了を検知したポーリングがセッション一覧へ戻さない")
 	}
 }
 

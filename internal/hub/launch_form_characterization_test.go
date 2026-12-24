@@ -507,7 +507,7 @@ func TestLaunchFormScriptPinned(t *testing.T) {
 		`throw new Error("起動応答に起動ログ画面の URL がありません。");`,
 	})
 
-	// 送信ペイロードは 9 項目だけをこの順で持つ。branch などは送らない。
+	// 送信ペイロードは 10 項目だけをこの順で持つ。branch などは送らない。
 	payloadStart := strings.Index(launchJS, `const res = await postJSON("/api/launch", {`)
 	if payloadStart < 0 {
 		t.Fatal("POST /api/launch の呼び出しが無い")
@@ -524,7 +524,7 @@ func TestLaunchFormScriptPinned(t *testing.T) {
 		payloadKeys = append(payloadKeys, m[1])
 		payloadVals[m[1]] = strings.TrimSpace(m[2])
 	}
-	wantPayloadKeys := []string{"urls", "agent", "remote", "image", "cpus", "mem_mib", "tools", "nested_virt", "pr_approval_off"}
+	wantPayloadKeys := []string{"urls", "agent", "remote", "image", "theme", "cpus", "mem_mib", "tools", "nested_virt", "pr_approval_off"}
 	if !reflect.DeepEqual(payloadKeys, wantPayloadKeys) {
 		t.Errorf("送信ペイロードの項目順 = %v, want %v:\n%s", payloadKeys, wantPayloadKeys, payload)
 	}
@@ -533,6 +533,7 @@ func TestLaunchFormScriptPinned(t *testing.T) {
 		"agent":           `agentEl ? agentEl.value : ""`,
 		"remote":          `checked("launch-remote")`,
 		"image":           `imageEl ? imageEl.value : ""`,
+		"theme":           `resolvedTheme()`,
 		"cpus":            `num("launch-cpus")`,
 		"mem_mib":         `num("launch-mem")`,
 		"tools":           "tools",

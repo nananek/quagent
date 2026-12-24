@@ -263,3 +263,84 @@ func waitForOutput(ch <-chan []byte, want string, d time.Duration) bool {
 		}
 	}
 }
+
+func TestParseTerminalModes(t *testing.T) {
+	m := parseTerminalModes("1|1|1|0|0|1|1|0|0|0|1|0|5|6")
+	if !m.alternate || !m.mouseAny || !m.mouseStandard || m.mouseButton ||
+		m.mouseUTF8 || !m.mouseSGR || !m.bracketPaste || m.cursorVisible ||
+		m.keypadCursor || m.keypad || !m.wrap || m.insert ||
+		!m.hasCursor || m.cursorX != 5 || m.cursorY != 6 {
+		t.Fatalf("parseTerminalModes = %+v", m)
+	}
+}
+
+func TestTerminalInitSequence(t *testing.T) {
+	m := terminalModes{
+		alternate: true, mouseAny: true, mouseStandard: true, mouseSGR: true,
+		bracketPaste: true, cursorVisible: false, wrap: true,
+		cursorX: 2, cursorY: 3, hasCursor: true,
+	}
+	got := string(terminalInitSequence(m, []string{"line1", "line2"}))
+	for _, want := range []string{
+		"\x1b[?1049h", "\x1b[?1000h", "\x1b[?1006h", "\x1b[?2004h",
+		"\x1b[0m\x1b[2J\x1b[H", "line1\r\nline2", "\x1b[4;3H", "\x1b[?25l",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("初期化シーケンスに %q が無い: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "\x1b[?1002h") || strings.Contains(got, "\x1b[?1003h") {
+		t.Errorf("押下モード以外を有効にしている: %q", got)
+	}
+}
+
+// TestCaptureWithSeqSyncsModes は起動後に有効になったマウス・ブラケット
+// ペースト・代替画面を、後から繋いだ端末向けのスナップショットにも入れる
+// ことを実物の tmux で確かめる。
+func TestCaptureWithSeqSyncsModes(t *testing.T) {
+	if _, err := exec.LookPath(tmuxBinary); err != nil {
+		t.Skip("tmux が無いのでスキップ")
+	}
+	isolateTmux(t)
+	if os.Getenv("TERM") == "" {
+		t.Setenv("TERM", "xterm-256color")
+	}
+	session := "quagent-hubmodes"
+	script := `sleep 0.3; printf '\033[?1000h\033[?1006h\033[?2004h\033[?1049hMOUSE_READY\r\n'; sleep 5`
+	if out, err := exec.Command(tmuxBinary, "new-session", "-d", "-s", session, "-x", "80", "-y", "24",
+		"sh", "-c", script).CombinedOutput(); err != nil {
+		t.Fatalf("tmux new-session: %v: %s", err, out)
+	}
+	t.Cleanup(func() { _ = exec.Command(tmuxBinary, "kill-server").Run() })
+
+	out := make(chan []byte, 64)
+	cc, err := startControl(session, func(b []byte) {
+		select {
+		case out <- append([]byte(nil), b...):
+		default:
+		}
+	})
+	if err != nil {
+		t.Fatalf("startControl: %v", err)
+	}
+	defer cc.Close()
+
+	select {
+	case <-out:
+	case <-time.After(5 * time.Second):
+		t.Fatal("起動後の出力が control mode に流れない")
+	}
+	screen, snapSeq, err := cc.CaptureWithSeq()
+	if err != nil {
+		t.Fatalf("CaptureWithSeq: %v", err)
+	}
+	if snapSeq == 0 {
+		t.Error("スナップショットに反映済みの出力番号が無い")
+	}
+	got := string(screen)
+	for _, want := range []string{"\x1b[?1000h", "\x1b[?1006h", "\x1b[?2004h", "\x1b[?1049h", "MOUSE_READY"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("スナップショットに %q が無い: %q", want, got)
+		}
+	}
+}

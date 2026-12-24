@@ -123,12 +123,21 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	out := make(chan []byte, terminalQueue)
+	// sink は controlClient の read ゴルーチンから順に呼ばれる。番号を振って
+	// おき、初回スナップショットに反映済みの古い出力を後から送り直さない
+	// (古い画面を重ねると TUI が乱れる)。
+	type terminalChunk struct {
+		seq  uint64
+		data []byte
+	}
+	out := make(chan terminalChunk, terminalQueue)
+	var outputSeq uint64
 	var overflowOnce sync.Once
 	overflow := make(chan struct{})
 	sink := func(b []byte) {
+		outputSeq++
 		select {
-		case out <- b:
+		case out <- terminalChunk{seq: outputSeq, data: b}:
 		default:
 			overflowOnce.Do(func() { close(overflow) })
 		}
@@ -175,8 +184,14 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	// 繋いだ直後は現在の画面を送る (control mode は新しい出力しか流さないため)。
-	if screen, err := cc.Capture(); err == nil && len(screen) > 0 {
+	// 繋いだ直後は現在の画面と端末モード (マウス・ブラケットペースト・代替画面) を
+	// 送る。control mode は新しい出力しか流さないため、起動時のモード通知は
+	// すでに過ぎている。スナップショットに反映済みの出力 (seq <= snapSeq) は
+	// 流し直さない。
+	snapOK := false
+	var snapSeq uint64
+	if screen, seq, err := cc.CaptureWithSeq(); err == nil && len(screen) > 0 {
+		snapOK, snapSeq = true, seq
 		if err := writeBinary(ctx, c, screen); err != nil {
 			return
 		}
@@ -192,8 +207,11 @@ func (s *Server) handleTerminal(w http.ResponseWriter, r *http.Request) {
 		case <-overflow:
 			_ = c.Close(ws.StatusPolicyViolation, "クライアントが遅い")
 			return
-		case b := <-out:
-			if err := writeBinary(ctx, c, b); err != nil {
+		case chunk := <-out:
+			if snapOK && chunk.seq <= snapSeq {
+				continue
+			}
+			if err := writeBinary(ctx, c, chunk.data); err != nil {
 				return
 			}
 		}
