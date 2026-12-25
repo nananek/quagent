@@ -156,7 +156,14 @@ type mcpOpenCodeMessagesIn struct {
 	SessionID string `json:"session_id" jsonschema:"Hub session ID (from list_sessions)"`
 	Session   string `json:"session" jsonschema:"OpenCode session ID (from list_opencode_sessions)"`
 	Limit     int    `json:"limit,omitempty" jsonschema:"Maximum number of messages to return (optional, default 20, max 50)."`
+	MaxText   int    `json:"max_text,omitempty" jsonschema:"Maximum characters of each message text (optional, default and max 1000)."`
 	Before    string `json:"before,omitempty" jsonschema:"Message ID to page older than (optional, from a previous get_opencode_messages result)."`
+}
+
+// mcpOpenCodeSkillsIn は list_opencode_skills の入力。
+type mcpOpenCodeSkillsIn struct {
+	SessionID string `json:"session_id" jsonschema:"Hub session ID (from list_sessions)"`
+	Full      bool   `json:"full,omitempty" jsonschema:"Return full skill descriptions instead of truncating them (optional, default false)."`
 }
 
 // mcpOpenCodeCreateIn は create_opencode_session の入力。
@@ -499,7 +506,7 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_opencode_messages",
-		Description: "Get recent messages of one OpenCode session, newest first, summarized as id, type, time, text (truncated) and tools. limit defaults to 20 and is capped at 50; before is a message id to page to older messages. Unknown session ids, unknown OpenCode session ids and sessions without OpenCode are errors.",
+		Description: "Get recent messages of one OpenCode session, newest first, summarized as id, type, time, text, truncated and tools. limit defaults to 20 and is capped at 50; max_text sets the maximum characters of each message text (optional, default and max 1000); before is a message id to page to older messages. Unknown session ids, unknown OpenCode session ids and sessions without OpenCode are errors.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpOpenCodeMessagesIn) (*mcp.CallToolResult, mcpOpenCodeMessagesOut, error) {
 		sess, err := s.openCodeSessionForMCP(in.SessionID)
@@ -510,7 +517,7 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 		if err != nil {
 			return nil, mcpOpenCodeMessagesOut{}, err
 		}
-		messages, err := s.fetchOpenCodeMessages(ctx, sess, sessionID, in.Limit, in.Before)
+		messages, err := s.fetchOpenCodeMessages(ctx, sess, sessionID, in.Limit, in.Before, in.MaxText)
 		if err != nil {
 			return nil, mcpOpenCodeMessagesOut{}, err
 		}
@@ -519,14 +526,14 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_opencode_skills",
-		Description: "List the OpenCode skills available in the VM's /work directory, with id, name and description. Unknown session ids and sessions without OpenCode are errors.",
+		Description: "List the OpenCode skills available in the VM's /work directory, with id, name and description. Descriptions are truncated to 200 characters by default; set full=true for full descriptions. Unknown session ids and sessions without OpenCode are errors.",
 		Annotations: readOnly,
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpOpenCodeSessionIn) (*mcp.CallToolResult, mcpOpenCodeSkillsOut, error) {
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpOpenCodeSkillsIn) (*mcp.CallToolResult, mcpOpenCodeSkillsOut, error) {
 		sess, err := s.openCodeSessionForMCP(in.SessionID)
 		if err != nil {
 			return nil, mcpOpenCodeSkillsOut{}, err
 		}
-		skills, err := s.fetchOpenCodeSkills(ctx, sess)
+		skills, err := s.fetchOpenCodeSkills(ctx, sess, in.Full)
 		if err != nil {
 			return nil, mcpOpenCodeSkillsOut{}, err
 		}

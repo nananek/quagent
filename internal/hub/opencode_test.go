@@ -18,6 +18,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nananek/quagent/internal/paths"
 )
@@ -1048,5 +1049,53 @@ func TestOpenCodeWriteValidationAndErrors(t *testing.T) {
 	}
 	if err := s.deleteOpenCodeSession(ctx, sess, "ses_missing"); err == nil || !strings.Contains(err.Error(), "見つからない") {
 		t.Errorf("delete の 404 = %v", err)
+	}
+}
+
+// TestOpenCodeMessageTruncationAndSkillsFull はメッセージ本文の切り詰め表示と
+// スキル説明の既定切り詰め・full 指定を確かめる。
+func TestOpenCodeMessageTruncationAndSkillsFull(t *testing.T) {
+	long := openCodeRawMessage{ID: "m1", Type: "user", Text: strings.Repeat("あ", 10)}
+	truncated := summarizeOpenCodeMessage(long, 5)
+	if !truncated.Truncated || utf8.RuneCountInString(truncated.Text) != 6 || !strings.HasSuffix(truncated.Text, "…") {
+		t.Errorf("maxText=5 の要約 = %+v", truncated)
+	}
+	short := summarizeOpenCodeMessage(openCodeRawMessage{ID: "m2", Type: "user", Text: "abc"})
+	if short.Truncated || short.Text != "abc" {
+		t.Errorf("短い本文の要約 = %+v", short)
+	}
+	clamped := summarizeOpenCodeMessage(openCodeRawMessage{
+		ID: "m3", Type: "user", Text: strings.Repeat("あ", openCodeMessageTextMaxRunes+50),
+	}, openCodeMessageTextMaxRunes+100)
+	if !clamped.Truncated || utf8.RuneCountInString(clamped.Text) != openCodeMessageTextMaxRunes+1 {
+		t.Errorf("クランプ後の要約 = %d ルーン, truncated=%v", utf8.RuneCountInString(clamped.Text), clamped.Truncated)
+	}
+
+	sock := filepath.Join(t.TempDir(), "opencode.sock")
+	startFakeOpenCodeUpstream(t, sock)
+	s := newTestServer()
+	sess := &Session{ID: "r1", OpenCode: sock}
+	ctx := context.Background()
+	if _, err := s.fetchOpenCodeMessages(ctx, sess, "ses_busy", 0, "", -1); err == nil {
+		t.Error("負の max_text がエラーにならない")
+	}
+
+	skills, err := s.fetchOpenCodeSkills(ctx, sess)
+	if err != nil {
+		t.Fatalf("fetchOpenCodeSkills: %v", err)
+	}
+	if len(skills) != 2 {
+		t.Fatalf("fetchOpenCodeSkills = %d 件", len(skills))
+	}
+	if utf8.RuneCountInString(skills[1].Description) != openCodeSkillDescriptionRunes+1 ||
+		!strings.HasSuffix(skills[1].Description, "…") {
+		t.Errorf("既定の説明 = %d ルーン", utf8.RuneCountInString(skills[1].Description))
+	}
+	full, err := s.fetchOpenCodeSkills(ctx, sess, true)
+	if err != nil {
+		t.Fatalf("fetchOpenCodeSkills(full): %v", err)
+	}
+	if full[1].Description != strings.Repeat("長", 1200) {
+		t.Errorf("full の説明 = %d ルーン", utf8.RuneCountInString(full[1].Description))
 	}
 }

@@ -500,7 +500,7 @@ const (
 	openCodeToolNameMaxRunes      = 100
 	openCodeSkillIDMaxRunes       = 200
 	openCodeSkillNameMaxRunes     = 200
-	openCodeSkillDescriptionRunes = 1000
+	openCodeSkillDescriptionRunes = 200
 	openCodeSkillsLimit           = 200
 	openCodePromptTextMaxRunes    = 32000
 )
@@ -534,11 +534,12 @@ type openCodeState struct {
 }
 
 type openCodeMessageSummary struct {
-	ID    string   `json:"id"`
-	Type  string   `json:"type"`
-	Time  string   `json:"time"`
-	Text  string   `json:"text"`
-	Tools []string `json:"tools"`
+	ID        string   `json:"id"`
+	Type      string   `json:"type"`
+	Time      string   `json:"time"`
+	Text      string   `json:"text"`
+	Truncated bool     `json:"truncated"`
+	Tools     []string `json:"tools"`
 }
 
 type openCodeSkillSummary struct {
@@ -551,12 +552,24 @@ type openCodePromptSkill struct {
 	ID string `json:"id" jsonschema:"Skill ID (from list_opencode_skills)"`
 }
 
-func truncateRunes(v string, max int) string {
+func truncateRunesWithFlag(v string, max int) (string, bool) {
 	r := []rune(strings.TrimSpace(v))
 	if len(r) <= max {
-		return string(r)
+		return string(r), false
 	}
-	return string(r[:max]) + "…"
+	return string(r[:max]) + "…", true
+}
+
+func truncateRunes(v string, max int) string {
+	out, _ := truncateRunesWithFlag(v, max)
+	return out
+}
+
+func clampOpenCodeMessageTextMax(maxText int) int {
+	if maxText <= 0 || maxText > openCodeMessageTextMaxRunes {
+		return openCodeMessageTextMaxRunes
+	}
+	return maxText
 }
 
 func openCodeTimeString(ms int64) string {
@@ -762,7 +775,11 @@ type openCodeMessagesPage struct {
 	} `json:"cursor"`
 }
 
-func summarizeOpenCodeMessage(m openCodeRawMessage) openCodeMessageSummary {
+func summarizeOpenCodeMessage(m openCodeRawMessage, maxTextArg ...int) openCodeMessageSummary {
+	maxText := openCodeMessageTextMaxRunes
+	if len(maxTextArg) > 0 {
+		maxText = clampOpenCodeMessageTextMax(maxTextArg[0])
+	}
 	tools := []string{}
 	text := ""
 	switch m.Type {
@@ -804,22 +821,28 @@ func summarizeOpenCodeMessage(m openCodeRawMessage) openCodeMessageSummary {
 	default:
 		text = m.Text
 	}
+	summaryText, truncated := truncateRunesWithFlag(text, maxText)
 	return openCodeMessageSummary{
-		ID:    truncateRunes(m.ID, 200),
-		Type:  truncateRunes(m.Type, 100),
-		Time:  openCodeTimeString(m.Time.Created),
-		Text:  truncateRunes(text, openCodeMessageTextMaxRunes),
-		Tools: tools,
+		ID:        truncateRunes(m.ID, 200),
+		Type:      truncateRunes(m.Type, 100),
+		Time:      openCodeTimeString(m.Time.Created),
+		Text:      summaryText,
+		Truncated: truncated,
+		Tools:     tools,
 	}
 }
 
-func summarizeOpenCodeMessages(items []openCodeRawMessage, limit int) []openCodeMessageSummary {
+func summarizeOpenCodeMessages(items []openCodeRawMessage, limit int, maxTextArg ...int) []openCodeMessageSummary {
+	maxText := 0
+	if len(maxTextArg) > 0 {
+		maxText = maxTextArg[0]
+	}
 	out := make([]openCodeMessageSummary, 0, len(items))
 	for _, item := range items {
 		if len(out) >= limit {
 			break
 		}
-		out = append(out, summarizeOpenCodeMessage(item))
+		out = append(out, summarizeOpenCodeMessage(item, maxText))
 	}
 	return out
 }
@@ -847,10 +870,18 @@ func (s *Server) fetchOpenCodeMessagePage(ctx context.Context, sess *Session, se
 // fetchOpenCodeMessages は GET /api/session/<session>/message から新しい順の
 // 要約を返す。before にはメッセージ ID を渡し、それより古いメッセージだけを
 // 返す。limit は既定 20 件、上限 50 件に収める。
-func (s *Server) fetchOpenCodeMessages(ctx context.Context, sess *Session, sessionID string, limit int, before string) ([]openCodeMessageSummary, error) {
+func (s *Server) fetchOpenCodeMessages(ctx context.Context, sess *Session, sessionID string, limit int, before string, maxTextArg ...int) ([]openCodeMessageSummary, error) {
 	if limit < 0 {
 		return nil, fmt.Errorf("limit の値が不正")
 	}
+	maxText := 0
+	if len(maxTextArg) > 0 {
+		maxText = maxTextArg[0]
+	}
+	if maxText < 0 {
+		return nil, fmt.Errorf("max_text の値が不正")
+	}
+	maxText = clampOpenCodeMessageTextMax(maxText)
 	if limit == 0 {
 		limit = openCodeMessagesDefaultLimit
 	}
@@ -866,7 +897,7 @@ func (s *Server) fetchOpenCodeMessages(ctx context.Context, sess *Session, sessi
 		if err != nil {
 			return nil, err
 		}
-		return summarizeOpenCodeMessages(page.Data, limit), nil
+		return summarizeOpenCodeMessages(page.Data, limit, maxText), nil
 	}
 	out := make([]openCodeMessageSummary, 0, limit)
 	seen := map[string]bool{}
@@ -894,7 +925,7 @@ func (s *Server) fetchOpenCodeMessages(ctx context.Context, sess *Session, sessi
 				}
 				continue
 			}
-			out = append(out, summarizeOpenCodeMessage(item))
+			out = append(out, summarizeOpenCodeMessage(item, maxText))
 			if len(out) >= limit {
 				return out, nil
 			}
@@ -919,8 +950,9 @@ func (s *Server) fetchOpenCodeMessages(ctx context.Context, sess *Session, sessi
 }
 
 // fetchOpenCodeSkills は GET /api/skill を /work の location で呼び、スキルの
-// 一覧を表示用に要約して返す。
-func (s *Server) fetchOpenCodeSkills(ctx context.Context, sess *Session) ([]openCodeSkillSummary, error) {
+// 一覧を表示用に要約して返す。full が false なら説明文を既定の長さに切り詰める。
+func (s *Server) fetchOpenCodeSkills(ctx context.Context, sess *Session, fullArg ...bool) ([]openCodeSkillSummary, error) {
+	full := len(fullArg) > 0 && fullArg[0]
 	body, err := s.openCodeRequest(ctx, sess, openCodeAPIRequest{
 		method: http.MethodGet,
 		path:   "/api/skill",
@@ -947,10 +979,14 @@ func (s *Server) fetchOpenCodeSkills(ctx context.Context, sess *Session) ([]open
 		if len(out) >= openCodeSkillsLimit {
 			break
 		}
+		description := strings.TrimSpace(item.Description)
+		if !full {
+			description = truncateRunes(item.Description, openCodeSkillDescriptionRunes)
+		}
 		out = append(out, openCodeSkillSummary{
 			ID:          truncateRunes(item.ID, openCodeSkillIDMaxRunes),
 			Name:        truncateRunes(item.Name, openCodeSkillNameMaxRunes),
-			Description: truncateRunes(item.Description, openCodeSkillDescriptionRunes),
+			Description: description,
 		})
 	}
 	return out, nil

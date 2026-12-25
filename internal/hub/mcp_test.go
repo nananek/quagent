@@ -474,15 +474,15 @@ func TestMCPOpenCodeReadTools(t *testing.T) {
 		t.Fatalf("get_opencode_messages = %v, want 5 件", msgsOut)
 	}
 	first, _ := msgs[0].(map[string]any)
-	if first["id"] != "msg_005" || first["type"] != "idle" || first["time"] != "2023-11-14T22:13:25Z" {
+	if first["id"] != "msg_005" || first["type"] != "idle" || first["time"] != "2023-11-14T22:13:25Z" || first["truncated"] != false {
 		t.Errorf("先頭メッセージ = %v", first)
 	}
 	second, _ := msgs[1].(map[string]any)
-	if second["id"] != "msg_004" || second["type"] != "shell" || second["text"] != "ls -la" {
+	if second["id"] != "msg_004" || second["type"] != "shell" || second["text"] != "ls -la" || second["truncated"] != false {
 		t.Errorf("shell メッセージ = %v", second)
 	}
 	assistant, _ := msgs[3].(map[string]any)
-	if assistant["id"] != "msg_002" || assistant["type"] != "assistant" {
+	if assistant["id"] != "msg_002" || assistant["type"] != "assistant" || assistant["truncated"] != true {
 		t.Errorf("assistant メッセージ = %v", assistant)
 	}
 	text, _ := assistant["text"].(string)
@@ -492,6 +492,29 @@ func TestMCPOpenCodeReadTools(t *testing.T) {
 	tools, _ := assistant["tools"].([]any)
 	if len(tools) != 2 || tools[0] != "read" || tools[1] != "edit" {
 		t.Errorf("assistant の tools = %v", assistant["tools"])
+	}
+
+	// max_text を指定するとその長さで切り詰める。上限を超える値はクランプされる。
+	shorter := mcpStructured(t, callMCPTool(t, session, "get_opencode_messages", map[string]any{
+		"session_id": "r1", "session": "ses_busy", "limit": 4, "max_text": 5,
+	}))
+	shorterMsgs, _ := shorter["messages"].([]any)
+	if len(shorterMsgs) != 4 {
+		t.Fatalf("max_text=5 のメッセージ = %v", shorter)
+	}
+	shortAssistant, _ := shorterMsgs[3].(map[string]any)
+	shortText, _ := shortAssistant["text"].(string)
+	if shortAssistant["truncated"] != true || utf8.RuneCountInString(shortText) > 6 || !strings.HasSuffix(shortText, "…") {
+		t.Errorf("max_text=5 の assistant = %v", shortAssistant)
+	}
+	clamped := mcpStructured(t, callMCPTool(t, session, "get_opencode_messages", map[string]any{
+		"session_id": "r1", "session": "ses_busy", "limit": 4, "max_text": openCodeMessageTextMaxRunes + 500,
+	}))
+	clampedMsgs, _ := clamped["messages"].([]any)
+	clampedAssistant, _ := clampedMsgs[3].(map[string]any)
+	clampedText, _ := clampedAssistant["text"].(string)
+	if clampedAssistant["truncated"] != true || utf8.RuneCountInString(clampedText) > openCodeMessageTextMaxRunes+1 {
+		t.Errorf("max_text クランプ後の assistant = %v", clampedAssistant)
 	}
 
 	// limit と before で古いメッセージへページングできる。
@@ -527,6 +550,18 @@ func TestMCPOpenCodeReadTools(t *testing.T) {
 	if utf8.RuneCountInString(longDesc) > openCodeSkillDescriptionRunes+1 || !strings.HasSuffix(longDesc, "…") {
 		t.Errorf("skill の説明が切り詰められていない: %d ルーン", utf8.RuneCountInString(longDesc))
 	}
+	fullSkillsOut := mcpStructured(t, callMCPTool(t, session, "list_opencode_skills", map[string]any{
+		"session_id": "r1", "full": true,
+	}))
+	fullSkills, _ := fullSkillsOut["skills"].([]any)
+	if len(fullSkills) != 2 {
+		t.Fatalf("full=true の list_opencode_skills = %v", fullSkillsOut)
+	}
+	fullLongSkill, _ := fullSkills[1].(map[string]any)
+	fullDesc, _ := fullLongSkill["description"].(string)
+	if fullDesc != strings.Repeat("長", 1200) {
+		t.Errorf("full=true の説明が全文でない: %d ルーン", utf8.RuneCountInString(fullDesc))
+	}
 
 	// 未知の hub セッション・opencode を使わないセッション・不正な入力はエラー。
 	for _, tc := range []struct {
@@ -543,6 +578,7 @@ func TestMCPOpenCodeReadTools(t *testing.T) {
 		{"skills の OpenCode 無し", "list_opencode_skills", map[string]any{"session_id": "r2"}},
 		{"messages の session なし", "get_opencode_messages", map[string]any{"session_id": "r1", "session": " "}},
 		{"messages の負の limit", "get_opencode_messages", map[string]any{"session_id": "r1", "session": "ses_busy", "limit": -1}},
+		{"messages の負の max_text", "get_opencode_messages", map[string]any{"session_id": "r1", "session": "ses_busy", "max_text": -1}},
 		{"messages の未知 before", "get_opencode_messages", map[string]any{"session_id": "r1", "session": "ses_busy", "before": "msg_nope"}},
 	} {
 		if res := callMCPTool(t, session, tc.tool, tc.args); !res.IsError {
