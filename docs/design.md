@@ -60,6 +60,18 @@ VM 内部で実行される一般コマンドに対しては、seccomp フィル
 - **共通スキルの配置 (`skills_dir`):** ホスト側の共通スキル（既定: `~/.config/quagent/skills`）を起動時に vsock 経由で VM 内の `~/.quagent/skills` へ安全にコピーします（合計サイズは `skills_max_mib` で変更でき、既定は 16 MiB、通常ファイルとディレクトリのみ）。共有マウントは行わず単方向コピーであるため、VM 側からホスト側のスキルが書き換えられることはありません。VM 内では各エージェントのスキルディレクトリへシンボリックリンクが展開されます。実体が `~/.quagent/skills` に配置されるため、後述の設定ファイル不可視化の制約を受けず、エージェント本体およびサブプロセスの両方から安全に参照できます。
 - **共通運用ルールの配置:** 使い捨て VM 環境の制約（成果物やスキルの永続化ルール、一時 SSH 署名鍵の必須利用、rootless Docker による再現可能な検証手順、Claude Code 等のメモリー機能への依存禁止、時間のかかる変更でのドラフト PR の早期提出）をまとめたルールを VM 内の `~/.quagent/rules.md` に自動配置し、各エージェントのグローバル設定パス（`~/.config/opencode/AGENTS.md`、`~/.claude/CLAUDE.md`、`~/.gemini/config/GEMINI.md`、`~/.codex/instructions.md` 等）へシンボリックリンクを展開します。これによりリポジトリのワーキングツリーを汚さずにエージェントへ規範を強制します。
 
+## opencode の表示経路: VM 内の opencode serve をホスト側プロキシでブラウザへ出す
+
+opencode エージェントは xterm 上の TUI ではなく、VM 内で `opencode serve --hostname 127.0.0.1 --port 4096` を起動します。`opencode serve` は HTTP API と Web UI を同じポートで提供し、イベントは SSE (`GET /api/event`) で流れます。ホスト側の `internal/opencodeweb` がこの HTTP/SSE を 2 つの経路へ中継します。
+
+- **VM 側:** guest の受け口 (`quagent-guest`) が host 限定の vsock ポート `7002` (`guest.OpenCodeProxyPort`) を待ち受け、`127.0.0.1:4096` へ生 TCP を中継します。host からの接続だけを `hostOnly` で通し、同時接続数は 64 本、接続ごとに 5 秒のダイヤルタイムアウトを設けます。VM 内の一般コマンドは seccomp で `AF_VSOCK` を作れないため、ゲスト内のプロセスがこの経路を使って host に接続することはできません。
+- **ホスト側のループバック:** run は `127.0.0.1:0` に per-run の HTTP リバースプロキシを立て、`http://127.0.0.1:<port>/?password=<アクセストークン>` をログに表示します。プロキシは Host を `127.0.0.1:<port>` / `localhost:<port>` に限定し、Origin があれば同じ loopback 基点だけを許します。`/api/*`、`/auth/*`、`/openapi.json`、および GET/HEAD/OPTIONS 以外のリクエストには per-run のアクセストークンで Basic 認証 (`opencode:<アクセストークン>`) を要求します（定数時間比較）。root と静的資産は Web UI のブートストラップ (URL の `?password=` を読む前) に必要なため素通しします。ブラウザの Cookie・Authorization・Proxy-Authorization は上流へ渡さず、上流にはゲストにだけ置いた別の `opencode serve` パスワードをプロキシが付与します。
+- **ゲスト側のパスワード:** ホストが run ごとに生成し、`~/.quagent/opencode-server-password` (0600) に書きます。VM 内の `opencode serve` は `OPENCODE_SERVER_PASSWORD` でこれを読みます。ブラウザや hub にはゲストのパスワードを渡しません。`opencode serve` には TUI の `--auto` が無いため、`opencode.json` に `"permission": "allow"` を設定して同じ自律実行の挙動にしています。
+- **hub 経由の経路:** run は作業ディレクトリの `opencode.sock` (0600) にも同じプロキシを待ち受け、`--hub` の登録時にそのパスを hub へ申告します。hub は `/opencode/<ID>/...` をセッション認証 (Cookie) と Origin 検査の後でこの unix socket へ中継します。パス接頭辞を落とし、HTTP/SSE のストリームをフラッシュしつつ、hub の Cookie・Authorization・Referer を上流へ渡しません。opencode Web UI は相対パスで資産と API 基点を解決するため、`/opencode/<ID>/` 配下でそのまま動作します。hub のセッション画面には xterm の代わりに OpenCode へのリンクを出し、承認パネルは hub に残します。
+- **CSP と応答ヘッダ:** opencode Web UI は WebAssembly と worker を使うため、hub は `/opencode/` 配下の応答に自前の CSP を重ねず上流の CSP をそのまま通します。どちらの経路も `X-Frame-Options: DENY` を付けます。
+- **上限:** プロキシのリクエスト本文は 64 MiB まで（超過は 413）、loopback と unix socket それぞれの同時接続は 64 本、ヘッダは 64 KiB、ヘッダ読込タイムアウトは 10 秒、アイドルは 2 分です。SSE は `FlushInterval: -1` で即時配信します。
+- **切断と秘密の扱い:** opencode のパスワードとプロキシのアクセストークンは run ごとに独立し、run 終了時に待ち受けと socket を閉じます。既存の opencode セッションへブラウザから渡るのはアクセストークンのみで、実際の LLM API キーやホストの認証情報は従来どおり VM にもブラウザにも渡りません。
+
 ## 接続先申請の内部構造: 自前 DNS と透過プロキシで許可ドメインのみを動的に通す
 
 接続の可否は DNS レベルで判定します。子 netns 内の自前 DNS サーバーは、許可ドメイン（完全一致または `*.example.com`）宛ての問い合わせのみを上流へ転送し、解決先 IP アドレスのみを nftables で動的に通過許可します。許可対象は HTTP/HTTPS（TCP 80/443）のみであり、他のポートへの新規接続はできません。
@@ -171,6 +183,7 @@ VM 内のエージェントがホストのリソースや人間の承認者を�
 - **DNS とプロキシ:** 同時クエリ数は最大 64 件、キャッシュは最大 4096 件です。DNS トンネリング兆候（FQDN 総長 >180、ラベル長 >50、エントロピー >3.8、6階層以上、TXT/ANY クエリ）を検知して即時遮断（REFUSED）します。透過プロキシのヘッダ読込上限は 64 KiB、同時接続数は最大 64 本です。
 - **PR とコマンド実行:** PR タイトルは最大 256 文字、本文は最大 60000 バイトで、どちらも空は受け付けません。1 PR あたり最大 500 コミット、PR 作成間隔は 10 秒以上を要求します。コマンド出力は最大 1 MiB、実行タイムアウトは 10 分です。
 - **サービス窓口 (LLM/MCP):** run ごとの一時トークンを要求し、該当 VM 以外の接続は即座に切断してホスト監査ログ (`host.log`) に記録します。同時接続数は最大 64 本です。
+- **opencode web プロキシ:** 1 リクエストの本文は 64 MiB、loopback / unix socket の同時接続は各 64 本、ヘッダは 64 KiB までです。Host / Origin 検査と per-run アクセストークン (定数時間比較) で守り、ブラウザの Cookie・Authorization を上流へ渡しません。
 
 > **【運用前提】外部 LLM API の課金クォータ:**
 > 現時点では、外部 LLM API の利用量（課金コスト）に対するクォータ制限は設けていません。API キー発行元のダッシュボード等で上限を設定してください。

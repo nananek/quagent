@@ -14,6 +14,7 @@ import (
 	"os/user"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/creack/pty"
 	"github.com/mdlayher/vsock"
@@ -90,7 +91,22 @@ func Serve(relayPort int, hostPort uint32, hostProxyCachePort uint32, remote boo
 			log.Printf("パッケージキャッシュ中継の待ち受けに失敗: %v", err)
 		}
 	}
+	if ol, err := vsock.Listen(OpenCodeProxyPort, nil); err == nil {
+		target := fmt.Sprintf("127.0.0.1:%d", OpenCodeGuestPort)
+		log.Printf("vsock :%d -> %s を中継 (host 限定)", OpenCodeProxyPort, target)
+		go serveLoopbackForward(&hostOnly{ol}, target)
+	} else {
+		log.Printf("opencode 中継の待ち受けに失敗: %v", err)
+	}
 	return serve(&hostOnly{l})
+}
+
+// serveLoopbackForward は l への接続を target (loopback の TCP) へ中継する。
+// 接続元の検証 (host 限定) と同時接続上限は呼び出し側と relaySimple が持つ。
+func serveLoopbackForward(l net.Listener, target string) {
+	relaySimple(l, func() (net.Conn, error) {
+		return net.DialTimeout("tcp", target, 5*time.Second)
+	})
 }
 
 // hostOnly は host (CID 2) 以外からの接続を切る。ほかの VM や、VM の中から自分自身への

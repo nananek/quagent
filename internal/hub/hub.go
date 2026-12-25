@@ -100,6 +100,10 @@ type Server struct {
 	// 起動中の launch と launch ID -> セッション ID の別名。
 	launches *launchTracker
 
+	// opencode web プロキシ用の unix socket トランスポート (セッションごとに
+	// 別ホスト名で接続を分ける)。hub 全体で 1 つを共有する。
+	openCodeTransport *http.Transport
+
 	// イメージの焼き込みは同時に 1 件だけ。状態と進捗ログはメモリに保持する。
 	imageBuildMu sync.Mutex
 	imageBuild   *imageBuildState
@@ -152,24 +156,25 @@ func New(cfg Config) *Server {
 		discoverInterval = defaultDiscoverInterval
 	}
 	s := &Server{
-		cfg:              cfg,
-		reg:              newRegistry(maxSessions),
-		baseURL:          base,
-		viewers:          map[string]int{},
-		terminalLeases:   map[string]*terminalLease{},
-		startups:         map[string]*startupEntry{},
-		launches:         newLaunchTracker(),
-		limits:           newRateLimiter(),
-		loginLimits:      newRateLimiterWith(passwordLoginWindow, passwordLoginMaxFails),
-		allowedHosts:     map[string]bool{},
-		approvals:        newApprovalRegistry(),
-		trackers:         map[string]*sessionTracker{},
-		done:             make(chan struct{}),
-		conns:            map[net.Conn]struct{}{},
-		discovered:       map[string]bool{},
-		discoverDialFail: map[string]bool{},
-		discoverInterval: discoverInterval,
-		mcpTokensPath:    paths.HubMCPTokens(),
+		cfg:               cfg,
+		reg:               newRegistry(maxSessions),
+		baseURL:           base,
+		viewers:           map[string]int{},
+		terminalLeases:    map[string]*terminalLease{},
+		startups:          map[string]*startupEntry{},
+		launches:          newLaunchTracker(),
+		limits:            newRateLimiter(),
+		loginLimits:       newRateLimiterWith(passwordLoginWindow, passwordLoginMaxFails),
+		allowedHosts:      map[string]bool{},
+		approvals:         newApprovalRegistry(),
+		trackers:          map[string]*sessionTracker{},
+		done:              make(chan struct{}),
+		conns:             map[net.Conn]struct{}{},
+		discovered:        map[string]bool{},
+		discoverDialFail:  map[string]bool{},
+		discoverInterval:  discoverInterval,
+		mcpTokensPath:     paths.HubMCPTokens(),
+		openCodeTransport: newOpenCodeTransport(),
 	}
 	s.secure = cfg.Secure || strings.HasPrefix(base, "https://")
 	// 許可するホスト名: 基点のホストと、バインド先のホスト (DNS リバインディング対策)。
@@ -258,6 +263,9 @@ func (s *Server) Close() {
 	if s.httpSrv != nil {
 		_ = s.httpSrv.Close()
 	}
+	if s.openCodeTransport != nil {
+		s.openCodeTransport.CloseIdleConnections()
+	}
 	s.lnMu.Lock()
 	httpLn, regLn := s.httpLn, s.regLn
 	s.lnMu.Unlock()
@@ -301,6 +309,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/api/launch", s.handleLaunch)
 	mux.HandleFunc("/api/launch/options", s.handleLaunchOptions)
 	mux.HandleFunc("/api/terminal", s.handleTerminal)
+	mux.HandleFunc("/opencode/", s.handleOpenCode)
 	mux.HandleFunc("/api/console", s.handleConsole)
 	mux.HandleFunc("/api/images", s.handleImagesAPI)
 	mux.HandleFunc("/api/images/build", s.handleImageBuild)
@@ -386,6 +395,13 @@ const csp = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inl
 // securityHeaders は CSP と周辺の防御ヘッダを付ける。
 func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// opencode web は上流の CSP (WebAssembly と worker を許可) をそのまま
+		// 使う。hub の CSP を重ねると画面が動かなくなるため、この経路だけ
+		// 付けずに上流の応答ヘッダを尊重する。
+		if strings.HasPrefix(r.URL.Path, "/opencode/") {
+			next.ServeHTTP(w, r)
+			return
+		}
 		h := w.Header()
 		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Content-Type-Options", "nosniff")

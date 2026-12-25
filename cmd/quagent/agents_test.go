@@ -285,14 +285,27 @@ func TestOpencodeEntrypoint(t *testing.T) {
 	if !ok {
 		t.Fatal("agents[opencode] not found")
 	}
-	if !strings.Contains(spec.entrypoint, "opencode --auto /work") {
-		t.Errorf("entrypoint does not contain '--auto /work': %q", spec.entrypoint)
+	for _, want := range []string{
+		"opencode serve --hostname 127.0.0.1 --port 4096",
+		`OPENCODE_SERVER_PASSWORD="$(cat "$HOME/.quagent/opencode-server-password")"`,
+		opencodeSubboxShell,
+		"OPENCODE_DISABLE_PROJECT_CONFIG=1",
+	} {
+		if !strings.Contains(spec.entrypoint, want) {
+			t.Errorf("entrypoint does not contain %q: %q", want, spec.entrypoint)
+		}
 	}
-	if !strings.Contains(spec.entrypoint, opencodeSubboxShell) {
-		t.Errorf("entrypoint does not set shell to subbox launcher: %q", spec.entrypoint)
+	if strings.Contains(spec.entrypoint, "--auto") {
+		t.Errorf("serve には --auto が無いので entrypoint に含めない: %q", spec.entrypoint)
 	}
-	if !strings.Contains(spec.entrypoint, "OPENCODE_DISABLE_PROJECT_CONFIG=1") {
-		t.Errorf("entrypoint does not disable project config: %q", spec.entrypoint)
+}
+
+func TestOpencodeServerPasswordScript(t *testing.T) {
+	script := opencodeServerPasswordScript()
+	for _, want := range []string{"umask 077", ".quagent/opencode-server-password", "chmod 600"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("script does not contain %q: %q", want, script)
+		}
 	}
 }
 
@@ -300,5 +313,8 @@ func TestOpencodeConfigUsesSubboxShell(t *testing.T) {
 	conf := buildOpencodeConfig(&config.Config{}, nil, "token")
 	if conf["shell"] != opencodeSubboxShell {
 		t.Errorf("shell = %v, want %q", conf["shell"], opencodeSubboxShell)
+	}
+	if conf["permission"] != "allow" {
+		t.Errorf("permission = %v, want allow (serve に --auto が無いため)", conf["permission"])
 	}
 }

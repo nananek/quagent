@@ -1,6 +1,6 @@
 {{template "hub-layout" .}}
 {{- define "page-title"}}quagent — {{.Name}}{{end -}}
-{{- define "page-head-extra"}}{{if ne .Agent "none"}}<link rel="stylesheet" href="/assets/xterm.css">{{end}}
+{{- define "page-head-extra"}}{{if and (ne .Agent "none") (ne .OpenCode "true")}}<link rel="stylesheet" href="/assets/xterm.css">{{end}}
 {{end -}}
 {{- define "page-body-attrs"}} data-session="{{.ID}}" data-agent="{{.Agent}}" data-screen="detail"{{end -}}
 {{- define "page-nav"}}{{template "hub-nav" "session_detail"}}{{end -}}
@@ -14,7 +14,7 @@
   <div class="session-toolbar" role="toolbar" aria-label="セッションの補助操作">
     <button type="button" id="session-details-open" aria-haspopup="dialog">詳細</button>
     <button type="button" id="session-log-open" aria-haspopup="dialog">ログ</button>
-    {{if ne .Agent "none"}}<a class="toolbar-link" href="/session/{{.ID}}">端末を開く</a>{{end}}
+    {{if eq .OpenCode "true"}}<a class="toolbar-link" id="opencode-open" href="/opencode/{{.ID}}/">OpenCode を開く</a>{{else if ne .Agent "none"}}<a class="toolbar-link" href="/session/{{.ID}}">端末を開く</a>{{end}}
     <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}" aria-haspopup="dialog">エージェントを終了</button>
   </div>
   <p id="terminate-status" class="login-status" role="status" aria-live="polite"></p>
@@ -39,7 +39,13 @@
         <ol id="remote-history" class="remote-history"></ol>
       </section>
       {{end}}
-      {{if ne .Agent "none"}}
+      {{if eq .OpenCode "true"}}
+      <section class="op-section" id="opencode-section" aria-labelledby="opencode-title">
+        <h2 id="opencode-title">OpenCode</h2>
+        <p class="reason">VM 内の opencode serve をブラウザから操作・閲覧します。</p>
+        <p><a class="toolbar-link" id="opencode-link" href="/opencode/{{.ID}}/">OpenCode を開く</a></p>
+      </section>
+      {{else if ne .Agent "none"}}
       <section class="op-section" id="terminal-section" aria-labelledby="terminal-title">
         <h2 id="terminal-title">端末</h2>
         <p id="terminal-notice" class="notice" role="alert" hidden></p>
@@ -94,7 +100,7 @@
   </div>
 </dialog>
 {{template "confirm-dialog"}}
-{{if ne .Agent "none"}}
+{{if and (ne .Agent "none") (ne .OpenCode "true")}}
 <script src="/assets/xterm.js"></script>
 <script src="/assets/addon-fit.js"></script>
 {{end}}

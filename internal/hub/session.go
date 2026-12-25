@@ -29,6 +29,7 @@ type Session struct {
 	Remote     bool   // remote login (Tailscale 経由の SSH) が有効か
 	Tmux       string // tmux セッション名 (端末の中継に使う)
 	Console    string // console.sock のパス (承認の中継に使う)
+	OpenCode   string // opencode web プロキシの unix socket (空なら従来の端末表示)
 	ThemeFile  string // ブラウザの配色を書くファイル (端末の配色判定が失敗したとき用)
 	Instance   string // run プロセスの識別子 (同じ run の二重登録を識別する)
 	Registered time.Time

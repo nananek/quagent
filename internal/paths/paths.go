@@ -36,6 +36,13 @@ const RunSocketName = "run.sock"
 // RunSocket は run が hub からの接続を受ける socket のパスを返す。
 func RunSocket(work string) string { return filepath.Join(work, RunSocketName) }
 
+// OpenCodeSocketName は run の作業ディレクトリの下に置く、hub 向け
+// opencode web プロキシの unix socket の名前。
+const OpenCodeSocketName = "opencode.sock"
+
+// OpenCodeSocket は run が hub へ opencode web を中継する socket のパスを返す。
+func OpenCodeSocket(work string) string { return filepath.Join(work, OpenCodeSocketName) }
+
 // LogsDir は run 終了後も残す host 側ログの置き場。
 func LogsDir() string { return filepath.Join(StateDir(), "logs") }
 
