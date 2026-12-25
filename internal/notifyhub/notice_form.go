@@ -208,6 +208,133 @@ func (s *Server) handleNoticeModalSubmit(ctx context.Context, in notify.Interact
 	s.respondNotice(ctx, in, "回答を送信しました")
 }
 
+// handleNoticeSelect は通知カードのセレクトメニューから選択肢が送られたとき、
+// 単一項目フォームの回答としてエージェントへ返す。
+func (s *Server) handleNoticeSelect(ctx context.Context, in notify.Interaction, reqID string) {
+	s.mu.Lock()
+	rec := s.requests[reqID]
+	if rec == nil || rec.State != statePending {
+		s.mu.Unlock()
+		s.respondNotice(ctx, in, "既に処理済みです")
+		return
+	}
+	if s.now().After(rec.Deadline) {
+		delivery, sessID, seq := s.expireLocked(rec)
+		s.mu.Unlock()
+		if delivery {
+			s.deliverResult(sessID, seq)
+		}
+		s.respondNotice(ctx, in, "既に処理済みです")
+		return
+	}
+	if rec.Kind != "notice" || !rec.Msg.NoticeInteractive || len(rec.Msg.NoticeInputs) != 1 {
+		s.mu.Unlock()
+		s.respondNotice(ctx, in, "この通知には回答できません")
+		return
+	}
+	input := rec.Msg.NoticeInputs[0]
+	s.mu.Unlock()
+
+	answer, errText := parseNoticeSelectAnswer(input, in.Data.Values)
+	if errText != "" {
+		s.respondNotice(ctx, in, errText)
+		return
+	}
+
+	s.mu.Lock()
+	rec = s.requests[reqID]
+	if rec == nil || rec.State != statePending {
+		s.mu.Unlock()
+		s.respondNotice(ctx, in, "既に処理済みです")
+		return
+	}
+	if s.now().After(rec.Deadline) {
+		delivery, sessID, seq := s.expireLocked(rec)
+		s.mu.Unlock()
+		if delivery {
+			s.deliverResult(sessID, seq)
+		}
+		s.respondNotice(ctx, in, "既に処理済みです")
+		return
+	}
+	if rec.Kind != "notice" || !rec.Msg.NoticeInteractive || len(rec.Msg.NoticeInputs) != 1 {
+		s.mu.Unlock()
+		s.respondNotice(ctx, in, "この通知には回答できません")
+		return
+	}
+	apply := console.Msg{
+		Type: noticeAnswerDecisionType, ID: rec.Msg.ID,
+		Status: access.Approved, NoticeKey: rec.Key,
+		NoticeKind: rec.Msg.NoticeKind, NoticeAnswer: answer,
+	}
+	rec.State = stateResolved
+	rec.ResolvedBy = "hub"
+	rec.Decision = apply
+	rec.SettleMsg = console.Msg{
+		Type: "noticesettled", NoticeKind: rec.Msg.NoticeKind,
+		NoticeStatus: "回答済み", Status: access.Approved,
+	}
+	rec.dirty = true
+	rec.attempts = 0
+	rec.retryAt = time.Time{}
+	rec.gen++
+	sessID, seq, delivery := s.enqueueLocked(rec.SessionID, rec.ID, rec.Key, apply)
+	s.saveLocked()
+	s.signal()
+	s.mu.Unlock()
+	if delivery {
+		s.deliverResult(sessID, seq)
+	}
+	s.respondNotice(ctx, in, "回答を送信しました")
+}
+
+func parseNoticeSelectAnswer(input console.NoticeInput, selected []string) (map[string]any, string) {
+	key := strings.TrimSpace(input.Key)
+	if key == "" {
+		return nil, "回答項目のキーが無い"
+	}
+	typ := strings.TrimSpace(input.Type)
+	if typ == "" {
+		typ = "string"
+	}
+	if typ != "string" && typ != "multiselect" {
+		return nil, "この項目には回答できません"
+	}
+	if len(input.Options) == 0 || len(input.Options) > 25 {
+		return nil, "この項目には回答できません"
+	}
+	if len(selected) == 0 {
+		return nil, "選択肢を選んでください"
+	}
+	if typ == "string" && len(selected) != 1 {
+		return nil, "選択肢は 1 つだけ選んでください"
+	}
+	values := make([]string, 0, len(selected))
+	seen := map[string]bool{}
+	for _, raw := range selected {
+		n, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil || n < 0 || n >= len(input.Options) {
+			return nil, "選択肢に無い値です"
+		}
+		val := strings.TrimSpace(input.Options[n].Value)
+		if val == "" {
+			val = strings.TrimSpace(input.Options[n].Label)
+		}
+		if val == "" {
+			return nil, "選択肢に無い値です"
+		}
+		if seen[val] {
+			continue
+		}
+		seen[val] = true
+		values = append(values, val)
+	}
+	if typ == "multiselect" {
+		return map[string]any{key: values}, ""
+	}
+	return map[string]any{key: values[0]}, ""
+}
+
 func parseNoticeFormAnswer(inputs []console.NoticeInput, in notify.Interaction) (map[string]any, string) {
 	values := map[string]string{}
 	for _, row := range in.Data.Components {

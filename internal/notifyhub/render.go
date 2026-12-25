@@ -2,6 +2,7 @@ package notifyhub
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -51,16 +52,27 @@ type approvalEmbed struct {
 }
 
 type discordActionRow struct {
-	Type       int             `json:"type"`
-	Components []discordButton `json:"components"`
+	Type       int                `json:"type"`
+	Components []discordComponent `json:"components"`
 }
 
-type discordButton struct {
-	Type     int    `json:"type"`
-	Style    int    `json:"style"`
-	Label    string `json:"label"`
-	CustomID string `json:"custom_id,omitempty"`
-	URL      string `json:"url,omitempty"`
+// discordComponent はボタン (type 2) と文字列セレクトメニュー (type 3) の両方を表す。
+type discordComponent struct {
+	Type        int                   `json:"type"`
+	Style       int                   `json:"style,omitempty"`
+	Label       string                `json:"label,omitempty"`
+	CustomID    string                `json:"custom_id,omitempty"`
+	URL         string                `json:"url,omitempty"`
+	Placeholder string                `json:"placeholder,omitempty"`
+	MinValues   int                   `json:"min_values,omitempty"`
+	MaxValues   int                   `json:"max_values,omitempty"`
+	Options     []discordSelectOption `json:"options,omitempty"`
+}
+
+type discordSelectOption struct {
+	Label       string `json:"label"`
+	Value       string `json:"value"`
+	Description string `json:"description,omitempty"`
 }
 
 type discordAllowedMentions struct {
@@ -91,7 +103,7 @@ func parseCustomID(id string) (requestID, action string, ok bool) {
 		}
 	}
 	switch parts[1] {
-	case "a", "s", "w", "d", "q", "m", "f":
+	case "a", "s", "w", "d", "q", "m", "f", "v":
 		return req, parts[1], true
 	default:
 		return "", "", false
@@ -363,55 +375,111 @@ func buildButtonsFor(kind, requestID string, batchMetadata bool) []discordAction
 	}
 	// Discord のコンポーネント行は 5 ボタンまで。request の 5 ボタンが
 	// ちょうど収まるよう、承認スコープは種別ごとに絞る (コンソールと同じ)。
-	var buttons []discordButton
+	var buttons []discordComponent
 	switch kind {
 	case "request":
-		buttons = []discordButton{
+		buttons = []discordComponent{
 			{Type: 2, Style: 3, Label: "承認（今回のみ）", CustomID: customID(requestID, "a")},
 			{Type: 2, Style: 3, Label: "承認（このセッション）", CustomID: customID(requestID, "s")},
 			{Type: 2, Style: 1, Label: "承認（以後確認しない）", CustomID: customID(requestID, "w")},
 			{Type: 2, Style: 4, Label: "拒否", CustomID: customID(requestID, "d")},
 		}
 	case "relaxrequest":
-		buttons = []discordButton{
+		buttons = []discordComponent{
 			{Type: 2, Style: 3, Label: "承認（今回のみ）", CustomID: customID(requestID, "a")},
 			{Type: 2, Style: 3, Label: "承認（このセッション）", CustomID: customID(requestID, "s")},
 			{Type: 2, Style: 4, Label: "拒否", CustomID: customID(requestID, "d")},
 		}
 	case "batchrequest":
 		if batchMetadata {
-			buttons = []discordButton{
+			buttons = []discordComponent{
 				{Type: 2, Style: 3, Label: "承認（このセッション）", CustomID: customID(requestID, "s")},
 				{Type: 2, Style: 4, Label: "拒否", CustomID: customID(requestID, "d")},
 			}
 		} else {
-			buttons = []discordButton{
+			buttons = []discordComponent{
 				{Type: 2, Style: 3, Label: "承認（今回のみ）", CustomID: customID(requestID, "a")},
 				{Type: 2, Style: 3, Label: "承認（このセッション）", CustomID: customID(requestID, "s")},
 				{Type: 2, Style: 4, Label: "拒否", CustomID: customID(requestID, "d")},
 			}
 		}
 	default:
-		buttons = []discordButton{
+		buttons = []discordComponent{
 			{Type: 2, Style: 3, Label: "承認", CustomID: customID(requestID, "a")},
 			{Type: 2, Style: 4, Label: "拒否", CustomID: customID(requestID, "d")},
 		}
 	}
 	if supportsQuestion(kind) {
-		buttons = append(buttons, discordButton{Type: 2, Style: 2, Label: "質問", CustomID: customID(requestID, "q")})
+		buttons = append(buttons, discordComponent{Type: 2, Style: 2, Label: "質問", CustomID: customID(requestID, "q")})
 	}
 	return []discordActionRow{{Type: 1, Components: buttons}}
 }
 
-// buildNoticeButtons は承認不要の通知に付けるボタンを返す。回答を受け付ける
-// 通知だけ「回答」ボタンを 1 つ付け、それ以外は何も付けない。
+// buildNoticeButtons は承認不要の通知に付ける操作部品を返す。回答を受け付ける
+// 通知だけ「回答」ボタンを付け、選択肢付きの単一項目にはセレクトメニューも添える。
 func buildNoticeButtons(msg console.Msg, requestID string) []discordActionRow {
 	if !msg.NoticeInteractive || len(msg.NoticeInputs) == 0 || len(msg.NoticeInputs) > maxNoticeModalInputs {
 		return []discordActionRow{}
 	}
-	return []discordActionRow{{Type: 1, Components: []discordButton{
+	var rows []discordActionRow
+	if sel, ok := buildNoticeSelect(msg, requestID); ok {
+		rows = append(rows, discordActionRow{Type: 1, Components: []discordComponent{sel}})
+	}
+	rows = append(rows, discordActionRow{Type: 1, Components: []discordComponent{
 		{Type: 2, Style: 1, Label: "回答", CustomID: customID(requestID, "f")},
-	}}}
+	}})
+	return rows
+}
+
+// buildNoticeSelect は選択肢付きの単一項目フォームに文字列セレクトメニューを
+// 作る。選んだ値は選択肢の位置 (0 始まり) で送り、回答時に元の値へ戻す。
+func buildNoticeSelect(msg console.Msg, requestID string) (discordComponent, bool) {
+	if !msg.NoticeInteractive || len(msg.NoticeInputs) != 1 {
+		return discordComponent{}, false
+	}
+	input := msg.NoticeInputs[0]
+	typ := strings.TrimSpace(input.Type)
+	if typ != "" && typ != "string" && typ != "multiselect" {
+		return discordComponent{}, false
+	}
+	if len(input.Options) == 0 || len(input.Options) > 25 {
+		return discordComponent{}, false
+	}
+	opts := make([]discordSelectOption, 0, len(input.Options))
+	for i, opt := range input.Options {
+		label := strings.TrimSpace(opt.Label)
+		if label == "" {
+			label = strings.TrimSpace(opt.Value)
+		}
+		if label == "" {
+			label = strconv.Itoa(i + 1)
+		}
+		label = truncateRunesStrict(sanitizeNoticeModalText(label), 100)
+		if label == "" {
+			label = strconv.Itoa(i + 1)
+		}
+		so := discordSelectOption{Label: label, Value: strconv.Itoa(i)}
+		if d := truncateRunesStrict(sanitizeNoticeModalText(opt.Description), 100); d != "" {
+			so.Description = d
+		}
+		opts = append(opts, so)
+	}
+	placeholder := sanitizeNoticeModalText(input.Label)
+	if placeholder == "" {
+		placeholder = "選択してください"
+	}
+	maxValues := 1
+	if typ == "multiselect" {
+		maxValues = len(opts)
+	}
+	return discordComponent{
+		Type:        3,
+		CustomID:    customID(requestID, "v"),
+		Placeholder: truncateRunesStrict(placeholder, 150),
+		MinValues:   1,
+		MaxValues:   maxValues,
+		Options:     opts,
+	}, true
 }
 
 func buildMessagePayload(kind string, msg console.Msg, requestID string, settled bool, settleMsg console.Msg) discordMessagePayload {

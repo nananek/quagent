@@ -785,6 +785,8 @@ func (s *Server) handleInteraction(ctx context.Context, in notify.Interaction) {
 			s.handleQuestionButton(ctx, in, reqID)
 		case "f":
 			s.handleNoticeFormButton(ctx, in, reqID)
+		case "v":
+			s.handleNoticeSelect(ctx, in, reqID)
 		}
 		return
 	}
