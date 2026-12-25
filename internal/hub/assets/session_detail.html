@@ -14,7 +14,8 @@
   <div class="session-toolbar" role="toolbar" aria-label="セッションの補助操作">
     <button type="button" id="session-details-open" aria-haspopup="dialog">詳細</button>
     <button type="button" id="session-log-open" aria-haspopup="dialog">ログ</button>
-    {{if eq .OpenCode "true"}}<a class="toolbar-link" id="opencode-open" href="/opencode/{{.ID}}/">OpenCode を開く</a>{{else if ne .Agent "none"}}<a class="toolbar-link" href="/session/{{.ID}}">端末を開く</a>{{end}}
+    {{if ne .Agent "none"}}<a class="toolbar-link" id="terminal-open" href="/session/{{.ID}}">端末を開く</a>{{end}}
+    {{if eq .OpenCode "true"}}<a class="toolbar-link" id="opencode-open" href="{{.OpenCodeHref}}">OpenCode を開く</a>{{end}}
     <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}" aria-haspopup="dialog">エージェントを終了</button>
   </div>
   <p id="terminate-status" class="login-status" role="status" aria-live="polite"></p>
@@ -43,7 +44,7 @@
       <section class="op-section" id="opencode-section" aria-labelledby="opencode-title">
         <h2 id="opencode-title">OpenCode</h2>
         <p class="reason">VM 内の opencode serve をブラウザから操作・閲覧します。</p>
-        <p><a class="toolbar-link" id="opencode-link" href="/opencode/{{.ID}}/">OpenCode を開く</a></p>
+        <p><a class="toolbar-link" id="opencode-link" href="{{.OpenCodeHref}}">OpenCode を開く</a></p>
       </section>
       {{else if ne .Agent "none"}}
       <section class="op-section" id="terminal-section" aria-labelledby="terminal-title">

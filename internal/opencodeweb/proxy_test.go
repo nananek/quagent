@@ -306,11 +306,356 @@ func TestProxySSEStreamsImmediately(t *testing.T) {
 	}
 }
 
-func TestAllowBodyLimit(t *testing.T) {
+func TestProxyDirectPathNormalizationAndAllowlist(t *testing.T) {
+	up, _ := startFakeUpstream(t)
+	s, client := startProxy(t, up)
+	base, token := proxyBase(t, s)
+
+	// dot segment や重複スラッシュを正規化してから認証を判定する。
+	for _, p := range []string{"/./api/echo", "/api//echo", "/x/../api/echo", "/config", "/session", "/path"} {
+		req, _ := http.NewRequest(http.MethodGet, base+p, nil)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("未認証 %s = %d, want 401", p, resp.StatusCode)
+		}
+	}
+	// root と明示的な静的資産は認証免除。
+	for _, p := range []string{"/", "/boot.js", "/fonts/InterVariable.woff2", "/snippets/x/inline0.js", "/manifest.webmanifest"} {
+		resp, err := client.Get(base + p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("静的資産 %s = %d, want 200", p, resp.StatusCode)
+		}
+	}
+	// 静的資産でも GET/HEAD 以外は認証が必要。
+	req, _ := http.NewRequest(http.MethodPost, base+"/boot.js", strings.NewReader("x"))
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("POST /boot.js = %d, want 401", resp.StatusCode)
+	}
+	// 正規化後のパスでも認証済みなら通る。
+	req, _ = http.NewRequest(http.MethodGet, base+"/./api/echo", nil)
+	req.Header.Set("Authorization", basic(token))
+	resp, err = client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("認証済み /./api/echo = %d %s", resp.StatusCode, body)
+	}
+}
+
+func TestProxyDirectStripsRefererAndSetCookie(t *testing.T) {
+	var gotReferer string
+	up := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotReferer = r.Header.Get("Referer")
+		w.Header().Set("Set-Cookie", "upstream=secret")
+		_, _ = io.WriteString(w, "ok")
+	})
+	upSock := filepath.Join(t.TempDir(), "upstream.sock")
+	ln, err := net.Listen("unix", upSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: up}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	s, err := Start(Options{
+		UpstreamPassword: "upstream-secret",
+		SocketPath:       filepath.Join(t.TempDir(), "opencode.sock"),
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", upSock)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	base, token := proxyBase(t, s)
+	req, _ := http.NewRequest(http.MethodGet, base+"/api/echo", nil)
+	req.Header.Set("Authorization", basic(token))
+	req.Header.Set("Referer", base+"/?password="+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if gotReferer != "" {
+		t.Errorf("上流へ Referer が渡った: %q", gotReferer)
+	}
+	if ck := resp.Header.Get("Set-Cookie"); ck != "" {
+		t.Errorf("上流の Set-Cookie が透過された: %q", ck)
+	}
+}
+
+func TestProxyDirectResponseHeaderLimit(t *testing.T) {
+	upSock := filepath.Join(t.TempDir(), "upstream.sock")
+	ln, err := net.Listen("unix", upSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Huge", strings.Repeat("A", 1<<20))
+		_, _ = io.WriteString(w, "ok")
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	s, err := Start(Options{
+		UpstreamPassword: "upstream-secret",
+		SocketPath:       filepath.Join(t.TempDir(), "opencode.sock"),
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", upSock)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	base, _ := proxyBase(t, s)
+	resp, err := http.Get(base + "/")
+	if err != nil {
+		return
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("巨大な応答ヘッダが透過された: %d", resp.StatusCode)
+	}
+}
+
+func TestProxyDirectChunkedBodyLimit(t *testing.T) {
+	upSock := filepath.Join(t.TempDir(), "upstream.sock")
+	ln, err := net.Listen("unix", upSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = io.WriteString(w, "ok")
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	s, err := Start(Options{
+		UpstreamPassword: "upstream-secret",
+		SocketPath:       filepath.Join(t.TempDir(), "opencode.sock"),
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", upSock)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	base, token := proxyBase(t, s)
+
+	req, _ := http.NewRequest(http.MethodPost, base+"/api/echo", &bigBody{remaining: maxRequestBody + 1024})
+	req.ContentLength = -1
+	req.Header.Set("Authorization", basic(token))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("chunked 上限超過 = %d %s, want 413", resp.StatusCode, body)
+	}
+}
+
+type bigBody struct{ remaining int64 }
+
+func (b *bigBody) Read(p []byte) (int, error) {
+	if b.remaining <= 0 {
+		return 0, io.EOF
+	}
+	n := int64(len(p))
+	if n > b.remaining {
+		n = b.remaining
+	}
+	for i := int64(0); i < n; i++ {
+		p[i] = 'x'
+	}
+	b.remaining -= n
+	return int(n), nil
+}
+
+func TestProxyReloadsPasswordOn401(t *testing.T) {
+	upSock := filepath.Join(t.TempDir(), "upstream.sock")
+	ln, err := net.Listen("unix", upSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	expected := basic("old-password")
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		want := expected
+		mu.Unlock()
+		if r.Header.Get("Authorization") != want {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"_tag":"UnauthorizedError"}`)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		_, _ = io.WriteString(w, "ok:"+string(body))
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	var reloads int
+	var reloadMu sync.Mutex
+	s, err := Start(Options{
+		UpstreamPassword: "old-password",
+		SocketPath:       filepath.Join(t.TempDir(), "opencode.sock"),
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", upSock)
+		},
+		ReloadPassword: func(context.Context) (string, error) {
+			reloadMu.Lock()
+			reloads++
+			reloadMu.Unlock()
+			mu.Lock()
+			defer mu.Unlock()
+			return "new-password", nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	base, token := proxyBase(t, s)
+
+	mu.Lock()
+	expected = basic("new-password")
+	mu.Unlock()
+
+	// 本文なしの GET は再読込後にそのまま再試行される。
+	req, _ := http.NewRequest(http.MethodGet, base+"/api/echo", nil)
+	req.Header.Set("Authorization", basic(token))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(string(body), "ok:") {
+		t.Fatalf("Password 再読込後の GET = %d %s", resp.StatusCode, body)
+	}
+	reloadMu.Lock()
+	gotReloads := reloads
+	reloadMu.Unlock()
+	if gotReloads != 1 {
+		t.Errorf("reload 回数 = %d, want 1", gotReloads)
+	}
+
+	// パスワードを再度変え、小さな本文付き POST も再生して再試行する。
+	mu.Lock()
+	expected = basic("third-password")
+	mu.Unlock()
+	reloadMu.Lock()
+	reloads = 0
+	reloadMu.Unlock()
+	// reload が新しい値を返すよう差し替えられないため、同じ new-password では
+	// 失敗する。ここでは 401 が返ることを確認し、再試行ループしないことも見る。
+	req, _ = http.NewRequest(http.MethodPost, base+"/api/echo", strings.NewReader("payload"))
+	req.Header.Set("Authorization", basic(token))
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("更新されないパスワードでの POST = %d, want 401", resp.StatusCode)
+	}
+}
+
+func TestProxyRetryPostReplaysSmallBody(t *testing.T) {
+	upSock := filepath.Join(t.TempDir(), "upstream.sock")
+	ln, err := net.Listen("unix", upSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	expected := basic("old-password")
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		want := expected
+		mu.Unlock()
+		if r.Header.Get("Authorization") != want {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		_, _ = io.WriteString(w, "ok:"+string(body))
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	s, err := Start(Options{
+		UpstreamPassword: "old-password",
+		SocketPath:       filepath.Join(t.TempDir(), "opencode.sock"),
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", upSock)
+		},
+		ReloadPassword: func(context.Context) (string, error) { return "new-password", nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	base, token := proxyBase(t, s)
+	mu.Lock()
+	expected = basic("new-password")
+	mu.Unlock()
+	req, _ := http.NewRequest(http.MethodPost, base+"/api/echo", strings.NewReader("payload"))
+	req.Header.Set("Authorization", basic(token))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "ok:payload" {
+		t.Fatalf("本文付き再試行 = %d %q", resp.StatusCode, body)
+	}
+}
+
+func TestRequestBodyLimit(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader("x"))
 	req.ContentLength = maxRequestBody + 1
 	rr := httptest.NewRecorder()
-	if allowBody(rr, req) || rr.Code != http.StatusRequestEntityTooLarge {
-		t.Errorf("上限超過の本文が拒否されない: code=%d", rr.Code)
+	if _, ok := limitRequestBody(rr, req); ok || rr.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("上限超過の本文が拒否されない: ok=%v code=%d", ok, rr.Code)
+	}
+
+	// chunked で上限を超えた場合は読み取りエラーになり、状態が exceeded になる。
+	req = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(strings.Repeat("x", maxRequestBody+1)))
+	req.ContentLength = -1
+	rr = httptest.NewRecorder()
+	limited, ok := limitRequestBody(rr, req)
+	if !ok {
+		t.Fatal("chunked リクエストが拒否された")
+	}
+	if _, err := io.ReadAll(limited.Body); err == nil {
+		t.Fatal("上限超過の chunked 本文がエラーにならない")
 	}
 }

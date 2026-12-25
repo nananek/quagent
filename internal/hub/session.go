@@ -39,6 +39,8 @@ type Session struct {
 	RunVersion    int
 	VersionStatus string
 
+	opencodeToken string // opencode web の capability (サンドボックス化したページから使う)
+
 	mu          sync.Mutex
 	conns       int      // このセッションに紐づく登録接続の数 (登録時は 1)
 	secret      string   // 現在のワンタイム URL のシークレット (交換で消費される)
@@ -307,6 +309,7 @@ func newSession(id, name, repo, agent, tmux, console string) (*Session, error) {
 	}
 	return &Session{
 		ID: id, Name: name, Repo: repo, Agent: agent, Tmux: tmux, Console: console,
+		opencodeToken: newToken(),
 		VersionStatus: VersionUnknown, Registered: time.Now(), secret: secret,
 		conns: 1,
 	}, nil

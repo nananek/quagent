@@ -1229,6 +1229,9 @@ runcmd:
 			CID:              g.cid,
 			UpstreamPassword: opencodePassword,
 			SocketPath:       paths.OpenCodeSocket(work),
+			ReloadPassword: func(context.Context) (string, error) {
+				return readOpencodeServerPassword(g)
+			},
 		})
 		if err != nil {
 			return fmt.Errorf("opencode web プロキシを起動できない: %w", err)
@@ -1620,6 +1623,21 @@ func writeOpencodeServerPassword(g vmGuest, password string) error {
 		return fmt.Errorf("opencode serve のパスワードを VM へ書けない: %v: %s", err, out)
 	}
 	return nil
+}
+
+// readOpencodeServerPassword は VM のパスワードファイルを読み直す。
+// opencode serve が再起動してパスワードが変わったときの再認証に使う。
+func readOpencodeServerPassword(g vmGuest) (string, error) {
+	script := `cat "$HOME/` + opencodeServerPasswordRelPath + `"`
+	out, err := g.sh(script, nil)
+	if err != nil {
+		return "", fmt.Errorf("opencode serve のパスワードを読めない: %v: %s", err, out)
+	}
+	password := strings.TrimSpace(string(out))
+	if password == "" {
+		return "", fmt.Errorf("opencode serve のパスワードが空")
+	}
+	return password, nil
 }
 
 // finishTmp は VM の /work/.tmp を host の .tmp へ回収する。回収できなければ

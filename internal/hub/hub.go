@@ -395,13 +395,6 @@ const csp = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inl
 // securityHeaders は CSP と周辺の防御ヘッダを付ける。
 func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// opencode web は上流の CSP (WebAssembly と worker を許可) をそのまま
-		// 使う。hub の CSP を重ねると画面が動かなくなるため、この経路だけ
-		// 付けずに上流の応答ヘッダを尊重する。
-		if strings.HasPrefix(r.URL.Path, "/opencode/") {
-			next.ServeHTTP(w, r)
-			return
-		}
 		h := w.Header()
 		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Content-Type-Options", "nosniff")

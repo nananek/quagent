@@ -3,6 +3,7 @@ package hub
 import (
 	"bufio"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net"
@@ -47,6 +48,7 @@ func startFakeOpenCodeUpstream(t *testing.T, sock string) *http.Server {
 		}
 		if r.URL.Path == "/api/echo" {
 			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Set-Cookie", "upstream=secret")
 			_ = json.NewEncoder(w).Encode(map[string]string{
 				"path": r.URL.Path, "query": r.URL.RawQuery,
 				"cookie": lastCookie, "auth": lastAuth, "referer": lastReferer,
@@ -109,7 +111,7 @@ func TestOpenCodeProxyPathAuthAndHeaders(t *testing.T) {
 		t.Errorf("末尾スラッシュ転送 = %d Location=%q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 
-	// ルートは上流の "/" へ。CSP は上流のものを残す。
+	// ルートは上流の "/" へ。VM 制御の HTML は hub オリジンから隔離する CSP を強制する。
 	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/opencode/r1/", nil)
 	req.AddCookie(&http.Cookie{Name: cookieName, Value: opTok})
 	resp, err = http.DefaultClient.Do(req)
@@ -121,8 +123,12 @@ func TestOpenCodeProxyPathAuthAndHeaders(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || string(body) != "<html>/</html>" {
 		t.Errorf("root = %d %q", resp.StatusCode, body)
 	}
-	if resp.Header.Get("Content-Security-Policy") != "custom-csp" {
-		t.Errorf("CSP = %q, want upstream の custom-csp", resp.Header.Get("Content-Security-Policy"))
+	csp := resp.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "sandbox") || strings.Contains(csp, "allow-same-origin") || csp == "custom-csp" {
+		t.Errorf("CSP が VM 制御のままか sandbox 隔離されていない: %q", csp)
+	}
+	if resp.Header.Get("X-Content-Type-Options") != "nosniff" || resp.Header.Get("X-Frame-Options") != "DENY" {
+		t.Errorf("防御ヘッダが無い: nosniff=%q xfo=%q", resp.Header.Get("X-Content-Type-Options"), resp.Header.Get("X-Frame-Options"))
 	}
 
 	// パス接頭辞を外して転送し、hub の Cookie / Referer を漏らさない。
@@ -145,6 +151,9 @@ func TestOpenCodeProxyPathAuthAndHeaders(t *testing.T) {
 	if got["path"] != "/api/echo" || got["query"] != "a=1" || got["cookie"] != "" || got["auth"] != "" || got["referer"] != "" {
 		t.Errorf("上流への転送内容 = %v", got)
 	}
+	if ck := resp.Header.Get("Set-Cookie"); ck != "" {
+		t.Errorf("上流の Set-Cookie が透過された: %q", ck)
+	}
 
 	// クロスサイト Origin は拒否。
 	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/opencode/r1/api/echo", nil)
@@ -158,6 +167,81 @@ func TestOpenCodeProxyPathAuthAndHeaders(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden {
 		t.Errorf("不正 Origin = %d, want 403", resp.StatusCode)
 	}
+}
+
+func TestOpenCodeCapabilitySandboxAndCORS(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	sock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	startFakeOpenCodeUpstream(t, sock)
+	s := newTestServer()
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess.OpenCode = sock
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	capPath := "/opencode/r1/" + sess.opencodeToken
+
+	// sandbox 内 (Cookie なし・Opaque origin) からの API 呼び出しは capability パスで通る。
+	req, _ := http.NewRequest(http.MethodGet, ts.URL+capPath+"/api/echo?a=1&password="+sess.opencodeToken, nil)
+	req.Header.Set("Origin", "null")
+	req.Header.Set("Authorization", "Basic "+basicAuthString("opencode:"+sess.opencodeToken))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("capability API = %d %s", resp.StatusCode, body)
+	}
+	if resp.Header.Get("Access-Control-Allow-Origin") != "*" || resp.Header.Get("Access-Control-Expose-Headers") != "*" {
+		t.Errorf("CORS ヘッダが無い: %v", resp.Header)
+	}
+	if !strings.Contains(resp.Header.Get("Content-Security-Policy"), "sandbox") {
+		t.Errorf("capability 応答にも sandbox CSP が必要: %q", resp.Header.Get("Content-Security-Policy"))
+	}
+	var got map[string]string
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["path"] != "/api/echo" || got["query"] != "a=1" {
+		t.Errorf("capability パス/クエリが上流へ正しく渡らない: %v", got)
+	}
+	if strings.Contains(got["query"], "password") {
+		t.Errorf("capability の password クエリが上流へ漏れた: %v", got)
+	}
+
+	// preflight は Cookie なしで 204 と CORS 許可を返す。
+	req, _ = http.NewRequest(http.MethodOptions, ts.URL+capPath+"/api/echo", nil)
+	req.Header.Set("Origin", "null")
+	req.Header.Set("Access-Control-Request-Method", "POST")
+	req.Header.Set("Access-Control-Request-Headers", "authorization,content-type")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent || resp.Header.Get("Access-Control-Allow-Origin") != "*" ||
+		!strings.Contains(resp.Header.Get("Access-Control-Allow-Headers"), "Authorization") {
+		t.Errorf("preflight = %d %v", resp.StatusCode, resp.Header)
+	}
+
+	// 不正な capability は 401。
+	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/opencode/r1/not-the-token/api/echo", nil)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("不正 capability = %d, want 401", resp.StatusCode)
+	}
+}
+
+func basicAuthString(raw string) string {
+	return base64.StdEncoding.EncodeToString([]byte(raw))
 }
 
 func TestOpenCodeProxySSE(t *testing.T) {
@@ -234,27 +318,33 @@ func TestOpenCodeSessionPageAndRegister(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("session detail = %d %s", code, body)
 	}
-	for _, want := range []string{`href="/opencode/r1/"`, `id="opencode-link"`} {
+	ocHref := "/opencode/r1/" + sess.opencodeToken + "/"
+	for _, want := range []string{
+		`id="terminal-open" href="/session/r1"`,
+		`id="opencode-open" href="` + ocHref + `"`,
+		`id="opencode-link" href="` + ocHref + `"`,
+	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("session detail に %q が無い: %s", want, body)
 		}
 	}
 	for _, unwanted := range []string{`id="terminal"`, `/assets/xterm.js`} {
 		if strings.Contains(body, unwanted) {
-			t.Errorf("opencode web の画面に %q が残っている: %s", unwanted, body)
+			t.Errorf("opencode web の詳細画面に %q が残っている: %s", unwanted, body)
 		}
 	}
-	// 旧端末画面 URL は opencode web へ転送する。
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// /session/<id> は xterm の端末画面をそのまま返す (opencode でもリダイレクトしない)。
 	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/session/r1", nil)
 	req.AddCookie(&http.Cookie{Name: cookieName, Value: opTok})
-	resp, err := client.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
+	termBody, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/sessions/r1" {
-		t.Errorf("/session/r1 = %d Location=%q", resp.StatusCode, resp.Header.Get("Location"))
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(termBody), `id="terminal"`) ||
+		!strings.Contains(string(termBody), `/assets/xterm.js`) {
+		t.Errorf("/session/r1 = %d %s", resp.StatusCode, termBody)
 	}
 
 	// 登録 API は socket パス検証を通ったものだけ受け取る。

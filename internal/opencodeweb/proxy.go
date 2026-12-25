@@ -9,19 +9,23 @@
 package opencodeweb
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"os"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/net/netutil"
@@ -35,7 +39,14 @@ const (
 	maxRequestBody = 64 << 20
 	// maxConnections は loopback / unix socket それぞれの同時接続上限。
 	maxConnections = 64
+	// maxResponseHeaderBytes は上流応答ヘッダの上限。
+	maxResponseHeaderBytes = 64 << 10
+	// maxReplayBody は上流 401 時の再試行で再生する本文の上限。これを超える
+	// 本文は再送せず、新しいパスワードだけを次のリクエストへ使う。
+	maxReplayBody = 1 << 20
 )
+
+var errBodyTooLarge = errors.New("request body too large")
 
 // Options はプロキシの起動設定。
 type Options struct {
@@ -45,6 +56,9 @@ type Options struct {
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// UpstreamPassword はゲストの opencode serve に設定したパスワード。
 	UpstreamPassword string
+	// ReloadPassword は上流が 401 を返したときにゲストのパスワードファイルを
+	// 読み直す差し替え口。nil なら再読込しない。
+	ReloadPassword func(ctx context.Context) (string, error)
 	// SocketPath は hub から接続する unix socket のパス (0600)。
 	SocketPath string
 }
@@ -71,6 +85,64 @@ func NewSecret() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b[:]), nil
 }
 
+type upstreamAuth struct {
+	password atomic.Value // string
+}
+
+func newUpstreamAuth(password string) *upstreamAuth {
+	a := &upstreamAuth{}
+	a.password.Store(password)
+	return a
+}
+
+func (a *upstreamAuth) get() string { return a.password.Load().(string) }
+
+func (a *upstreamAuth) set(password string) { a.password.Store(password) }
+
+// retryOnUnauthorized は上流が 401 を返したらパスワードを読み直し、1 回だけ
+// 再試行する RoundTripper。本文が小さく再生可能なリクエストだけを再送する。
+type retryOnUnauthorized struct {
+	base   http.RoundTripper
+	reload func(context.Context) (string, error)
+	auth   *upstreamAuth
+}
+
+func (t *retryOnUnauthorized) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized || t.reload == nil {
+		return resp, err
+	}
+	cur := t.auth.get()
+	next, rerr := t.reload(req.Context())
+	if rerr != nil {
+		return resp, nil
+	}
+	next = strings.TrimSpace(next)
+	if next == "" || next == cur {
+		return resp, nil
+	}
+	// 次のリクエストから新しいパスワードを使う。
+	t.auth.set(next)
+
+	retryReq := req.Clone(req.Context())
+	retryReq.Header = req.Header.Clone()
+	retryReq.Header.Set("Authorization", basicAuth(next))
+	if req.Body != nil && req.Body != http.NoBody {
+		if req.GetBody == nil {
+			return resp, nil
+		}
+		body, gerr := req.GetBody()
+		if gerr != nil {
+			return resp, nil
+		}
+		retryReq.Body = body
+	}
+	// 元の応答を読み捨ててから 1 回だけ再試行する。
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	_ = resp.Body.Close()
+	return t.base.RoundTrip(retryReq)
+}
+
 // Start は loopback の HTTP プロキシと hub 用 unix socket プロキシを開始する。
 func Start(opts Options) (*Server, error) {
 	if opts.UpstreamPassword == "" {
@@ -91,15 +163,20 @@ func Start(opts Options) (*Server, error) {
 		}
 	}
 	transport := &http.Transport{
-		Proxy:               nil,
-		DialContext:         dial,
-		MaxIdleConns:        16,
-		MaxIdleConnsPerHost: 16,
-		IdleConnTimeout:     60 * time.Second,
-		DisableCompression:  true,
-		ForceAttemptHTTP2:   false,
+		Proxy:                  nil,
+		DialContext:            dial,
+		MaxIdleConns:           16,
+		MaxIdleConnsPerHost:    16,
+		IdleConnTimeout:        60 * time.Second,
+		DisableCompression:     true,
+		ForceAttemptHTTP2:      false,
+		MaxResponseHeaderBytes: maxResponseHeaderBytes,
 	}
-	upstreamAuth := basicAuth(opts.UpstreamPassword)
+	auth := newUpstreamAuth(opts.UpstreamPassword)
+	var rt http.RoundTripper = transport
+	if opts.ReloadPassword != nil {
+		rt = &retryOnUnauthorized{base: transport, reload: opts.ReloadPassword, auth: auth}
+	}
 
 	makeProxy := func() *httputil.ReverseProxy {
 		return &httputil.ReverseProxy{
@@ -108,22 +185,25 @@ func Start(opts Options) (*Server, error) {
 				pr.Out.URL.Host = "127.0.0.1:" + strconv.Itoa(guest.OpenCodeGuestPort)
 				pr.Out.Host = pr.Out.URL.Host
 				// ブラウザの Cookie (hub のログイン Cookie を含む) や任意の
-				// Authorization を VM へ漏らさない。上流には専用パスワードだけを付ける。
+				// Authorization、Referer を VM へ漏らさない。上流には専用パスワードだけを付ける。
 				pr.Out.Header.Del("Cookie")
 				pr.Out.Header.Del("Authorization")
 				pr.Out.Header.Del("Proxy-Authorization")
-				pr.Out.Header.Set("Authorization", upstreamAuth)
+				pr.Out.Header.Del("Referer")
+				pr.Out.Header.Set("Authorization", basicAuth(auth.get()))
 			},
-			Transport:     transport,
+			Transport:     rt,
 			FlushInterval: -1, // SSE を即時フラッシュする
 			ModifyResponse: func(resp *http.Response) error {
+				resp.Header.Del("Set-Cookie")
+				resp.Header.Del("Set-Cookie2")
+				resp.Header.Del("Clear-Site-Data")
 				resp.Header.Set("X-Content-Type-Options", "nosniff")
 				resp.Header.Set("X-Frame-Options", "DENY")
+				resp.Header.Set("Referrer-Policy", "no-referrer")
 				return nil
 			},
-			ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-				http.Error(w, "opencode serve に接続できない", http.StatusBadGateway)
-			},
+			ErrorHandler: proxyErrorHandler,
 		}
 	}
 
@@ -173,6 +253,7 @@ func Start(opts Options) (*Server, error) {
 			http.Error(w, "forbidden origin", http.StatusForbidden)
 			return
 		}
+		r = normalizeRequestPath(r)
 		if requiresToken(r.Method, r.URL.Path) && !validAccessToken(r.Header.Get("Authorization"), accessTok) {
 			w.Header().Set("WWW-Authenticate", `Basic realm="opencode"`)
 			w.Header().Set("Content-Type", "application/json")
@@ -180,14 +261,16 @@ func Start(opts Options) (*Server, error) {
 			_, _ = w.Write([]byte(`{"_tag":"UnauthorizedError","message":"Authentication required"}`))
 			return
 		}
-		if !allowBody(w, r) {
+		r, ok := limitRequestBody(w, r)
+		if !ok {
 			return
 		}
 		tcpProxy.ServeHTTP(w, r)
 	})
 
 	unixHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !allowBody(w, r) {
+		r, ok := limitRequestBody(w, r)
+		if !ok {
 			return
 		}
 		unixProxy.ServeHTTP(w, r)
@@ -240,20 +323,65 @@ func (s *Server) Close() {
 	})
 }
 
-// requiresToken は opencode serve のうち、アクセストークンで守る API 系パスかを返す。
-// root と静的資産は HTML のブートストラップ (URL の ?password= を読む前) に必要なので
-// 素通しし、上流の認証はプロキシが付与する。
-func requiresToken(method, path string) bool {
-	if method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions {
+// normalizeRequestPath はパスを正規化したリクエストを返す。認証判定の前に
+// dot segment や重複スラッシュを除去し、上流の URL 正規化とのずれで保護を
+// 迂回されないようにする。
+func normalizeRequestPath(r *http.Request) *http.Request {
+	norm := normalizePath(r.URL.Path)
+	if norm == r.URL.Path {
+		return r
+	}
+	u := *r.URL
+	u.Path = norm
+	u.RawPath = ""
+	r2 := r.Clone(r.Context())
+	r2.URL = &u
+	return r2
+}
+
+func normalizePath(p string) string {
+	if p == "" {
+		return "/"
+	}
+	// WHATWG URL の特殊スキームはバックスラッシュをスラッシュとして扱うため、
+	// 上流の解釈とずれないようここでも同じように扱う。
+	p = strings.ReplaceAll(p, "\\", "/")
+	trailing := strings.HasSuffix(p, "/")
+	clean := path.Clean(p)
+	if !strings.HasPrefix(clean, "/") {
+		clean = "/" + clean
+	}
+	if trailing && clean != "/" {
+		clean += "/"
+	}
+	return clean
+}
+
+// requiresToken はアクセストークンが必要なパスかを返す。認証免除は root と
+// 明示的な静的資産 allowlist だけにし、それ以外の全パス・全メソッドで要求する。
+func requiresToken(method, p string) bool {
+	return !staticAssetAllowed(method, p)
+}
+
+func staticAssetAllowed(method, p string) bool {
+	if method != http.MethodGet && method != http.MethodHead {
+		return false
+	}
+	if p == "/" {
 		return true
 	}
-	if path == "/api" || strings.HasPrefix(path, "/api/") {
+	switch p {
+	case "/boot.js", "/app.js", "/app_bg.wasm", "/sw.js",
+		"/favicon.ico", "/favicon.svg", "/robots.txt",
+		"/manifest.json", "/manifest.webmanifest":
 		return true
 	}
-	if path == "/auth" || strings.HasPrefix(path, "/auth/") {
-		return true
+	for _, prefix := range []string{"/fonts/", "/snippets/", "/icons/", "/i18n/"} {
+		if strings.HasPrefix(p, prefix) && len(p) > len(prefix) {
+			return true
+		}
 	}
-	return path == "/openapi.json"
+	return false
 }
 
 func validAccessToken(header, token string) bool {
@@ -272,14 +400,106 @@ func validAccessToken(header, token string) bool {
 	return subtle.ConstantTimeCompare([]byte(pass), []byte(token)) == 1
 }
 
-// allowBody はリクエストが上限を超えていれば 413 を返し、超えないよう本文を制限する。
-func allowBody(w http.ResponseWriter, r *http.Request) bool {
+type bodyLimitState struct {
+	exceeded atomic.Bool
+}
+
+type bodyLimitKey struct{}
+
+type limitedBody struct {
+	r         io.ReadCloser
+	remaining int64
+	state     *bodyLimitState
+
+	mu             sync.Mutex
+	replay         []byte
+	replayOverflow bool
+	complete       bool
+}
+
+func (b *limitedBody) Read(p []byte) (int, error) {
+	n, err := b.readLimited(p)
+	if n > 0 {
+		b.mu.Lock()
+		if !b.replayOverflow {
+			if len(b.replay)+n <= maxReplayBody {
+				b.replay = append(b.replay, p[:n]...)
+			} else {
+				b.replayOverflow = true
+				b.replay = nil
+			}
+		}
+		b.mu.Unlock()
+	}
+	if err == io.EOF {
+		b.mu.Lock()
+		b.complete = true
+		b.mu.Unlock()
+	}
+	return n, err
+}
+
+func (b *limitedBody) readLimited(p []byte) (int, error) {
+	if b.remaining == 0 {
+		var one [1]byte
+		for {
+			n, err := b.r.Read(one[:])
+			if n > 0 {
+				b.state.exceeded.Store(true)
+				return 0, errBodyTooLarge
+			}
+			if err != nil {
+				return 0, err
+			}
+		}
+	}
+	if int64(len(p)) > b.remaining {
+		p = p[:b.remaining]
+	}
+	n, err := b.r.Read(p)
+	b.remaining -= int64(n)
+	return n, err
+}
+
+func (b *limitedBody) Close() error { return b.r.Close() }
+
+func (b *limitedBody) replaySnapshot() ([]byte, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.complete || b.replayOverflow {
+		return nil, false
+	}
+	return append([]byte(nil), b.replay...), true
+}
+
+// limitRequestBody は Content-Length 既知の超過を 413 で断り、chunked 本文も
+// 上限を超えたら errBodyTooLarge を返すラッパーに差し替える。
+func limitRequestBody(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
 	if r.ContentLength > maxRequestBody {
 		http.Error(w, "リクエストが大きすぎる", http.StatusRequestEntityTooLarge)
-		return false
+		return nil, false
 	}
-	if r.Body != nil {
-		r.Body = http.MaxBytesReader(w, r.Body, maxRequestBody)
+	if r.Body == nil || r.Body == http.NoBody {
+		return r, true
 	}
-	return true
+	st := &bodyLimitState{}
+	lb := &limitedBody{r: r.Body, remaining: maxRequestBody, state: st}
+	r = r.WithContext(context.WithValue(r.Context(), bodyLimitKey{}, st))
+	r.Body = lb
+	r.GetBody = func() (io.ReadCloser, error) {
+		buf, ok := lb.replaySnapshot()
+		if !ok {
+			return nil, errors.New("request body cannot be replayed")
+		}
+		return io.NopCloser(bytes.NewReader(buf)), nil
+	}
+	return r, true
+}
+
+func proxyErrorHandler(w http.ResponseWriter, r *http.Request, _ error) {
+	if st, ok := r.Context().Value(bodyLimitKey{}).(*bodyLimitState); ok && st.exceeded.Load() {
+		http.Error(w, "リクエストが大きすぎる", http.StatusRequestEntityTooLarge)
+		return
+	}
+	http.Error(w, "opencode serve に接続できない", http.StatusBadGateway)
 }

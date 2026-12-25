@@ -494,18 +494,10 @@ func (s *Server) handleSessionPage(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		if sess.OpenCode != "" {
-			http.Redirect(w, r, "/sessions/"+url.PathEscape(sess.ID), http.StatusFound)
-			return
-		}
 		s.renderSessionPage(w, sess)
 	case authSession:
 		if cookieSess.ID != id {
 			s.unauthorized(w)
-			return
-		}
-		if cookieSess.OpenCode != "" {
-			http.Redirect(w, r, "/sessions/"+url.PathEscape(cookieSess.ID), http.StatusFound)
 			return
 		}
 		s.renderSessionPage(w, cookieSess)
@@ -567,7 +559,7 @@ func (s *Server) renderSessionDetail(w http.ResponseWriter, sess *Session) {
 	s.renderHTML(w, http.StatusOK, sessionDetailTemplate, map[string]string{
 		"Name": sess.Name, "ID": sess.ID, "Agent": sess.Agent,
 		"Remote": strconv.FormatBool(sess.Remote), "OpenCode": strconv.FormatBool(sess.OpenCode != ""),
-		"Host": s.displayHost(),
+		"OpenCodeHref": openCodeHref(sess), "Host": s.displayHost(),
 	})
 }
 
