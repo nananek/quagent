@@ -447,12 +447,14 @@ func buildNoticeSelect(msg console.Msg, requestID string) (discordComponent, boo
 	}
 	opts := make([]discordSelectOption, 0, len(input.Options))
 	for i, opt := range input.Options {
-		label := strings.TrimSpace(opt.Label)
-		if label == "" {
-			label = strings.TrimSpace(opt.Value)
+		rawLabel := strings.TrimSpace(opt.Label)
+		rawValue := strings.TrimSpace(opt.Value)
+		if rawLabel == "" && rawValue == "" {
+			continue
 		}
+		label := rawLabel
 		if label == "" {
-			label = strconv.Itoa(i + 1)
+			label = rawValue
 		}
 		label = truncateRunesStrict(sanitizeNoticeModalText(label), 100)
 		if label == "" {
@@ -463,6 +465,9 @@ func buildNoticeSelect(msg console.Msg, requestID string) (discordComponent, boo
 			so.Description = d
 		}
 		opts = append(opts, so)
+	}
+	if len(opts) == 0 {
+		return discordComponent{}, false
 	}
 	placeholder := sanitizeNoticeModalText(input.Label)
 	if placeholder == "" {

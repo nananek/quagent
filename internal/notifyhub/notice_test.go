@@ -483,3 +483,27 @@ func TestNoticeSelectBuildAndParse(t *testing.T) {
 		}
 	}
 }
+
+func TestNoticeSelectSkipsEmptyOptions(t *testing.T) {
+	msg := console.Msg{
+		Type: "notice", NoticeInteractive: true,
+		NoticeInputs: []console.NoticeInput{{
+			Key: "q0", Label: "色", Type: "string",
+			Options: []console.NoticeOption{
+				{Label: "", Value: ""},
+				{Label: "有効", Value: "ok"},
+			},
+		}},
+	}
+	sel, ok := buildNoticeSelect(msg, "req")
+	if !ok {
+		t.Fatal("セレクトメニューが作られない")
+	}
+	if len(sel.Options) != 1 || sel.Options[0].Label != "有効" || sel.Options[0].Value != "1" {
+		t.Fatalf("選択肢 = %+v", sel.Options)
+	}
+	answer, errText := parseNoticeSelectAnswer(msg.NoticeInputs[0], []string{sel.Options[0].Value})
+	if errText != "" || answer["q0"] != "ok" {
+		t.Fatalf("回答 = %#v err=%q", answer["q0"], errText)
+	}
+}
