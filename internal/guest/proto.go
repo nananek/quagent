@@ -22,12 +22,10 @@ const Port = 7000
 // vsock のポート。host 側の Tailscale ブリッジだけが接続する。
 const SSHProxyPort = 7001
 
-// OpenCodeProxyPort は VM 内の opencode serve (127.0.0.1:OpenCodeGuestPort) へ
-// HTTP/SSE を中継する vsock のポート。host 側のリバースプロキシだけが接続する。
+// OpenCodeProxyPort は VM 内の opencode バックグラウンドサービス (service.json の
+// loopback URL) へ HTTP/SSE を中継する vsock のポート。host 側のリバースプロキシ
+// だけが接続する。
 const OpenCodeProxyPort = 7002
-
-// OpenCodeGuestPort は VM 内で opencode serve が待ち受ける loopback ポート。
-const OpenCodeGuestPort = 4096
 
 // Header は接続の最初に送るコマンドの指定。
 type Header struct {

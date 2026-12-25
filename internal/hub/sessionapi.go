@@ -197,7 +197,7 @@ func sessionAPIPath(path string) (id, action string, ok bool) {
 		return "", "", false
 	}
 	if raw, suffix, found := strings.Cut(rest, "/"); found {
-		if suffix != "terminate" && suffix != "history" && suffix != "logs" {
+		if suffix != "terminate" && suffix != "history" && suffix != "logs" && suffix != "opencode" {
 			return "", "", false
 		}
 		id, err := url.PathUnescape(raw)
@@ -275,6 +275,24 @@ func (s *Server) handleSessionAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, sessionLogFiles(sess))
+	case "opencode":
+		if !s.requireGet(w, r) {
+			return
+		}
+		sess, ok := s.authSessionByID(w, r, id)
+		if !ok {
+			return
+		}
+		if sess.OpenCode == "" {
+			http.Error(w, "このセッションは opencode web を使えない", http.StatusNotFound)
+			return
+		}
+		sessions, err := s.fetchOpenCodeSessions(r.Context(), sess)
+		if err != nil {
+			http.Error(w, "opencode のセッション一覧を取得できない", http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, map[string]any{"sessions": sessions})
 	case "terminate":
 		if !s.requirePost(w, r) {
 			return

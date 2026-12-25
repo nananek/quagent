@@ -502,12 +502,105 @@ body[data-screen="detail"] #session-detail {
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) minmax(9rem, 36%);
   gap: .75rem;
 }
+.detail-main-pane {
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+  min-width: 0;
+  min-height: 0;
+}
+.detail-main-pane > .op-section { flex: 1 1 auto; min-height: 0; }
 .detail-main #history-card,
 .detail-main #terminal-section,
 .detail-main #approvals-section { min-height: 0; }
+.detail-tabs {
+  display: flex;
+  flex: 0 0 auto;
+  gap: .35rem;
+  align-items: flex-end;
+}
+.detail-tab {
+  padding: .35rem .7rem;
+  border: 1px solid var(--line);
+  border-radius: .45rem;
+  background: var(--btn-bg);
+  color: var(--muted);
+  font-size: .8rem;
+}
+.detail-tab[aria-selected="true"] {
+  background: var(--tab-active-bg);
+  border-color: var(--tab-active-bg);
+  color: var(--tab-active-fg);
+}
+.opencode-open-row { margin: 0; }
+#session-detail .opencode-sessions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: .45rem;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.opencode-session {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  padding: .5rem .6rem;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--surface);
+}
+.opencode-session.busy { border-color: var(--accent); }
+.opencode-session-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: .15rem;
+}
+.opencode-session-title { font-size: .85rem; color: var(--fg); overflow-wrap: anywhere; }
+.opencode-session-dir {
+  font-family: Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  font-size: .72rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.opencode-session-meta {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: .5rem;
+  color: var(--muted);
+  font-size: .75rem;
+}
+.opencode-session-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  color: var(--accent);
+  font-weight: 600;
+}
+.opencode-spinner {
+  width: .8rem;
+  height: .8rem;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: opencode-spin .8s linear infinite;
+}
+@keyframes opencode-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .opencode-spinner { animation: none; }
+}
 .detail-main #history-card .remote-history {
   flex: 1 1 auto;
   min-height: 0;
@@ -529,7 +622,7 @@ body[data-screen="detail"] #session-detail {
   gap: .5rem;
   align-items: center;
 }
-.session-toolbar .toolbar-link {
+.toolbar-link {
   display: inline-block;
   padding: .4rem .6rem;
   border: 1px solid var(--accent);

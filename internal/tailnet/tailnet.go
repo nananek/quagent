@@ -177,6 +177,21 @@ func (s *Server) DNSName() string {
 	return s.dnsName
 }
 
+// ListenTLS は同じ tsnet ノードで追加の HTTPS ポートを待ち受ける。
+func (s *Server) ListenTLS(port int) (net.Listener, error) {
+	if s == nil || port <= 0 || port > 65535 {
+		return nil, errors.New("tsnet の待ち受けポートが不正")
+	}
+	s.mu.Lock()
+	ts := s.ts
+	closed := s.closed
+	s.mu.Unlock()
+	if closed || ts == nil {
+		return nil, errors.New("tsnet は閉じている")
+	}
+	return ts.ListenTLS("tcp", fmt.Sprintf(":%d", port))
+}
+
 // StateDir は使用している state ディレクトリを返す。
 func (s *Server) StateDir() string {
 	if s == nil {

@@ -9,9 +9,12 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -92,21 +95,80 @@ func Serve(relayPort int, hostPort uint32, hostProxyCachePort uint32, remote boo
 		}
 	}
 	if ol, err := vsock.Listen(OpenCodeProxyPort, nil); err == nil {
-		target := fmt.Sprintf("127.0.0.1:%d", OpenCodeGuestPort)
-		log.Printf("vsock :%d -> %s を中継 (host 限定)", OpenCodeProxyPort, target)
-		go serveLoopbackForward(&hostOnly{ol}, target)
+		log.Printf("vsock :%d -> opencode background service を中継 (host 限定)", OpenCodeProxyPort)
+		go serveOpenCodeForward(&hostOnly{ol})
 	} else {
 		log.Printf("opencode 中継の待ち受けに失敗: %v", err)
 	}
 	return serve(&hostOnly{l})
 }
 
-// serveLoopbackForward は l への接続を target (loopback の TCP) へ中継する。
-// 接続元の検証 (host 限定) と同時接続上限は呼び出し側と relaySimple が持つ。
-func serveLoopbackForward(l net.Listener, target string) {
+// serveOpenCodeForward は l への接続を opencode のバックグラウンドサービス
+// (service.json の loopback URL) へ中継する。接続元の検証と同時接続上限は
+// hostOnly と relaySimple が持つ。ポートは接続ごとに service.json から読むので、
+// opencode のサービス再起動でポートが変わっても追従する。
+func serveOpenCodeForward(l net.Listener) {
 	relaySimple(l, func() (net.Conn, error) {
-		return net.DialTimeout("tcp", target, 5*time.Second)
+		addr, err := openCodeServiceAddr()
+		if err != nil {
+			return nil, err
+		}
+		return net.DialTimeout("tcp", addr, 5*time.Second)
 	})
+}
+
+func openCodeServicePath() (string, error) {
+	state := strings.TrimSpace(os.Getenv("XDG_STATE_HOME"))
+	if state == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		state = filepath.Join(home, ".local", "state")
+	}
+	return filepath.Join(state, "opencode", "service.json"), nil
+}
+
+// openCodeServiceAddr は service.json から opencode の loopback サービス先を読む。
+// VM 内のファイルなので、http の loopback アドレスだけを許可する。
+func openCodeServiceAddr() (string, error) {
+	path, err := openCodeServicePath()
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	var doc struct {
+		URL      string `json:"url"`
+		Password string `json:"password"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return "", fmt.Errorf("service.json が不正: %w", err)
+	}
+	if doc.Password == "" {
+		return "", errors.New("service.json にパスワードが無い")
+	}
+	u, err := url.Parse(doc.URL)
+	if err != nil || u.Scheme != "http" || u.Hostname() == "" {
+		return "", fmt.Errorf("service.json の url が不正: %q", doc.URL)
+	}
+	host := u.Hostname()
+	if host != "localhost" {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return "", fmt.Errorf("service.json の url が loopback ではない: %q", doc.URL)
+		}
+	}
+	port := u.Port()
+	if port == "" {
+		return "", fmt.Errorf("service.json の url にポートが無い: %q", doc.URL)
+	}
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+		return "", fmt.Errorf("service.json のポートが不正: %q", port)
+	}
+	return net.JoinHostPort(host, port), nil
 }
 
 // hostOnly は host (CID 2) 以外からの接続を切る。ほかの VM や、VM の中から自分自身への

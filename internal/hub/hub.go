@@ -46,6 +46,12 @@ type Config struct {
 	// Secure は Cookie の Secure 属性を強制する。BaseURL が https:// なら
 	// 指定しなくても有効になる (tsnet 有効時は HTTPS 前提)。
 	Secure bool
+	// OpenCodeListen は opencode Web UI 用の別オリジン HTTP リスナーを作る。
+	// nil なら Serve がメインの待ち受けホストの空きポートで作る。
+	OpenCodeListen func() (net.Listener, error)
+	// OpenCodeBaseURL は opencode Web UI 用の別オリジンの外部 URL。
+	// 空なら Serve が実際のリスナーから導出する。
+	OpenCodeBaseURL string
 	// WebAuthn はパスキー (WebAuthn) の RP 設定の上書き。空なら BaseURL から導出する。
 	WebAuthn WebAuthnConfig
 	// Operator はパスワードログインに使う運用者の認証情報。PasswordHash が空なら
@@ -80,9 +86,13 @@ type Server struct {
 	secure  bool
 
 	httpSrv *http.Server
-	lnMu    sync.Mutex // httpLn / regLn の読み書き (Addr と待ち受け開始の競合を防ぐ)
+	lnMu    sync.Mutex // httpLn / regLn / openCodeLn の読み書き (待ち受け開始との競合を防ぐ)
 	httpLn  net.Listener
 	regLn   net.Listener
+	// opencode Web UI は hub とは別オリジン (別ポート) で配信する。
+	openCodeSrv     *http.Server
+	openCodeLn      net.Listener
+	openCodeBaseURL string
 
 	allowedHosts map[string]bool
 
@@ -151,6 +161,10 @@ func New(cfg Config) *Server {
 		cfg.Logger = func(string) {}
 	}
 	base := strings.TrimRight(cfg.BaseURL, "/")
+	openCodeBase := strings.TrimRight(cfg.OpenCodeBaseURL, "/")
+	if openCodeBase == "" {
+		openCodeBase = deriveOpenCodeBase(base)
+	}
 	discoverInterval := cfg.DiscoverInterval
 	if discoverInterval <= 0 {
 		discoverInterval = defaultDiscoverInterval
@@ -159,6 +173,7 @@ func New(cfg Config) *Server {
 		cfg:               cfg,
 		reg:               newRegistry(maxSessions),
 		baseURL:           base,
+		openCodeBaseURL:   openCodeBase,
 		viewers:           map[string]int{},
 		terminalLeases:    map[string]*terminalLease{},
 		startups:          map[string]*startupEntry{},
@@ -179,6 +194,9 @@ func New(cfg Config) *Server {
 	s.secure = cfg.Secure || strings.HasPrefix(base, "https://")
 	// 許可するホスト名: 基点のホストと、バインド先のホスト (DNS リバインディング対策)。
 	if h := hostOnly(base); h != "" {
+		s.allowedHosts[strings.ToLower(h)] = true
+	}
+	if h := hostOnly(openCodeBase); h != "" {
 		s.allowedHosts[strings.ToLower(h)] = true
 	}
 	if h := hostOnly(cfg.Addr); h != "" {
@@ -243,12 +261,31 @@ func (s *Server) Serve(registerSock string) error {
 		}
 		return fmt.Errorf("待ち受けできない (%s): %w", s.cfg.Addr, err)
 	}
+	var ol net.Listener
+	if s.cfg.OpenCodeListen != nil {
+		ol, err = s.cfg.OpenCodeListen()
+	} else {
+		ol, err = listenOpenCodeOrigin(hl)
+	}
+	if err != nil {
+		_ = hl.Close()
+		_ = rl.Close()
+		return fmt.Errorf("opencode 用の待ち受けができない: %w", err)
+	}
+	openCodeBase := strings.TrimRight(s.cfg.OpenCodeBaseURL, "/")
+	if openCodeBase == "" {
+		openCodeBase = deriveOpenCodeBaseForListener(s.baseURL, ol)
+	}
 	s.lnMu.Lock()
 	s.httpLn = hl
+	s.openCodeLn = ol
+	s.openCodeBaseURL = openCodeBase
 	s.lnMu.Unlock()
 	s.httpSrv = &http.Server{Handler: s.routes(), ReadHeaderTimeout: 10 * time.Second}
+	s.openCodeSrv = &http.Server{Handler: s.openCodeRoutes(), ReadHeaderTimeout: 10 * time.Second}
+	go func() { _ = s.openCodeSrv.Serve(ol) }()
 	go s.discoverRuns()
-	s.logf("待ち受け開始: %s (外部 URL: %s)", hl.Addr(), s.baseURL)
+	s.logf("待ち受け開始: %s (外部 URL: %s, opencode: %s)", hl.Addr(), s.baseURL, openCodeBase)
 	err = s.httpSrv.Serve(hl)
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -263,17 +300,23 @@ func (s *Server) Close() {
 	if s.httpSrv != nil {
 		_ = s.httpSrv.Close()
 	}
+	if s.openCodeSrv != nil {
+		_ = s.openCodeSrv.Close()
+	}
 	if s.openCodeTransport != nil {
 		s.openCodeTransport.CloseIdleConnections()
 	}
 	s.lnMu.Lock()
-	httpLn, regLn := s.httpLn, s.regLn
+	httpLn, regLn, openCodeLn := s.httpLn, s.regLn, s.openCodeLn
 	s.lnMu.Unlock()
 	if httpLn != nil {
 		_ = httpLn.Close()
 	}
 	if regLn != nil {
 		_ = regLn.Close()
+	}
+	if openCodeLn != nil {
+		_ = openCodeLn.Close()
 	}
 	s.connsMu.Lock()
 	conns := make([]net.Conn, 0, len(s.conns))

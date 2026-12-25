@@ -9,6 +9,7 @@ import (
 	"log"
 	"math/rand/v2"
 	"net"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -1206,15 +1207,8 @@ runcmd:
 	}
 
 	session := "quagent-" + filepath.Base(work)
-	// opencode serve のパスワードは run ごとに生成し、VM のホームにだけ 0600 で置く。
-	// ブラウザや hub には per-run のアクセストークンだけを渡し、代理で認証する。
-	opencodePassword, err := opencodeweb.NewSecret()
-	if err != nil {
-		return err
-	}
-	if err := writeOpencodeServerPassword(g, opencodePassword); err != nil {
-		return err
-	}
+	// ブラウザや hub には per-run のアクセストークンだけを渡し、VM 内の
+	// opencode バックグラウンドサービスへの認証はプロキシが代理する。
 	var opencodeWeb *opencodeweb.Server
 	defer func() {
 		if opencodeWeb != nil {
@@ -1226,11 +1220,10 @@ runcmd:
 			return nil
 		}
 		srv, err := opencodeweb.Start(opencodeweb.Options{
-			CID:              g.cid,
-			UpstreamPassword: opencodePassword,
-			SocketPath:       paths.OpenCodeSocket(work),
+			CID:        g.cid,
+			SocketPath: paths.OpenCodeSocket(work),
 			ReloadPassword: func(context.Context) (string, error) {
-				return readOpencodeServerPassword(g)
+				return readOpencodeServicePassword(g)
 			},
 		})
 		if err != nil {
@@ -1609,35 +1602,53 @@ func switchAgent(g vmGuest, cfg *config.Config, next string, providers []string,
 	return nil
 }
 
-// opencodeServerPasswordScript は opencode serve のパスワードを VM のホームへ
-// 0600 で書くシェルスクリプトを返す (標準入力から中身を読む)。
-func opencodeServerPasswordScript() string {
-	path := `"$HOME/` + opencodeServerPasswordRelPath + `"`
-	return `umask 077 && mkdir -p "$HOME/.quagent" && cat > ` + path + ` && chmod 600 ` + path
+type opencodeServiceInfo struct {
+	URL      string `json:"url"`
+	Password string `json:"password"`
 }
 
-// writeOpencodeServerPassword は VM の作業ユーザーのホームへ opencode serve の
-// パスワードを 0600 で書く。agent を後から opencode へ切り替えたときも使える。
-func writeOpencodeServerPassword(g vmGuest, password string) error {
-	if out, err := g.sh(opencodeServerPasswordScript(), strings.NewReader(password)); err != nil {
-		return fmt.Errorf("opencode serve のパスワードを VM へ書けない: %v: %s", err, out)
+// parseOpencodeServiceInfo は opencode の service.json を解釈し、ループバックの
+// HTTP サービスと空でないパスワードが書かれていることを確かめる。
+func parseOpencodeServiceInfo(data []byte) (opencodeServiceInfo, error) {
+	var info opencodeServiceInfo
+	if err := json.Unmarshal(data, &info); err != nil {
+		return info, fmt.Errorf("service.json を読めない: %w", err)
 	}
-	return nil
+	if info.Password == "" {
+		return info, fmt.Errorf("service.json のパスワードが空")
+	}
+	u, err := url.Parse(info.URL)
+	if err != nil || u.Scheme != "http" || u.Hostname() == "" || u.Port() == "" {
+		return info, fmt.Errorf("service.json の url が loopback HTTP ではない: %q", info.URL)
+	}
+	host := u.Hostname()
+	if host != "localhost" {
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			return info, fmt.Errorf("service.json の url が loopback ではない: %q", info.URL)
+		}
+	}
+	return info, nil
 }
 
-// readOpencodeServerPassword は VM のパスワードファイルを読み直す。
-// opencode serve が再起動してパスワードが変わったときの再認証に使う。
-func readOpencodeServerPassword(g vmGuest) (string, error) {
-	script := `cat "$HOME/` + opencodeServerPasswordRelPath + `"`
-	out, err := g.sh(script, nil)
+// opencodeServiceReadScript は VM 内の opencode バックグラウンドサービスの
+// 状態ファイルを標準出力へ出すシェルスクリプトを返す。
+func opencodeServiceReadScript() string {
+	return `cat "${XDG_STATE_HOME:-$HOME/.local/state}/opencode/service.json"`
+}
+
+// readOpencodeServicePassword は VM の service.json を読み直し、上流サービスの
+// パスワードを返す。サービスが起動・再起動して URL やパスワードが変わったときの
+// 初回認証と 401 後の再認証に使う。
+func readOpencodeServicePassword(g vmGuest) (string, error) {
+	out, err := g.sh(opencodeServiceReadScript(), nil)
 	if err != nil {
-		return "", fmt.Errorf("opencode serve のパスワードを読めない: %v: %s", err, out)
+		return "", fmt.Errorf("opencode の service.json を読めない: %v: %s", err, out)
 	}
-	password := strings.TrimSpace(string(out))
-	if password == "" {
-		return "", fmt.Errorf("opencode serve のパスワードが空")
+	info, err := parseOpencodeServiceInfo(out)
+	if err != nil {
+		return "", err
 	}
-	return password, nil
+	return info.Password, nil
 }
 
 // finishTmp は VM の /work/.tmp を host の .tmp へ回収する。回収できなければ

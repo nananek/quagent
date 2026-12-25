@@ -4,11 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -44,12 +48,74 @@ func newOpenCodeTransport() *http.Transport {
 	}
 }
 
-func openCodeHref(sess *Session) string {
-	href := "/opencode/" + url.PathEscape(sess.ID) + "/"
-	if sess != nil && sess.opencodeToken != "" {
-		href += url.PathEscape(sess.opencodeToken) + "/"
+func (s *Server) openCodeOriginBase() string {
+	s.lnMu.Lock()
+	defer s.lnMu.Unlock()
+	return s.openCodeBaseURL
+}
+
+func (s *Server) openCodeHref(sess *Session) string {
+	base := strings.TrimRight(s.openCodeOriginBase(), "/")
+	if base == "" {
+		base = strings.TrimRight(s.baseURL, "/")
 	}
-	return href
+	if base == "" {
+		return "/opencode/" + url.PathEscape(sess.ID) + "/"
+	}
+	return base + "/opencode/" + url.PathEscape(sess.ID) + "/"
+}
+
+// deriveOpenCodeBase は hub の基点から、別ポートに置く opencode オリジンの
+// 既定基点を導く (Serve 前のテストやテンプレート描画用。実 Serve では実際の
+// リスナーのポートで上書きする)。
+func deriveOpenCodeBase(base string) string {
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" {
+		return base
+	}
+	scheme := u.Scheme
+	if scheme == "" {
+		scheme = "http"
+	}
+	n := 0
+	if port := u.Port(); port != "" {
+		n, err = strconv.Atoi(port)
+		if err != nil {
+			return base
+		}
+	} else if scheme == "https" {
+		n = 443
+	} else {
+		n = 80
+	}
+	if n <= 0 || n >= 65535 {
+		return base
+	}
+	return scheme + "://" + net.JoinHostPort(u.Hostname(), strconv.Itoa(n+1))
+}
+
+func listenOpenCodeOrigin(main net.Listener) (net.Listener, error) {
+	host, _, err := net.SplitHostPort(main.Addr().String())
+	if err != nil || host == "" {
+		host = "127.0.0.1"
+	}
+	return net.Listen("tcp", net.JoinHostPort(host, "0"))
+}
+
+func deriveOpenCodeBaseForListener(base string, ln net.Listener) string {
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	if err != nil {
+		return deriveOpenCodeBase(base)
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Hostname() == "" {
+		return "http://" + ln.Addr().String()
+	}
+	scheme := u.Scheme
+	if scheme == "" {
+		scheme = "http"
+	}
+	return scheme + "://" + net.JoinHostPort(u.Hostname(), port)
 }
 
 // openCodeCSP は hub 経由で配信する VM 制御の HTML を hub オリジンから隔離する
@@ -270,4 +336,222 @@ func normalizeHubProxyPath(p string) string {
 		clean += "/"
 	}
 	return clean
+}
+
+// openCodeRoutes は hub とは別オリジン (別ポート) で opencode Web UI を配信する
+// ハンドラを返す。hub の Cookie は同じホストの別ポートにも送られるため、通常の
+// セッション Cookie 認証と Origin 検査を使う。opencode の SPA は localStorage /
+// service worker / history を使うので、ここでは CSP sandbox を付けない。
+func (s *Server) openCodeRoutes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/opencode/", s.handleOpenCodeOrigin)
+	return s.checkHost(mux)
+}
+
+func openCodeOriginError(w http.ResponseWriter, status int, msg string) {
+	openCodeOriginHeaders(w.Header())
+	http.Error(w, msg, status)
+}
+
+func openCodeOriginHeaders(h http.Header) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Cache-Control", "no-store")
+}
+
+func (s *Server) openCodeOriginAllowed(origin string) bool {
+	base := s.openCodeOriginBase()
+	if base == "" {
+		return false
+	}
+	got, ok := canonicalOrigin(origin)
+	if !ok {
+		return false
+	}
+	want, ok := canonicalOrigin(base)
+	return ok && got == want
+}
+
+func (s *Server) handleOpenCodeOrigin(w http.ResponseWriter, r *http.Request) {
+	rest := strings.TrimPrefix(r.URL.Path, "/opencode/")
+	rawID, _, hasSlash := strings.Cut(rest, "/")
+	if rawID == "" {
+		openCodeOriginError(w, http.StatusNotFound, "not found")
+		return
+	}
+	id, err := url.PathUnescape(rawID)
+	if err != nil || id == "" || strings.ContainsRune(id, '/') {
+		openCodeOriginError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if !hasSlash {
+		target := "/opencode/" + url.PathEscape(id) + "/"
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
+		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
+		return
+	}
+	kind, cookieSess := s.authenticate(r)
+	var sess *Session
+	switch kind {
+	case authOperator:
+		found, exists := s.reg.get(id)
+		if !exists {
+			openCodeOriginError(w, http.StatusNotFound, "セッションが終了している")
+			return
+		}
+		sess = found
+	case authSession:
+		if cookieSess.ID != id {
+			openCodeOriginError(w, http.StatusUnauthorized, "認証が必要")
+			return
+		}
+		sess = cookieSess
+	default:
+		openCodeOriginError(w, http.StatusUnauthorized, "認証が必要")
+		return
+	}
+	if sess.OpenCode == "" {
+		openCodeOriginError(w, http.StatusNotFound, "このセッションは opencode web を使えない")
+		return
+	}
+	if origin := r.Header.Get("Origin"); origin != "" && !s.openCodeOriginAllowed(origin) {
+		openCodeOriginError(w, http.StatusForbidden, "Origin が許可されていない")
+		return
+	}
+	sum := sha256.Sum256([]byte(sess.ID))
+	target := openCodeTarget{
+		sock:   sess.OpenCode,
+		prefix: "/opencode/" + id,
+		host:   "opencode-" + hex.EncodeToString(sum[:8]) + ".invalid",
+	}
+	proxy := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme = "http"
+			pr.Out.URL.Host = target.host
+			p := strings.TrimPrefix(pr.Out.URL.Path, target.prefix)
+			if p == "" {
+				p = "/"
+			}
+			pr.Out.URL.Path = normalizeHubProxyPath(p)
+			pr.Out.URL.RawPath = ""
+			pr.Out.Host = "127.0.0.1"
+			pr.Out.Header.Del("Cookie")
+			pr.Out.Header.Del("Authorization")
+			pr.Out.Header.Del("Proxy-Authorization")
+			pr.Out.Header.Del("Referer")
+			q := pr.Out.URL.Query()
+			for _, key := range []string{"password", "auth_token", "pair"} {
+				q.Del(key)
+			}
+			pr.Out.URL.RawQuery = q.Encode()
+		},
+		Transport:     s.openCodeTransport,
+		FlushInterval: -1,
+		ModifyResponse: func(resp *http.Response) error {
+			resp.Header.Del("Set-Cookie")
+			resp.Header.Del("Set-Cookie2")
+			resp.Header.Del("Clear-Site-Data")
+			resp.Header.Set("X-Frame-Options", "DENY")
+			resp.Header.Set("X-Content-Type-Options", "nosniff")
+			resp.Header.Set("Referrer-Policy", "no-referrer")
+			resp.Header.Set("Cache-Control", "no-store")
+			return nil
+		},
+		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
+			openCodeOriginHeaders(w.Header())
+			http.Error(w, "opencode serve に接続できない", http.StatusBadGateway)
+		},
+	}
+	ctx := context.WithValue(r.Context(), openCodeContextKey{}, target)
+	proxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
+const openCodeSessionsLimit = 50
+
+type openCodeSessionSummary struct {
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Directory string `json:"directory,omitempty"`
+	UpdatedAt string `json:"updated_at,omitempty"`
+	Busy      bool   `json:"busy"`
+}
+
+func truncateRunes(v string, max int) string {
+	r := []rune(strings.TrimSpace(v))
+	if len(r) <= max {
+		return string(r)
+	}
+	return string(r[:max]) + "…"
+}
+
+// fetchOpenCodeSessions は hub がセッションの opencode unix socket へ代理で
+// GET /api/session を送り、セッション一覧を画面表示用に要約して返す。VM の
+// 応答は件数・本文サイズ・表示文字列の長さを制限する。
+func (s *Server) fetchOpenCodeSessions(ctx context.Context, sess *Session) ([]openCodeSessionSummary, error) {
+	if sess == nil || sess.OpenCode == "" {
+		return nil, fmt.Errorf("opencode socket が無い")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	q := url.Values{}
+	q.Set("parentID", "null")
+	q.Set("archived", "false")
+	q.Set("order", "desc")
+	q.Set("limit", strconv.Itoa(openCodeSessionsLimit))
+	sum := sha256.Sum256([]byte(sess.ID))
+	target := openCodeTarget{
+		sock:   sess.OpenCode,
+		prefix: "/opencode/" + sess.ID,
+		host:   "opencode-" + hex.EncodeToString(sum[:8]) + ".invalid",
+	}
+	reqCtx := context.WithValue(ctx, openCodeContextKey{}, target)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet,
+		"http://"+target.host+"/api/session?"+q.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.openCodeTransport.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+		return nil, fmt.Errorf("opencode のセッション一覧が HTTP %d を返した", resp.StatusCode)
+	}
+	var doc struct {
+		Data []struct {
+			ID       string `json:"id"`
+			Title    string `json:"title"`
+			Location struct {
+				Directory string `json:"directory"`
+			} `json:"location"`
+			Time struct {
+				Updated int64 `json:"updated"`
+				Busy    int64 `json:"busy"`
+				Idle    int64 `json:"idle"`
+			} `json:"time"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&doc); err != nil {
+		return nil, fmt.Errorf("opencode のセッション一覧を解釈できない: %w", err)
+	}
+	out := make([]openCodeSessionSummary, 0, len(doc.Data))
+	for _, item := range doc.Data {
+		updated := ""
+		if item.Time.Updated > 0 {
+			updated = time.UnixMilli(item.Time.Updated).UTC().Format(time.RFC3339)
+		}
+		out = append(out, openCodeSessionSummary{
+			ID:        item.ID,
+			Title:     truncateRunes(item.Title, 200),
+			Directory: truncateRunes(item.Location.Directory, 300),
+			UpdatedAt: updated,
+			Busy:      item.Time.Busy > item.Time.Idle,
+		})
+	}
+	return out, nil
 }

@@ -299,8 +299,7 @@ func TestOpencodeEntrypoint(t *testing.T) {
 		t.Fatal("agents[opencode] not found")
 	}
 	for _, want := range []string{
-		"opencode serve --hostname 127.0.0.1 --port 4096",
-		`OPENCODE_SERVER_PASSWORD="$(cat "$HOME/.quagent/opencode-server-password")"`,
+		"opencode --auto /work",
 		opencodeSubboxShell,
 		"OPENCODE_DISABLE_PROJECT_CONFIG=1",
 	} {
@@ -308,17 +307,29 @@ func TestOpencodeEntrypoint(t *testing.T) {
 			t.Errorf("entrypoint does not contain %q: %q", want, spec.entrypoint)
 		}
 	}
-	if strings.Contains(spec.entrypoint, "--auto") {
-		t.Errorf("serve には --auto が無いので entrypoint に含めない: %q", spec.entrypoint)
+	if strings.Contains(spec.entrypoint, "opencode serve") {
+		t.Errorf("entrypoint は TUI を起動する (serve ではない): %q", spec.entrypoint)
 	}
 }
 
-func TestOpencodeServerPasswordScript(t *testing.T) {
-	script := opencodeServerPasswordScript()
-	for _, want := range []string{"umask 077", ".quagent/opencode-server-password", "chmod 600"} {
-		if !strings.Contains(script, want) {
-			t.Errorf("script does not contain %q: %q", want, script)
+func TestParseOpencodeServiceInfo(t *testing.T) {
+	info, err := parseOpencodeServiceInfo([]byte(`{"url":"http://127.0.0.1:49374","password":"pw"}`))
+	if err != nil || info.Password != "pw" {
+		t.Fatalf("parse = %+v, %v", info, err)
+	}
+	for _, raw := range []string{
+		`{"url":"https://127.0.0.1:49374","password":"pw"}`,
+		`{"url":"http://198.51.100.1:49374","password":"pw"}`,
+		`{"url":"http://127.0.0.1","password":"pw"}`,
+		`{"url":"http://127.0.0.1:49374","password":""}`,
+		`not json`,
+	} {
+		if _, err := parseOpencodeServiceInfo([]byte(raw)); err == nil {
+			t.Errorf("parseOpencodeServiceInfo(%q) succeeded, want error", raw)
 		}
+	}
+	if !strings.Contains(opencodeServiceReadScript(), "XDG_STATE_HOME") {
+		t.Errorf("service.json の読み取りが XDG_STATE_HOME を見ていない: %q", opencodeServiceReadScript())
 	}
 }
 
@@ -327,7 +338,7 @@ func TestOpencodeConfigUsesSubboxShell(t *testing.T) {
 	if conf["shell"] != opencodeSubboxShell {
 		t.Errorf("shell = %v, want %q", conf["shell"], opencodeSubboxShell)
 	}
-	if conf["permission"] != "allow" {
-		t.Errorf("permission = %v, want allow (serve に --auto が無いため)", conf["permission"])
+	if _, ok := conf["permission"]; ok {
+		t.Errorf("permission = %v, want unset (TUI の --auto を使う)", conf["permission"])
 	}
 }

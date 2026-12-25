@@ -47,11 +47,13 @@ func cmdHub(args []string) error {
 	defer stop()
 
 	var (
-		addr     string
-		base     string
-		listenFn func() (net.Listener, error)
-		tsSrv    *tailnet.Server
-		secure   bool
+		addr           string
+		base           string
+		listenFn       func() (net.Listener, error)
+		openCodeListen func() (net.Listener, error)
+		openCodeBase   string
+		tsSrv          *tailnet.Server
+		secure         bool
 	)
 	if pol.TSNetEnabled() {
 		tsPort := pol.TSNet.PortResolved()
@@ -83,6 +85,17 @@ func cmdHub(args []string) error {
 		}
 		addr = ln.Addr().String()
 		listenFn = func() (net.Listener, error) { return ln, nil }
+		// opencode Web UI は hub と別オリジン (別ポート) で配信する。
+		openCodePort := tsPort + 1
+		if openCodePort <= 0 || openCodePort > 65535 {
+			return fmt.Errorf("tsnet の opencode 用ポートが範囲外: %d", openCodePort)
+		}
+		ocLn, err := tsSrv.ListenTLS(openCodePort)
+		if err != nil {
+			return fmt.Errorf("tsnet で opencode 用 HTTPS を待ち受けできない (:%d): %w", openCodePort, err)
+		}
+		openCodeListen = func() (net.Listener, error) { return ocLn, nil }
+		openCodeBase = "https://" + tsSrv.DNSName() + ":" + strconv.Itoa(openCodePort)
 		secure = true
 	} else {
 		addr, base, err = resolveHubListen(pol, *listen, *port, *baseURL)
@@ -98,10 +111,12 @@ func cmdHub(args []string) error {
 	}
 
 	srv := hub.New(hub.Config{
-		Addr:    addr,
-		BaseURL: base,
-		Listen:  listenFn,
-		Secure:  secure,
+		Addr:            addr,
+		BaseURL:         base,
+		Listen:          listenFn,
+		OpenCodeListen:  openCodeListen,
+		OpenCodeBaseURL: openCodeBase,
+		Secure:          secure,
 		WebAuthn: hub.WebAuthnConfig{
 			RPID:      pol.WebAuthnRPID(),
 			RPOrigins: pol.WebAuthnOrigins(),

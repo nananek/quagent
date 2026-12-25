@@ -76,7 +76,7 @@ quagent hub                    # Web 遠隔操作モードを起動 (Tailscale �
 - **操作:** キーボードでもマウスでも操作できます。選択肢や「起動 / 戻る」のボタンはクリックで選べ、ホイールで一覧や説明を送れます。キーボードは Tab / ↑↓ で移動、Enter で決定、Space で複数選択の切り替え、a / n で複数選択の全選択 / 全解除、Esc で戻る、Ctrl-C で中断です。
 - **イメージの管理:** 初回起動時など利用可能なイメージが存在しない場合は、管理画面（ベースイメージの管理）へ案内されます。CPU コア数やメモリ容量の指定、不要イメージの一括削除（prune）が可能です。ビルドは毎回レシピから新しく焼き直します。
 - **対応エージェント:** `quagent run` では `--agent` オプション（TUI でも選択可）でエージェントを指定します。
-  - `opencode` (既定。VM 内で `opencode serve` を起動し、ホスト側プロキシ経由のブラウザ Web UI / HTTP API で操作する)
+  - `opencode` (既定。VM 内で `opencode --auto /work` の TUI を起動し、同じ TUI が立ち上げるバックグラウンドサービスへホスト側プロキシ経由のブラウザ Web UI / HTTP API からも接続できる)
   - `claude` (Claude Code、`--dangerously-skip-permissions` 付与)
   - `agy` (Antigravity CLI、`--dangerously-skip-permissions` 付与)
   - `codex` (Codex CLI、`--dangerously-bypass-approvals-and-sandbox` 付与)
@@ -86,13 +86,13 @@ quagent hub                    # Web 遠隔操作モードを起動 (Tailscale �
 
 ### opencode をブラウザから使う
 
-`--agent opencode`（既定）では、xterm 上に opencode の TUI を描画せず、VM 内で `opencode serve` を起動してホスト側のプロキシ経由でブラウザから操作します。
+`--agent opencode`（既定）では、VM 内で `opencode --auto /work` の TUI を起動します。TUI はバックグラウンドサービス (`opencode serve --service`) を立ち上げ、VM の `service.json` に待ち受け URL とパスワードを書きます。ホスト側のプロキシがこのサービスへ中継するので、TUI とブラウザの Web UI / HTTP API の両方から操作できます。
 
 - **ローカルのブラウザ:** run を起動すると `opencode web: http://127.0.0.1:<ポート>/?password=<トークン>` が表示されます。この URL を手元のブラウザで開くと、opencode の Web UI でセッションの閲覧・操作ができます。URL のトークンは run ごとに変わり、初回に開くと URL から消去されてブラウザに保存されます。
 - **HTTP / SSE API:** 同じアクセストークンを Basic 認証 (`opencode:<トークン>`) に使って直接叩けます（例: `curl -u "opencode:<トークン>" http://127.0.0.1:<ポート>/api/session`）。イベントストリームは `GET /api/event` (SSE) です。トークンは表示された URL の `password` クエリと同じです。
-- **hub 経由 (`--hub`):** セッション詳細画面に「端末を開く」と「OpenCode を開く」が並び、端末画面 (`/session/<セッション ID>`) と OpenCode の Web UI を切り替えられます。OpenCode のページは hub オリジンから隔離する CSP sandbox で配信し、VM 制御の HTML から hub の Cookie で API を呼べないようにしています。上流の Set-Cookie は中継しません。承認パネルは従来どおり hub のセッション画面に残ります。
-- **待ち受けと認証:** ローカルのプロキシは `127.0.0.1` にだけ待ち受け、パスを正規化してから root と明示的な静的資産以外の全リクエストにアクセストークンを要求します。Host / Origin の検査と Referer・Cookie の除去も行います。VM 内の `opencode serve` のパスワードは VM にだけ置き、ブラウザには渡しません。`opencode serve` が再起動してパスワードが変わったときは、上流の 401 を契機に VM のパスワードファイルを読み直して 1 回だけ再試行します。
-- **どのエージェントでも:** opencode 以外のエージェントと、この機能以前に起動した opencode の run は従来どおり端末 (xterm / TUI) を使います。`--agent opencode` の上ペインには `opencode serve` のログが表示され、承認コンソールは下ペインに残ります。端末画面 (`/session/<ID>`) は opencode の run でも開けます。
+- **hub 経由 (`--hub`):** セッション詳細画面の上部ツールバーに「端末を開く」、OpenCode セクション内に「OpenCode を開く」ボタンがあり、端末画面 (`/session/<セッション ID>`) と OpenCode の Web UI を切り替えられます。「OpenCode を開く」は hub とは別オリジン (通常は同じホストの別ポート、Tailscale では別 HTTPS ポート) で配信し、VM 制御の HTML を hub と同じオリジンで実行しないようにしています。別オリジン側は hub のセッション Cookie と Origin 検査で守り、上流の Set-Cookie は中継しません。hub 本体の `/opencode/<ID>/...` には従来どおり CSP sandbox 付きの隔離ページを残しています。OpenCode セクションには hub が VM の opencode HTTP API (`GET /api/session`) を代理で呼んで取得したセッション一覧 (タイトル・更新時刻・ディレクトリ) を表示し、ターン実行中 (`time.busy > time.idle`) のセッションには実行中インジケーターを出します。SSH コマンド履歴と OpenCode は同じ枠のタブで切り替え表示し、既定は OpenCode タブを見せます。承認パネルは従来どおり hub のセッション画面に残ります。
+- **待ち受けと認証:** ローカルのプロキシは `127.0.0.1` にだけ待ち受け、パスを正規化してから root と明示的な静的資産以外の全リクエストにアクセストークンを要求します。Host / Origin の検査と Referer・Cookie の除去も行います。VM 内の `service.json` にあるパスワードは VM にだけ置き、ブラウザには渡しません。サービスが再起動してパスワードが変わったときは、上流の 401 を契機に VM の `service.json` を読み直して 1 回だけ再試行します。
+- **端末と TUI:** `--agent opencode` の上ペインには `opencode --auto /work` の TUI が表示され、終了するとシェルに戻って `↑` で再起動できます。承認コンソールは下ペインに残ります。端末画面 (`/session/<ID>`) は opencode の run でも開けます。
 
 ### 画面構成
 

@@ -497,6 +497,54 @@ func (b *bigBody) Read(p []byte) (int, error) {
 	return int(n), nil
 }
 
+func TestProxyLoadsInitialPasswordLazily(t *testing.T) {
+	upSock := filepath.Join(t.TempDir(), "upstream.sock")
+	ln, err := net.Listen("unix", upSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != basic("service-password") {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_, _ = io.WriteString(w, "ok")
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	var reloads int
+	s, err := Start(Options{
+		SocketPath: filepath.Join(t.TempDir(), "opencode.sock"),
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", upSock)
+		},
+		ReloadPassword: func(context.Context) (string, error) {
+			reloads++
+			return "service-password", nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	base, token := proxyBase(t, s)
+	req, _ := http.NewRequest(http.MethodGet, base+"/api/echo", nil)
+	req.Header.Set("Authorization", basic(token))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "ok" {
+		t.Fatalf("lazy password load = %d %q", resp.StatusCode, body)
+	}
+	if reloads != 1 {
+		t.Errorf("reloads = %d, want 1", reloads)
+	}
+}
+
 func TestProxyReloadsPasswordOn401(t *testing.T) {
 	upSock := filepath.Join(t.TempDir(), "upstream.sock")
 	ln, err := net.Listen("unix", upSock)

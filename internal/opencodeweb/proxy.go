@@ -1,11 +1,12 @@
 // Package opencodeweb は VM 内の opencode serve (HTTP/SSE) をホストから
 // 操作・閲覧できるよう中継するリバースプロキシを提供する。
 //
-// VM 内の opencode serve は 127.0.0.1:OpenCodeGuestPort だけで待ち受ける。
-// guest 側 (internal/guest) が host 限定の vsock ポートからそこへ中継し、
-// このパッケージが vsock 上の HTTP/SSE をホストの loopback と hub 用 unix
-// socket へプロキシする。opencode serve のパスワードはゲストにだけ渡し、
-// ブラウザには per-run のアクセストークンだけを見せる。
+// VM 内の opencode は TUI が起動するバックグラウンドサービス (opencode serve
+// --service) が service.json の loopback URL で待ち受ける。guest 側
+// (internal/guest) が host 限定の vsock ポートからそこへ中継し、このパッケージが
+// vsock 上の HTTP/SSE をホストの loopback と hub 用 unix socket へプロキシする。
+// サービスのパスワードはゲストの service.json にだけあり、ブラウザには per-run の
+// アクセストークンだけを見せる。
 package opencodeweb
 
 import (
@@ -99,15 +100,35 @@ func (a *upstreamAuth) get() string { return a.password.Load().(string) }
 
 func (a *upstreamAuth) set(password string) { a.password.Store(password) }
 
-// retryOnUnauthorized は上流が 401 を返したらパスワードを読み直し、1 回だけ
-// 再試行する RoundTripper。本文が小さく再生可能なリクエストだけを再送する。
+// retryOnUnauthorized は初回にパスワードが未取得なら service.json から読み、
+// 上流が 401 を返したらパスワードを読み直して 1 回だけ再試行する RoundTripper。
+// 本文が小さく再生可能なリクエストだけを再送する。
 type retryOnUnauthorized struct {
 	base   http.RoundTripper
 	reload func(context.Context) (string, error)
 	auth   *upstreamAuth
 }
 
+func cloneWithAuth(req *http.Request, password string) *http.Request {
+	req2 := req.Clone(req.Context())
+	req2.Header = req.Header.Clone()
+	req2.Header.Set("Authorization", basicAuth(password))
+	return req2
+}
+
 func (t *retryOnUnauthorized) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.auth.get() == "" && t.reload != nil {
+		next, err := t.reload(req.Context())
+		next = strings.TrimSpace(next)
+		if err != nil || next == "" {
+			if err == nil {
+				err = errors.New("opencode のパスワードが空")
+			}
+			return nil, fmt.Errorf("opencode のパスワードを取得できない: %w", err)
+		}
+		t.auth.set(next)
+		req = cloneWithAuth(req, next)
+	}
 	resp, err := t.base.RoundTrip(req)
 	if err != nil || resp.StatusCode != http.StatusUnauthorized || t.reload == nil {
 		return resp, err
@@ -124,9 +145,7 @@ func (t *retryOnUnauthorized) RoundTrip(req *http.Request) (*http.Response, erro
 	// 次のリクエストから新しいパスワードを使う。
 	t.auth.set(next)
 
-	retryReq := req.Clone(req.Context())
-	retryReq.Header = req.Header.Clone()
-	retryReq.Header.Set("Authorization", basicAuth(next))
+	retryReq := cloneWithAuth(req, next)
 	if req.Body != nil && req.Body != http.NoBody {
 		if req.GetBody == nil {
 			return resp, nil
@@ -145,7 +164,7 @@ func (t *retryOnUnauthorized) RoundTrip(req *http.Request) (*http.Response, erro
 
 // Start は loopback の HTTP プロキシと hub 用 unix socket プロキシを開始する。
 func Start(opts Options) (*Server, error) {
-	if opts.UpstreamPassword == "" {
+	if opts.UpstreamPassword == "" && opts.ReloadPassword == nil {
 		return nil, errors.New("opencode の上流パスワードが空")
 	}
 	if opts.SocketPath == "" {
@@ -182,8 +201,8 @@ func Start(opts Options) (*Server, error) {
 		return &httputil.ReverseProxy{
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.Out.URL.Scheme = "http"
-				pr.Out.URL.Host = "127.0.0.1:" + strconv.Itoa(guest.OpenCodeGuestPort)
-				pr.Out.Host = pr.Out.URL.Host
+				pr.Out.URL.Host = "opencode.invalid"
+				pr.Out.Host = "127.0.0.1"
 				// ブラウザの Cookie (hub のログイン Cookie を含む) や任意の
 				// Authorization、Referer を VM へ漏らさない。上流には専用パスワードだけを付ける。
 				pr.Out.Header.Del("Cookie")

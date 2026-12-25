@@ -559,7 +559,7 @@ func (s *Server) renderSessionDetail(w http.ResponseWriter, sess *Session) {
 	s.renderHTML(w, http.StatusOK, sessionDetailTemplate, map[string]string{
 		"Name": sess.Name, "ID": sess.ID, "Agent": sess.Agent,
 		"Remote": strconv.FormatBool(sess.Remote), "OpenCode": strconv.FormatBool(sess.OpenCode != ""),
-		"OpenCodeHref": openCodeHref(sess), "Host": s.displayHost(),
+		"OpenCodeHref": s.openCodeHref(sess), "Host": s.displayHost(),
 	})
 }
 

@@ -15,7 +15,6 @@
     <button type="button" id="session-details-open" aria-haspopup="dialog">詳細</button>
     <button type="button" id="session-log-open" aria-haspopup="dialog">ログ</button>
     {{if ne .Agent "none"}}<a class="toolbar-link" id="terminal-open" href="/session/{{.ID}}">端末を開く</a>{{end}}
-    {{if eq .OpenCode "true"}}<a class="toolbar-link" id="opencode-open" href="{{.OpenCodeHref}}">OpenCode を開く</a>{{end}}
     <button type="button" id="session-terminate" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}" aria-haspopup="dialog">エージェントを終了</button>
   </div>
   <p id="terminate-status" class="login-status" role="status" aria-live="polite"></p>
@@ -32,28 +31,38 @@
       <button type="button" id="detail-retry">再読み込み</button>
     </div>
     <div id="detail-content" hidden>
-      {{if eq .Remote "true"}}
-      <section class="op-section" id="history-card" aria-labelledby="remote-history-title">
-        <h2 id="remote-history-title">SSH コマンド履歴</h2>
-        <p class="reason">remote login の SSH で実行したコマンドを、実行順に表示します。カードを選ぶと全体をモーダルで表示します。</p>
-        <p id="remote-history-status" class="reason" role="status">履歴を読み込んでいます…</p>
-        <ol id="remote-history" class="remote-history"></ol>
-      </section>
-      {{end}}
-      {{if eq .OpenCode "true"}}
-      <section class="op-section" id="opencode-section" aria-labelledby="opencode-title">
-        <h2 id="opencode-title">OpenCode</h2>
-        <p class="reason">VM 内の opencode serve をブラウザから操作・閲覧します。</p>
-        <p><a class="toolbar-link" id="opencode-link" href="{{.OpenCodeHref}}">OpenCode を開く</a></p>
-      </section>
-      {{else if ne .Agent "none"}}
-      <section class="op-section" id="terminal-section" aria-labelledby="terminal-title">
-        <h2 id="terminal-title">端末</h2>
-        <p id="terminal-notice" class="notice" role="alert" hidden></p>
-        <button type="button" id="terminal-retry" hidden>端末へ再接続</button>
-        <div id="terminal-wrap"><div id="terminal" aria-label="エージェントの端末"></div></div>
-      </section>
-      {{end}}
+      <div class="detail-main-pane" id="detail-main-pane">
+        {{if and (eq .Remote "true") (eq .OpenCode "true")}}
+        <div class="detail-tabs" id="detail-tabs" role="tablist" aria-label="SSH コマンド履歴と OpenCode">
+          <button type="button" class="detail-tab" id="tab-opencode" role="tab" aria-controls="opencode-section" aria-selected="true">OpenCode</button>
+          <button type="button" class="detail-tab" id="tab-history" role="tab" aria-controls="history-card" aria-selected="false">SSH コマンド履歴</button>
+        </div>
+        {{end}}
+        {{if eq .Remote "true"}}
+        <section class="op-section detail-tab-panel" id="history-card"{{if eq .OpenCode "true"}} role="tabpanel" aria-labelledby="tab-history" hidden{{else}} aria-labelledby="remote-history-title"{{end}}>
+          <h2 id="remote-history-title">SSH コマンド履歴</h2>
+          <p class="reason">remote login の SSH で実行したコマンドを、実行順に表示します。カードを選ぶと全体をモーダルで表示します。</p>
+          <p id="remote-history-status" class="reason" role="status">履歴を読み込んでいます…</p>
+          <ol id="remote-history" class="remote-history"></ol>
+        </section>
+        {{end}}
+        {{if eq .OpenCode "true"}}
+        <section class="op-section detail-tab-panel" id="opencode-section"{{if eq .Remote "true"}} role="tabpanel" aria-labelledby="tab-opencode"{{else}} aria-labelledby="opencode-title"{{end}}>
+          <h2 id="opencode-title">OpenCode</h2>
+          <p class="reason">VM 内の opencode で保存・実行しているセッションです。更新が新しい順に表示します。</p>
+          <div class="opencode-open-row"><a class="toolbar-link" id="opencode-link" href="{{.OpenCodeHref}}">OpenCode を開く</a></div>
+          <p id="opencode-sessions-status" class="reason" role="status">opencode のセッション一覧を読み込んでいます…</p>
+          <ul id="opencode-sessions" class="opencode-sessions" aria-label="opencode のセッション一覧"></ul>
+        </section>
+        {{else if ne .Agent "none"}}
+        <section class="op-section" id="terminal-section" aria-labelledby="terminal-title">
+          <h2 id="terminal-title">端末</h2>
+          <p id="terminal-notice" class="notice" role="alert" hidden></p>
+          <button type="button" id="terminal-retry" hidden>端末へ再接続</button>
+          <div id="terminal-wrap"><div id="terminal" aria-label="エージェントの端末"></div></div>
+        </section>
+        {{end}}
+      </div>
       <section class="op-section" id="approvals-section" aria-labelledby="approvals-title">
         <h2 id="approvals-title">承認</h2>
         <aside id="approvals">
