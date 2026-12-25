@@ -46,9 +46,11 @@ type oscFilter struct {
 	themeFile string
 	inject    func([]byte)
 
-	state    int
-	osc      []byte
-	overflow bool
+	state      int
+	osc        []byte
+	overflow   bool
+	c1OSC      bool // 0x9d (8bit C1 OSC) で始まった OSC か
+	utf8Remain int  // UTF-8 マルチバイト文字の残りバイト数
 }
 
 const (
@@ -70,15 +72,35 @@ func (f *oscFilter) Write(p []byte) (int, error) {
 	for _, b := range p {
 		switch f.state {
 		case stNormal:
-			if b == 0x1b {
+			switch {
+			case b == 0x1b:
 				f.state = stEsc
-			} else {
+			case f.utf8Remain > 0:
+				pass = append(pass, b)
+				if b&0xc0 == 0x80 {
+					f.utf8Remain--
+				} else {
+					f.utf8Remain = 0
+				}
+			case b >= 0xc2 && b <= 0xf4:
+				pass = append(pass, b)
+				switch {
+				case b < 0xe0:
+					f.utf8Remain = 1
+				case b < 0xf0:
+					f.utf8Remain = 2
+				default:
+					f.utf8Remain = 3
+				}
+			case b == 0x9d: // 8bit C1 OSC
+				f.state, f.osc, f.overflow, f.c1OSC = stOSC, f.osc[:0], false, true
+			default:
 				pass = append(pass, b)
 			}
 		case stEsc:
 			switch b {
 			case ']':
-				f.state, f.osc, f.overflow = stOSC, f.osc[:0], false
+				f.state, f.osc, f.overflow, f.c1OSC = stOSC, f.osc[:0], false, false
 			case 0x1b:
 				pass = append(pass, 0x1b)
 			default:
@@ -86,11 +108,13 @@ func (f *oscFilter) Write(p []byte) (int, error) {
 				f.state = stNormal
 			}
 		case stOSC:
-			switch b {
-			case 0x07: // BEL で終わり
+			switch {
+			case b == 0x07: // BEL で終わり
 				pass = f.finish(pass, []byte{0x07})
-			case 0x1b:
+			case b == 0x1b:
 				f.state = stOSCEsc
+			case b == 0x9c && f.c1OSC: // 8bit ST
+				pass = f.finish(pass, []byte{0x9c})
 			default:
 				f.add(b)
 			}
@@ -132,6 +156,8 @@ func (f *oscFilter) add(b byte) {
 // finish は OSC を閉じる。OSC 52 なら抜き取り、それ以外はそのまま流す。
 func (f *oscFilter) finish(pass []byte, term []byte) []byte {
 	f.state = stNormal
+	c1 := f.c1OSC
+	f.c1OSC = false
 	body := string(f.osc)
 	if strings.HasPrefix(body, "52;") {
 		f.clipboard(body)
@@ -145,8 +171,8 @@ func (f *oscFilter) finish(pass []byte, term []byte) []byte {
 			return pass // 色問い合わせは端末へ流さず、ここで答える
 		}
 	}
-	if f.overflow {
-		return pass // 途中を捨てたものは流さない
+	if f.overflow || c1 {
+		return pass // 途中を捨てたもの・8bit C1 OSC は流さない
 	}
 	pass = append(pass, 0x1b, ']')
 	pass = append(pass, f.osc...)

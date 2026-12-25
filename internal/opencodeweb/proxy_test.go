@@ -707,3 +707,54 @@ func TestRequestBodyLimit(t *testing.T) {
 		t.Fatal("上限超過の chunked 本文がエラーにならない")
 	}
 }
+
+// TestProxyStripsAccessTokenQuery は per-run アクセストークンを含む認証系
+// クエリを上流の VM へ転送しないことを確かめる。
+func TestProxyStripsAccessTokenQuery(t *testing.T) {
+	var mu sync.Mutex
+	var gotQuery string
+	upSock := filepath.Join(t.TempDir(), "upstream.sock")
+	ln, err := net.Listen("unix", upSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		gotQuery = r.URL.RawQuery
+		mu.Unlock()
+		_, _ = io.WriteString(w, "ok")
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	s, err := Start(Options{
+		UpstreamPassword: "upstream-secret",
+		SocketPath:       filepath.Join(t.TempDir(), "opencode.sock"),
+		Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", upSock)
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	base, token := proxyBase(t, s)
+
+	req, _ := http.NewRequest(http.MethodGet, base+"/api/echo?x=1&password="+token+"&auth_token=secret&pair=abc", nil)
+	req.Header.Set("Authorization", basic(token))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	mu.Lock()
+	q := gotQuery
+	mu.Unlock()
+	if q != "x=1" {
+		t.Fatalf("upstream query = %q, want %q", q, "x=1")
+	}
+}

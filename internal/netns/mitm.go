@@ -153,6 +153,12 @@ func (p *webProxy) serveHTTP1(client net.Conn, br *bufio.Reader, dst, name strin
 		}
 		normalizeRequest(req, host, secure)
 		upgrade := isUpgrade(req)
+		if upgrade && p.dlp != nil {
+			// 101 以降は生の双方向トンネルになり Content Guard で検査できない。
+			p.block(fmt.Sprintf("Upgrade %s %s", req.Method, host))
+			_ = writeHTTP1Error(client, http.StatusForbidden, "quagent: Upgrade is not allowed while Content Guard is enabled")
+			return
+		}
 		// 転送するヘッダだけを点検に見せる。接続ごとのヘッダ (Connection が名指し
 		// したもの、Proxy-Connection、Te など) は転送しないので、点検の対象からも
 		// 外す。Upgrade の要求はハンドシェイクに要るので落とさない。

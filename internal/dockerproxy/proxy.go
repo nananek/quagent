@@ -368,10 +368,40 @@ func checkHostPath(p string) error {
 	if c == "/" {
 		return errors.New("ルートディレクトリの bind は許可されていない")
 	}
+	resolved := resolveHostPath(c)
+	if resolved == "/" {
+		return errors.New("ルートディレクトリの bind は許可されていない")
+	}
 	for _, prefix := range []string{"/run", "/proc", "/sys", "/dev"} {
-		if c == prefix || strings.HasPrefix(c, prefix+"/") {
+		if c == prefix || strings.HasPrefix(c, prefix+"/") ||
+			resolved == prefix || strings.HasPrefix(resolved, prefix+"/") {
 			return fmt.Errorf("%s 配下の bind は許可されていない", prefix)
 		}
 	}
 	return nil
+}
+
+// resolveHostPath はシンボリックリンクを解決した実パスを返す。存在しない
+// パスでも、最も深い既存の祖先まで解決してから残りの要素を連結する
+// (/var/run/docker-real.sock のように末端ファイルが未作成でも /run 配下を
+// 検出できるようにする)。
+func resolveHostPath(p string) string {
+	clean := filepath.Clean(p)
+	cur := clean
+	var rest []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			for i := len(rest) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, rest[i])
+			}
+			return filepath.Clean(resolved)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		rest = append(rest, filepath.Base(cur))
+		cur = parent
+	}
 }

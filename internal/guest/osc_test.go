@@ -217,3 +217,26 @@ func TestStripClipboardDropsOSC52(t *testing.T) {
 		t.Fatalf("out = %q", out.String())
 	}
 }
+
+// TestOSCFilterDropsC1OSC52 は 8bit C1 OSC 開始子 (0x9d) の OSC 52 も除去し、
+// 端末へ素通ししないことを確かめる。
+func TestOSCFilterDropsC1OSC52(t *testing.T) {
+	payload := base64.StdEncoding.EncodeToString([]byte("secret"))
+	out, _ := runFilter("a\x9d52;c;" + payload + "\x9cb")
+	if strings.Contains(out, "52;c;") || strings.Contains(out, payload) {
+		t.Fatalf("C1 OSC 52 が端末出力へ漏れた: %q", out)
+	}
+	if out != "ab" {
+		t.Errorf("out = %q, want %q", out, "ab")
+	}
+}
+
+// TestOSCFilterPreservesUTF8 は UTF-8 の継続バイトに 0x9d を含む文字を
+// C1 OSC と誤認して壊さないことを確かめる。
+func TestOSCFilterPreservesUTF8(t *testing.T) {
+	text := "a" + string([]byte{0xe3, 0x81, 0x9d}) + "b"
+	out, _ := runFilter(text)
+	if out != text {
+		t.Errorf("UTF-8 が壊れた: got %q, want %q", out, text)
+	}
+}

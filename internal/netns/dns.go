@@ -308,10 +308,7 @@ func detectTunneling(name string, qtype dnsmessage.Type) (suspicious bool, reaso
 	)
 	switch qtype {
 	case dnsmessage.TypeTXT, typeNULL, typeANY:
-		// 通常の A/AAAA 以外のクエリで、先頭ラベルが 30 文字以上ある場合はトンネリングと判断
-		if len(labels) > 0 && len(labels[0]) > 30 {
-			return true, fmt.Sprintf("異常なクエリタイプ (%s) かつ 長大ラベル", qtype.String())
-		}
+		return true, fmt.Sprintf("異常なクエリタイプ (%s)", qtype.String())
 	}
 
 	return false, ""
