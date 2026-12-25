@@ -50,7 +50,7 @@
         <section class="op-section detail-tab-panel" id="opencode-section"{{if eq .Remote "true"}} role="tabpanel" aria-labelledby="tab-opencode"{{else}} aria-labelledby="opencode-title"{{end}}>
           <h2 id="opencode-title">OpenCode</h2>
           <p class="reason">VM 内の opencode で保存・実行しているセッションです。更新が新しい順に表示します。</p>
-          <div class="opencode-open-row"><a class="toolbar-link" id="opencode-link" href="{{.OpenCodeHref}}">OpenCode を開く</a></div>
+          <div class="opencode-open-row"><a class="toolbar-link" id="opencode-link" href="{{.OpenCodeHref}}" target="_blank" rel="noopener noreferrer">OpenCode Web<svg class="external-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M4 12 12 4"/><path d="M6 4h6v6"/></svg></a></div>
           <p id="opencode-sessions-status" class="reason" role="status">opencode のセッション一覧を読み込んでいます…</p>
           <ul id="opencode-sessions" class="opencode-sessions" aria-label="opencode のセッション一覧"></ul>
         </section>
