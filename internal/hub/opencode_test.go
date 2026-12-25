@@ -1169,6 +1169,52 @@ func TestOpenCodeMessageTruncationAndSkillsFull(t *testing.T) {
 	}
 }
 
+// TestStopTrackerClosesFormsNotify は停止時に待機チャネルを閉じて待ち手を
+// 起こし、同じ ID の別セッションの中継には触らないことを確かめる。
+func TestStopTrackerClosesFormsNotify(t *testing.T) {
+	s := newTestServer()
+	oldSess := mustTestSession(t, "r1", "old", "/repo/a", "opencode")
+	newSess := mustTestSession(t, "r1", "new", "/repo/a", "opencode")
+	oldNotify := make(chan struct{})
+	newNotify := make(chan struct{})
+	oldBridge := newConsoleBridge(filepath.Join(t.TempDir(), "old.sock"), nil)
+	newBridge := newConsoleBridge(filepath.Join(t.TempDir(), "new.sock"), nil)
+	t.Cleanup(oldBridge.Close)
+	t.Cleanup(newBridge.Close)
+
+	s.trackersMu.Lock()
+	s.trackers[oldSess.ID] = &sessionTracker{sess: oldSess, bridge: oldBridge, formsNotify: oldNotify}
+	s.trackersMu.Unlock()
+	s.stopTracker(oldSess)
+	select {
+	case <-oldNotify:
+	default:
+		t.Fatal("停止で待機チャネルが閉じなかった")
+	}
+
+	s.trackersMu.Lock()
+	s.trackers[newSess.ID] = &sessionTracker{sess: newSess, bridge: newBridge, formsNotify: newNotify}
+	s.trackersMu.Unlock()
+	s.stopTracker(oldSess)
+	select {
+	case <-newNotify:
+		t.Fatal("別セッションの待機チャネルが閉じた")
+	default:
+	}
+	s.trackersMu.Lock()
+	cur := s.trackers[newSess.ID]
+	s.trackersMu.Unlock()
+	if cur == nil || cur.sess != newSess {
+		t.Fatal("同じ ID の別セッションの中継が消えた")
+	}
+	s.stopTracker(newSess)
+	select {
+	case <-newNotify:
+	default:
+		t.Fatal("別セッションの停止で待機チャネルが閉じなかった")
+	}
+}
+
 // TestOpenCodeSessionEventsSSE は opencode セッションの状態が SSE で
 // busy → waiting_input → busy → idle (終端) と流れ、idle を送ったら閉じることを
 // 確かめる。

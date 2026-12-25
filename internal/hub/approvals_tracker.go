@@ -48,19 +48,16 @@ func (s *Server) startTracker(sess *Session) *consoleBridge {
 func (s *Server) stopTracker(sess *Session) {
 	s.trackersMu.Lock()
 	cur, ok := s.trackers[sess.ID]
-	if ok && cur.sess == sess {
-		delete(s.trackers, sess.ID)
-	}
-	if cur, ok := s.trackers[sess.ID]; ok && cur.sess == sess {
-		if cur.formsNotify != nil {
-			close(cur.formsNotify)
-			cur.formsNotify = nil
-		}
-	}
-	s.trackersMu.Unlock()
 	if !ok || cur.sess != sess {
+		s.trackersMu.Unlock()
 		return
 	}
+	delete(s.trackers, sess.ID)
+	if cur.formsNotify != nil {
+		close(cur.formsNotify)
+		cur.formsNotify = nil
+	}
+	s.trackersMu.Unlock()
 	cur.bridge.Close()
 	s.approvals.dropSession(sess.ID)
 }
