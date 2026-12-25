@@ -576,7 +576,8 @@ func (s *Server) renderApprovals(w http.ResponseWriter) {
 }
 
 // sessionListEntry はセッション一覧の 1 行分。詳細は端末画面のダイアログに
-// 移したため、行き先は端末画面 (remote agent は構造化された操作画面) だけにする。
+// 移したため、通常は端末画面を指す。agent=none と OpenCode セッション
+// (OpenCode socket を持つ run) は構造化された操作画面 (/sessions/<ID>) を指す。
 type sessionListEntry struct {
 	ID     string
 	Name   string
