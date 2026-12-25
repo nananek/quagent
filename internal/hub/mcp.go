@@ -477,14 +477,14 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_opencode_sessions",
-		Description: "List the OpenCode sessions in one session's VM, newest first, with id, title, directory, busy and updated_at. Unknown session ids and sessions without OpenCode are errors.",
+		Description: "List the OpenCode sessions in one session's VM, newest first, with id, title, directory, busy, waiting_input and updated_at. Unknown session ids and sessions without OpenCode are errors.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpOpenCodeSessionIn) (*mcp.CallToolResult, mcpOpenCodeSessionsOut, error) {
 		sess, err := s.openCodeSessionForMCP(in.SessionID)
 		if err != nil {
 			return nil, mcpOpenCodeSessionsOut{}, err
 		}
-		sessions, err := s.fetchOpenCodeSessions(ctx, sess)
+		sessions, err := s.fetchOpenCodeSessionsWithWaiting(ctx, sess)
 		if err != nil {
 			return nil, mcpOpenCodeSessionsOut{}, err
 		}

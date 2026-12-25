@@ -656,6 +656,20 @@ func openCodeSessionPath(sessionID, suffix string) string {
 	return "/api/session/" + url.PathEscape(sessionID) + suffix
 }
 
+// fetchOpenCodeSessionsWithWaiting は OpenCode セッション一覧に、未回答フォームが
+// あるセッションの waiting_input を付けて返す。
+func (s *Server) fetchOpenCodeSessionsWithWaiting(ctx context.Context, sess *Session) ([]openCodeSessionSummary, error) {
+	sessions, err := s.fetchOpenCodeSessions(ctx, sess)
+	if err != nil {
+		return nil, err
+	}
+	waiting := s.openCodeWaitingSessions(sess.ID)
+	for i := range sessions {
+		sessions[i].WaitingInput = waiting[sessions[i].ID]
+	}
+	return sessions, nil
+}
+
 // fetchOpenCodeSessions は hub がセッションの opencode unix socket へ代理で
 // GET /api/session を送り、セッション一覧を画面表示用に要約して返す。VM の
 // 応答は件数・本文サイズ・表示文字列の長さを制限する。
