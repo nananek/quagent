@@ -216,6 +216,38 @@ func startFakeOpenCodeTurnUpstream(t *testing.T, sock string) *fakeOpenCodeTurnU
 	return f
 }
 
+// startFakeOpenCodeListServer は GET /api/session に固定の JSON を返す偽 opencode。
+func startFakeOpenCodeListServer(t *testing.T, sock, sessionsJSON string) func() int {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(sock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	calls := 0
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/session" || r.Method != http.MethodGet {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		calls++
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, sessionsJSON)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls
+	}
+}
+
 func writeFakeOpenCodeMessages(w http.ResponseWriter, r *http.Request) {
 	longText := strings.Repeat("あ", 1200)
 	messages := []map[string]any{
@@ -846,6 +878,93 @@ func TestOpenCodeSessionsAPI(t *testing.T) {
 	}
 }
 
+// TestOpenCodeSessionsAPIWaitingInput は未回答フォームがある OpenCode セッションに
+// waiting_input が付き、画面 JS がスピナーではなく質問回答待ちを出すことを確かめる。
+func TestOpenCodeSessionsAPIWaitingInput(t *testing.T) {
+	consolePath := testConsolePath(t, "r1")
+	fc := newApprovalsConsole(t, consolePath)
+	sock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	startFakeOpenCodeUpstream(t, sock)
+	s := newTestServer()
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess.Console = consolePath
+	sess.OpenCode = sock
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	s.startTracker(sess)
+	t.Cleanup(func() { s.stopTracker(sess) })
+	opTok, err := s.newLoginToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+
+	fc.send(t, console.Msg{Type: "opencodeforms", OpenCodeForms: []console.OpenCodeForm{
+		{ID: "frm_wait", SessionID: "ses_busy", Title: "Questions", Summary: "q0: 選ぶ"},
+		{ID: "frm_other", SessionID: "ses_other", Title: "Other", Summary: "other"},
+	}})
+	waitRegistered(t, "未回答フォームの反映", func() bool {
+		pending, _ := s.openCodeFormsSnapshot("r1", "")
+		return len(pending) == 2
+	})
+
+	load := func() map[string]map[string]any {
+		t.Helper()
+		code, body, _ := getWithCookie(t, http.MethodGet, ts.URL+"/api/sessions/r1/opencode", opTok)
+		if code != http.StatusOK {
+			t.Fatalf("opencode セッション一覧 API = %d: %s", code, body)
+		}
+		var doc struct {
+			Sessions []map[string]any `json:"sessions"`
+		}
+		if err := json.Unmarshal([]byte(body), &doc); err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]map[string]any{}
+		for _, item := range doc.Sessions {
+			id, _ := item["id"].(string)
+			out[id] = item
+		}
+		return out
+	}
+	got := load()
+	if got["ses_busy"]["waiting_input"] != true || got["ses_busy"]["busy"] != true {
+		t.Errorf("フォームのあるセッション = %v", got["ses_busy"])
+	}
+	if v, ok := got["ses_idle"]["waiting_input"]; ok && v != false {
+		t.Errorf("フォームの無いセッション = %v", got["ses_idle"])
+	}
+
+	fc.send(t, console.Msg{Type: "opencodeforms", OpenCodeForms: []console.OpenCodeForm{}})
+	waitRegistered(t, "フォームの消滅", func() bool {
+		pending, _ := s.openCodeFormsSnapshot("r1", "")
+		return len(pending) == 0
+	})
+	got = load()
+	if v, ok := got["ses_busy"]["waiting_input"]; ok && v != false {
+		t.Errorf("フォーム消滅後のセッション = %v", got["ses_busy"])
+	}
+
+	appJS := readAsset(t, "assets/app.js")
+	for _, want := range []string{
+		"s.waiting_input", "opencode-session-waiting", `"⚠️ 質問回答待ち"`,
+	} {
+		if !strings.Contains(appJS, want) {
+			t.Errorf("app.js に %q が無い", want)
+		}
+	}
+	appCSS := readAsset(t, "assets/app.css")
+	for _, want := range []string{
+		".opencode-session.waiting", ".opencode-session-waiting",
+	} {
+		if !strings.Contains(appCSS, want) {
+			t.Errorf("app.css に %q が無い", want)
+		}
+	}
+}
+
 func TestOpenCodeSessionDetailTabsDefaultToOpenCode(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	s := newTestServer()
@@ -1212,6 +1331,107 @@ func TestStopTrackerClosesFormsNotify(t *testing.T) {
 	case <-newNotify:
 	default:
 		t.Fatal("別セッションの停止で待機チャネルが閉じなかった")
+	}
+}
+
+func TestSessionListOpenCodeCounts(t *testing.T) {
+	consolePath := testConsolePath(t, "r1")
+	fc := newApprovalsConsole(t, consolePath)
+	sock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	listCalls := startFakeOpenCodeListServer(t, sock, `{"data":[
+		{"id":"ses_busy","title":"Busy","location":{"directory":"/work"},"time":{"updated":1700000003000,"busy":3000,"idle":1000}},
+		{"id":"ses_wait","title":"Wait","location":{"directory":"/work"},"time":{"updated":1700000003000,"busy":3000,"idle":1000}},
+		{"id":"ses_idle","title":"Idle","location":{"directory":"/work"},"time":{"updated":1700000003000,"busy":1000,"idle":2000}}
+	]}`)
+	zeroSock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r3"))
+	startFakeOpenCodeListServer(t, zeroSock, `{"data":[]}`)
+	failSock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r4"))
+
+	s := newTestServer()
+	alpha := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	alpha.Console = consolePath
+	alpha.OpenCode = sock
+	if err := s.reg.add(alpha); err != nil {
+		t.Fatal(err)
+	}
+	s.startTracker(alpha)
+	t.Cleanup(func() { s.stopTracker(alpha) })
+	beta := mustTestSession(t, "r2", "beta", "/repo/b", "claude")
+	if err := s.reg.add(beta); err != nil {
+		t.Fatal(err)
+	}
+	zero := mustTestSession(t, "r3", "zero", "/repo/c", "opencode")
+	zero.OpenCode = zeroSock
+	if err := s.reg.add(zero); err != nil {
+		t.Fatal(err)
+	}
+	failed := mustTestSession(t, "r4", "failed", "/repo/d", "opencode")
+	failed.OpenCode = failSock
+	if err := s.reg.add(failed); err != nil {
+		t.Fatal(err)
+	}
+
+	fc.send(t, console.Msg{Type: "opencodeforms", OpenCodeForms: []console.OpenCodeForm{
+		{ID: "frm_wait", SessionID: "ses_wait", Title: "Questions", Summary: "q0: 選ぶ"},
+	}})
+	waitRegistered(t, "未回答フォームの反映", func() bool {
+		pending, _ := s.openCodeFormsSnapshot("r1", "ses_wait")
+		return len(pending) == 1
+	})
+
+	opTok, err := s.newLoginToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	code, body, _ := getWithCookie(t, http.MethodGet, ts.URL+"/", opTok)
+	if code != http.StatusOK {
+		t.Fatalf("セッション一覧 = %d: %s", code, body)
+	}
+	for _, want := range []string{
+		"opencode-count-busy", "opencode-spinner",
+		"opencode-count-waiting", "⚠️1",
+		"opencode-count-idle", "・ 1",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("セッション一覧に %q が無い: %s", want, body)
+		}
+	}
+	// OpenCode があるセッションが 0 件のときだけ「セッションなし」を出す。
+	if got := strings.Count(body, "セッションなし"); got != 1 {
+		t.Errorf("「セッションなし」の数 = %d, want 1: %s", got, body)
+	}
+	if !strings.Contains(body, "取得できません") {
+		t.Errorf("取得失敗の控えめな表示が無い: %s", body)
+	}
+	if !strings.Contains(body, `>alpha<`) || !strings.Contains(body, `>beta<`) {
+		t.Errorf("セッション名が無い: %s", body)
+	}
+
+	sums := s.openCodeListSummaries([]*Session{alpha, beta, zero, failed})
+	if got := sums["r1"].Counts; got.Busy != 1 || got.Waiting != 1 || got.Idle != 1 {
+		t.Errorf("alpha の内訳 = %+v, want busy1 waiting1 idle1", got)
+	}
+	if sums["r2"].Supported || sums["r2"].None() {
+		t.Errorf("OpenCode を使わないセッション = %+v, want 表示なし", sums["r2"])
+	}
+	if !sums["r3"].Supported || !sums["r3"].None() {
+		t.Errorf("0 件のセッション = %+v, want セッションなし", sums["r3"])
+	}
+	if !sums["r4"].Supported || !sums["r4"].Failed {
+		t.Errorf("取得失敗のセッション = %+v, want failed", sums["r4"])
+	}
+
+	// キャッシュが効いている間は同じ opencode へ再問い合わせしない。
+	if listCalls() != 1 {
+		t.Fatalf("初回の一覧取得 = %d 回, want 1", listCalls())
+	}
+	if code, _, _ := getWithCookie(t, http.MethodGet, ts.URL+"/", opTok); code != http.StatusOK {
+		t.Fatalf("2 回目のセッション一覧 = %d", code)
+	}
+	if listCalls() != 1 {
+		t.Errorf("キャッシュ中の一覧取得 = %d 回, want 1", listCalls())
 	}
 }
 

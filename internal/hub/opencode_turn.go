@@ -28,10 +28,11 @@ var openCodeTurnPollInterval = time.Second
 
 // openCodePendingForm は待機中の入力を表す 1 件。
 type openCodePendingForm struct {
-	Kind    string `json:"kind"`
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Summary string `json:"summary"`
+	Kind      string `json:"kind"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Summary   string `json:"summary"`
+	SessionID string `json:"-"`
 }
 
 // openCodeTurnState は wait_opencode_turn と SSE が返すスナップショット。
@@ -79,7 +80,8 @@ func (s *Server) openCodeTurnSnapshot(ctx context.Context, sess *Session, sessio
 
 // waitOpenCodeTurn は opencode の 1 ターンを待つ。現在の busy/idle を基準にし、
 // busy > idle を一度見たあとに idle >= busy へ戻ったら idle として返す。
-// timeout までに終わらなければ現在のスナップショットを state=busy で返す。
+// timeout 時は現在のスナップショットをそのまま返す (busy なら state=busy、
+// ターンが起きていない・終わっているなら state=idle)。
 func (s *Server) waitOpenCodeTurn(ctx context.Context, sess *Session, sessionID string, timeoutS int) (openCodeTurnState, error) {
 	if timeoutS < 0 {
 		return openCodeTurnState{}, errors.New("timeout_s の値が不正")
@@ -110,13 +112,6 @@ func (s *Server) waitOpenCodeTurn(ctx context.Context, sess *Session, sessionID 
 		if err != nil {
 			return openCodeTurnState{}, err
 		}
-		if final.State == openCodeTurnStateWaitingInput {
-			return final, nil
-		}
-		if !final.Busy && seenBusy {
-			return final, nil
-		}
-		final.State = openCodeTurnStateBusy
 		return final, nil
 	}
 

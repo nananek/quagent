@@ -114,6 +114,10 @@ type Server struct {
 	// 別ホスト名で接続を分ける)。hub 全体で 1 つを共有する。
 	openCodeTransport *http.Transport
 
+	// 一覧画面に出す OpenCode セッションの内訳キャッシュ (セッション ID ごと)。
+	openCodeCountsMu sync.Mutex
+	openCodeCounts   map[string]openCodeCountsCacheEntry
+
 	// イメージの焼き込みは同時に 1 件だけ。状態と進捗ログはメモリに保持する。
 	imageBuildMu sync.Mutex
 	imageBuild   *imageBuildState
@@ -190,6 +194,7 @@ func New(cfg Config) *Server {
 		discoverInterval:  discoverInterval,
 		mcpTokensPath:     paths.HubMCPTokens(),
 		openCodeTransport: newOpenCodeTransport(),
+		openCodeCounts:    map[string]openCodeCountsCacheEntry{},
 	}
 	s.secure = cfg.Secure || strings.HasPrefix(base, "https://")
 	// 許可するホスト名: 基点のホストと、バインド先のホスト (DNS リバインディング対策)。

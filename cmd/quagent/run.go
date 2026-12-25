@@ -944,7 +944,11 @@ runcmd:
 	}
 	defer con.Close()
 	con.SetNotifyCommand(cfg.NotifyCommand)
-	var opencodeRelay *opencodeNoticeRelay
+	// opencode の未回答フォームは Discord の有無に関係なく hub が読めるように
+	// する。Discord が有効なときだけ通知の送り先 (Bridge) を差し込む。
+	opencodeRelay := newOpencodeNoticeRelay(nil)
+	con.SetOpenCodeFormsSource(opencodeRelay.ActiveForms)
+	opencodeRelay.SetFormsObserver(func([]console.OpenCodeForm) { con.BroadcastOpenCodeForms() })
 	if cfg.Discord != nil && cfg.Discord.Configured() {
 		// Bot トークンと Gateway 接続は discord-hub だけが持つ。run は
 		// Unix domain socket で hub に登録し、承認依頼だけを送る。
@@ -953,15 +957,12 @@ runcmd:
 		for _, t := range targets {
 			cardRepos = append(cardRepos, t.DisplayName())
 		}
-		opencodeRelay = newOpencodeNoticeRelay(nil)
 		applier := opencodeDecisionApplier{approvals: con, relay: opencodeRelay}
 		bridge := notifyhub.StartBridge(notifyhub.BridgeConfig{
 			Socket: paths.DiscordHubSocket(),
 			Repo:   strings.Join(cardRepos, "\n"),
 		}, applier, func(s string) { logf("%s", s) })
 		opencodeRelay.SetSink(bridge)
-		con.SetOpenCodeFormsSource(opencodeRelay.ActiveForms)
-		opencodeRelay.SetFormsObserver(func([]console.OpenCodeForm) { con.BroadcastOpenCodeForms() })
 		con.SetApprovalObserver(bridge)
 		defer bridge.Close()
 		logf("Discord 承認: 有効 (hub 経由 socket=%s, channel=%s, api=%s)",

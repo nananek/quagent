@@ -130,6 +130,20 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: row; }
 #session-list li > a:focus-visible { border-color: var(--accent); }
 #session-list .sname { font-weight: 600; }
 #session-list .smeta { font-size: .8rem; color: var(--muted); overflow-wrap: anywhere; }
+#session-list .sopencode {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem;
+  font-size: .78rem;
+  color: var(--muted);
+}
+#session-list .sopencode-none { font-size: .76rem; }
+#session-list .opencode-count { display: inline-flex; align-items: center; gap: .2rem; }
+#session-list .opencode-count-busy { color: var(--accent); }
+#session-list .opencode-count-waiting { color: var(--ng); }
+#session-list .opencode-count-idle { color: var(--muted); }
+#session-list .opencode-spinner { width: .65rem; height: .65rem; }
 #session-list .session-row-actions {
   flex: 0 0 auto;
   display: flex;
@@ -602,6 +616,7 @@ body[data-screen="detail"] #session-detail {
   background: var(--surface);
 }
 .opencode-session.busy { border-color: var(--accent); }
+.opencode-session.waiting { border-color: var(--ng); }
 .opencode-session-main {
   flex: 1 1 auto;
   min-width: 0;
@@ -631,6 +646,13 @@ body[data-screen="detail"] #session-detail {
   align-items: center;
   gap: .3rem;
   color: var(--accent);
+  font-weight: 600;
+}
+.opencode-session-waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  color: var(--ng);
   font-weight: 600;
 }
 .opencode-spinner {
