@@ -346,3 +346,164 @@ func TestParseNoticeFormAnswerTypes(t *testing.T) {
 		t.Errorf("必須項目のエラー = %q", msg)
 	}
 }
+
+func TestHubNoticeSelectMenuAnswer(t *testing.T) {
+	env := startHubEnv(t)
+	msg := console.Msg{
+		Type: "notice", NoticeKind: "question", NoticeInteractive: true,
+		NoticeFields: []console.NoticeField{{Label: "好きな色", Text: "テスト用の質問です"}},
+		NoticeInputs: []console.NoticeInput{{
+			Key: "q0", Label: "好きな色", Type: "string", Custom: true,
+			Options: []console.NoticeOption{
+				{Label: "青", Value: "青", Description: "落ち着く"},
+				{Label: "赤", Value: "red"},
+			},
+		}},
+	}
+	env.bridge.Notify("opencode:frm_select", msg)
+	posted := env.f.waitPosted(t, 1)
+	m := posted[0]
+	if len(m.Payload.Components) != 2 {
+		t.Fatalf("操作部品の行 = %d, want 2: %+v", len(m.Payload.Components), m.Payload.Components)
+	}
+	row := m.Payload.Components[0]
+	if len(row.Components) != 1 {
+		t.Fatalf("セレクトの行 = %+v", row)
+	}
+	sel := row.Components[0]
+	reqID, action, ok := parseCustomID(sel.CustomID)
+	if !ok || action != "v" {
+		t.Fatalf("セレクトの custom_id = %q", sel.CustomID)
+	}
+	if sel.Type != 3 || sel.Placeholder != "好きな色" || sel.MinValues != 1 || sel.MaxValues != 1 {
+		t.Errorf("セレクト = %+v", sel)
+	}
+	if len(sel.Options) != 2 || sel.Options[0] != (discordSelectOption{Label: "青", Value: "0", Description: "落ち着く"}) ||
+		sel.Options[1] != (discordSelectOption{Label: "赤", Value: "1"}) {
+		t.Errorf("選択肢 = %+v", sel.Options)
+	}
+	if ids := buttonCustomIDs(t, discordMessagePayload{Components: m.Payload.Components[1:]}); ids["f"] == "" {
+		t.Errorf("回答ボタンが無い: %+v", m.Payload.Components)
+	}
+
+	// 外から値は選べず、選択肢の外の番号は拒否される。
+	env.f.pushInteraction(t, "int-select-bad", "itok-select-bad", notify.InteractionTypeMessageComponent, map[string]any{
+		"custom_id": sel.CustomID, "component_type": 3, "values": []any{"9"},
+	}, m.ID)
+	badCB := env.f.waitCallback(t, "int-select-bad")
+	if content, _ := callbackData(t, badCB)["content"].(string); !strings.Contains(content, "選択肢に無い値") {
+		t.Errorf("不正な選択の通知 = %q", content)
+	}
+
+	env.f.pushInteraction(t, "int-select", "itok-select", notify.InteractionTypeMessageComponent, map[string]any{
+		"custom_id": sel.CustomID, "component_type": 3, "values": []any{"1"},
+	}, m.ID)
+	cb := env.f.waitCallback(t, "int-select")
+	if got := callbackType(t, cb); got != 4 {
+		t.Fatalf("選択の応答 type = %d", got)
+	}
+	if content, _ := callbackData(t, cb)["content"].(string); !strings.Contains(content, "回答を送信しました") {
+		t.Errorf("回答送信の通知 = %q", content)
+	}
+	var decision console.Msg
+	waitUntil(t, "フォームの決着", func() bool {
+		env.hub.mu.Lock()
+		defer env.hub.mu.Unlock()
+		rec := env.hub.requests[reqID]
+		if rec == nil || rec.State != stateResolved {
+			return false
+		}
+		decision = rec.Decision
+		return true
+	})
+	if decision.Type != noticeAnswerDecisionType || decision.Status != access.Approved ||
+		decision.NoticeKey != "opencode:frm_select" {
+		t.Errorf("判断メッセージ = %+v", decision)
+	}
+	if got, _ := decision.NoticeAnswer["q0"].(string); got != "red" {
+		t.Errorf("q0 の回答 = %#v, want red", decision.NoticeAnswer["q0"])
+	}
+	env.f.waitEdit(t, m.ID, func(p discordMessagePayload) bool {
+		return strings.Contains(embedDescription(t, p), "**結果:** 回答済み")
+	})
+}
+
+func TestNoticeSelectBuildAndParse(t *testing.T) {
+	long := strings.Repeat("あ", 150)
+	msg := console.Msg{
+		Type: "notice", NoticeInteractive: true,
+		NoticeInputs: []console.NoticeInput{{
+			Key: "q0", Label: "選\n択\x1b", Type: "multiselect",
+			Options: []console.NoticeOption{
+				{Label: long, Value: "v1", Description: "説明\n改行"},
+				{Label: "二", Value: "v2"},
+			},
+		}},
+	}
+	sel, ok := buildNoticeSelect(msg, "req")
+	if !ok {
+		t.Fatal("セレクトメニューが作られない")
+	}
+	if sel.Type != 3 || sel.MinValues != 1 || sel.MaxValues != 2 {
+		t.Errorf("セレクト = %+v", sel)
+	}
+	if strings.ContainsAny(sel.Placeholder, "\n\x1b") || sel.Placeholder != "選 択\\u001b" {
+		t.Errorf("placeholder = %q", sel.Placeholder)
+	}
+	if len([]rune(sel.Options[0].Label)) != 100 || len([]rune(sel.Options[0].Description)) > 100 ||
+		strings.Contains(sel.Options[0].Description, "\n") {
+		t.Errorf("選択肢の切り詰め = %+v", sel.Options[0])
+	}
+	if sel.Options[0].Value != "0" || sel.Options[1].Value != "1" {
+		t.Errorf("選択肢の値 = %+v", sel.Options)
+	}
+
+	// 複数項目のフォームはモーダルだけで答える。
+	multi := msg
+	multi.NoticeInputs = []console.NoticeInput{msg.NoticeInputs[0], {Key: "q1", Label: "次"}}
+	if _, ok := buildNoticeSelect(multi, "req"); ok {
+		t.Error("複数項目のフォームにセレクトメニューが付いた")
+	}
+
+	answer, errText := parseNoticeSelectAnswer(msg.NoticeInputs[0], []string{"1", "0", "1"})
+	if errText != "" {
+		t.Fatalf("parse error: %s", errText)
+	}
+	if got, ok := answer["q0"].([]string); !ok || len(got) != 2 || got[0] != "v2" || got[1] != "v1" {
+		t.Errorf("multiselect の回答 = %#v", answer["q0"])
+	}
+	single := msg.NoticeInputs[0]
+	single.Type = "string"
+	if _, errText := parseNoticeSelectAnswer(single, []string{"0", "1"}); !strings.Contains(errText, "1 つだけ") {
+		t.Errorf("単一選択で 2 つ選んだときのエラー = %q", errText)
+	}
+	for _, bad := range [][]string{{}, {"x"}, {"-1"}, {"2"}} {
+		if _, errText := parseNoticeSelectAnswer(single, bad); errText == "" {
+			t.Errorf("不正な選択 %v が通った", bad)
+		}
+	}
+}
+
+func TestNoticeSelectSkipsEmptyOptions(t *testing.T) {
+	msg := console.Msg{
+		Type: "notice", NoticeInteractive: true,
+		NoticeInputs: []console.NoticeInput{{
+			Key: "q0", Label: "色", Type: "string",
+			Options: []console.NoticeOption{
+				{Label: "", Value: ""},
+				{Label: "有効", Value: "ok"},
+			},
+		}},
+	}
+	sel, ok := buildNoticeSelect(msg, "req")
+	if !ok {
+		t.Fatal("セレクトメニューが作られない")
+	}
+	if len(sel.Options) != 1 || sel.Options[0].Label != "有効" || sel.Options[0].Value != "1" {
+		t.Fatalf("選択肢 = %+v", sel.Options)
+	}
+	answer, errText := parseNoticeSelectAnswer(msg.NoticeInputs[0], []string{sel.Options[0].Value})
+	if errText != "" || answer["q0"] != "ok" {
+		t.Fatalf("回答 = %#v err=%q", answer["q0"], errText)
+	}
+}
