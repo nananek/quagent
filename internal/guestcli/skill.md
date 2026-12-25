@@ -16,11 +16,15 @@
   --no-gpg-sign などを使うと PR を作成できない。
 
 ## quagent CLI
-MCP ツール相当の操作は VM 内の quagent コマンドで行う。詳細は quagent help
-(または quagent skill) でいつでも読める。
+通常の opencode セッションでは MCP ツールを使う。quagent コマンド (net / header /
+tool / pr) は remote login の SSH シェル用で、`~/.quagent/remote-token` が必要になる。
+詳細は quagent help (または quagent skill) でいつでも読める。
 
 ### 外向き通信の許可
 未許可のドメインは名前解決できず、接続も拒否される。必要なドメインをまとめて申請する。
+この節の quagent net コマンドは remote login 用 (`~/.quagent/remote-token` が必要)。
+通常の opencode セッションでは MCP の `request_network_access` / `wait_network_access` /
+`release_network_access` / `list_network_access` を使う。
 
   quagent net request --reason "依存パッケージの取得" pypi.org files.pythonhosted.org
   quagent net list
@@ -38,6 +42,9 @@ MCP ツール相当の操作は VM 内の quagent コマンドで行う。詳細
 
 ### ヘッダ・メソッド・本文の緩和
 HTTPS のヘッダ制限やメソッド制限で通らない API があるときは、宛先ごとに緩和を申請する。
+この節の quagent header コマンドは remote login 用 (`~/.quagent/remote-token` が必要)。
+通常の opencode セッションでは MCP の `request_header_relaxation` /
+`wait_header_relaxation` / `release_header_relaxation` / `list_header_relaxations` を使う。
 
   quagent header request api.example.com \
     --headers "Authorization,X-Requested-With" \
@@ -53,6 +60,9 @@ HTTPS のヘッダ制限やメソッド制限で通らない API があるとき
 人間がこのセッションへ渡した外部ツール (OpenAPI / MCP サーバー) を呼べる。
 接続と認証はホスト側で行われる。どのツールを渡すかは人間がセッションごとに
 決めるため、まず一覧を確認する。
+この節の quagent tool コマンドは remote login 用 (`~/.quagent/remote-token` が必要)。
+通常の opencode セッションでは MCP ツールとして直接呼ぶ (名前は同じく
+`<サーバー名>__<ツール名>`)。
 
   quagent tool list
   quagent tool list --json

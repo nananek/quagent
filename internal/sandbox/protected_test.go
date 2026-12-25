@@ -35,7 +35,6 @@ func TestProtectedPathsSpecMatchesSubboxMaskTargets(t *testing.T) {
 	// opencode ツールだけに追加する保護パス。
 	for _, want := range []string{
 		filepath.Join(home, ".ssh"),
-		filepath.Join(home, ".quagent", "remote-token"),
 	} {
 		if !gotSet[want] {
 			t.Errorf("protected paths spec is missing tool-only path %q: %v", want, got)
@@ -50,6 +49,17 @@ func TestProtectedPathsSpecDoesNotMaskSSHInSubbox(t *testing.T) {
 			t.Errorf("subbox mask must not hide .ssh: %+v", target)
 		}
 	}
+}
+
+func TestSubboxMasksRemoteToken(t *testing.T) {
+	home := "/srv/agent-home"
+	want := filepath.Join(home, ".quagent", "remote-token")
+	for _, target := range SensitiveMaskTargets(home, nil) {
+		if target.Path == want {
+			return
+		}
+	}
+	t.Errorf("subbox mask must hide remote-token %q", want)
 }
 
 func TestProtectedPathsSpecJSON(t *testing.T) {

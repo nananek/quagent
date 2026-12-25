@@ -27,8 +27,14 @@ const (
 	NameSep = "__"
 	// MaxTools は 1 セッションへ渡す外部ツールの上限。
 	MaxTools = 256
+	// opencodeMCPToolPrefix は OpenCode が MCP サーバー quagent のツールへ付ける接頭辞。
+	// codemode:false ではツールは quagent_<name> の直接ツールとしてプロバイダーへ渡る。
+	opencodeMCPToolPrefix = "quagent_"
+	// maxProviderToolName は OpenAI / Anthropic などの function name の上限。
+	maxProviderToolName = 64
 	// MaxToolName は MCP クライアントが共通して受け付ける名前の長さ。
-	MaxToolName = 64
+	// OpenCode の接頭辞を足しても maxProviderToolName に収まるようにする。
+	MaxToolName = maxProviderToolName - len(opencodeMCPToolPrefix)
 
 	maxSchemaBytes      = 256 << 10
 	maxResultBytes      = 4 << 20
@@ -40,7 +46,7 @@ const (
 
 var (
 	serverNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*$`)
-	toolNamePattern   = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	toolNamePattern   = regexp.MustCompile(fmt.Sprintf(`^[A-Za-z0-9_-]{1,%d}$`, MaxToolName))
 	unsafeNameChars   = regexp.MustCompile(`[^A-Za-z0-9_-]+`)
 )
 

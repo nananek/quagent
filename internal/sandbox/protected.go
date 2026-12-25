@@ -36,11 +36,14 @@ type ProtectedPathsSpec struct {
 
 // baseSensitivePathRules は subbox が不可視化するパスと同義の規則。
 func baseSensitivePathRules() []ProtectedPathRule {
-	rules := make([]ProtectedPathRule, 0, len(sensitiveAgentConfigDirs)+13)
+	rules := make([]ProtectedPathRule, 0, len(sensitiveAgentConfigDirs)+14)
 	for _, rel := range sensitiveAgentConfigDirs {
 		rules = append(rules, ProtectedPathRule{Base: "home", Rel: rel, Dir: true})
 	}
 	rules = append(rules, ProtectedPathRule{Base: "home", Rel: ".claude.json"})
+	// remote login の CLI トークン。remote login の SSH シェルは __sandbox なので
+	// ここで不可視化しても読めるが、エージェントの子プロセス (subbox) には見せない。
+	rules = append(rules, ProtectedPathRule{Base: "home", Rel: ".quagent/remote-token"})
 	for _, x := range []struct {
 		name     string
 		fallback string
@@ -67,7 +70,6 @@ func baseSensitivePathRules() []ProtectedPathRule {
 func toolOnlyProtectedPathRules() []ProtectedPathRule {
 	return []ProtectedPathRule{
 		{Base: "home", Rel: ".ssh", Dir: true},
-		{Base: "home", Rel: ".quagent/remote-token"},
 	}
 }
 

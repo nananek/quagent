@@ -93,6 +93,7 @@ func TestSensitiveMaskTargets_IncludesXDGAndOpenCodeDB(t *testing.T) {
 		home + "/.config/opencode",
 		home + "/.cache/opencode",
 		home + "/.config/quagent",
+		home + "/.quagent/remote-token",
 		home + "/.claude",
 		home + "/.gemini",
 		home + "/.codex",
