@@ -14,7 +14,8 @@
     <ul id="session-list">
       {{range .Sessions}}
       <li>
-        <a href="{{.Href}}"><span class="sname">{{.Name}}</span><span class="smeta">{{.Agent}}{{if .Remote}} + remote login{{end}} / {{.Repo}}{{if eq .State "terminating"}} / 終了処理中{{end}}</span></a>
+        <a href="{{.Href}}"><span class="sname">{{.Name}}</span><span class="smeta">{{.Agent}}{{if .Remote}} + remote login{{end}} / {{.Repo}}{{if eq .State "terminating"}} / 終了処理中{{end}}</span>
+        {{if .OpenCode.Supported}}{{if .OpenCode.Failed}}<span class="sopencode sopencode-none">取得できません</span>{{else if .OpenCode.HasCounts}}<span class="sopencode" title="OpenCode セッション (実行中・質問回答待ち・アイドル)">{{if .OpenCode.Counts.Busy}}<span class="opencode-count opencode-count-busy"><span class="opencode-spinner" aria-hidden="true"></span>{{.OpenCode.Counts.Busy}}</span> {{end}}{{if .OpenCode.Counts.Waiting}}<span class="opencode-count opencode-count-waiting">⚠️{{.OpenCode.Counts.Waiting}}</span> {{end}}{{if .OpenCode.Counts.Idle}}<span class="opencode-count opencode-count-idle">・ {{.OpenCode.Counts.Idle}}</span>{{end}}</span>{{else}}<span class="sopencode sopencode-none">セッションなし</span>{{end}}{{end}}</a>
         <div class="session-row-actions">
           <button type="button" class="danger" data-terminate="{{.ID}}" data-name="{{.Name}}" aria-haspopup="dialog">終了</button>
         </div>

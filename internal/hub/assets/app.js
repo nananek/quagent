@@ -1536,7 +1536,8 @@
         if (status) status.textContent = "";
         for (const s of sessions) {
           const li = document.createElement("li");
-          li.className = "opencode-session" + (s.busy ? " busy" : "");
+          const waitingInput = !!s.waiting_input;
+          li.className = "opencode-session" + (waitingInput ? " waiting" : (s.busy ? " busy" : ""));
           const main = document.createElement("div");
           main.className = "opencode-session-main";
           const title = document.createElement("span");
@@ -1552,7 +1553,13 @@
           li.appendChild(main);
           const meta = document.createElement("span");
           meta.className = "opencode-session-meta";
-          if (s.busy) {
+          if (waitingInput) {
+            const waiting = document.createElement("span");
+            waiting.className = "opencode-session-waiting";
+            waiting.setAttribute("role", "status");
+            waiting.textContent = "⚠️ 質問回答待ち";
+            meta.appendChild(waiting);
+          } else if (s.busy) {
             const busy = document.createElement("span");
             busy.className = "opencode-session-busy";
             busy.setAttribute("role", "status");

@@ -307,6 +307,10 @@ func (s *Server) handleSessionAPI(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "opencode のセッション一覧を取得できない", http.StatusBadGateway)
 			return
 		}
+		waiting := s.openCodeWaitingSessions(sess.ID)
+		for i := range sessions {
+			sessions[i].WaitingInput = waiting[sessions[i].ID]
+		}
 		writeJSON(w, map[string]any{"sessions": sessions})
 	case "terminate":
 		if !s.requirePost(w, r) {

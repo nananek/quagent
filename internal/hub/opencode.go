@@ -506,11 +506,12 @@ const (
 )
 
 type openCodeSessionSummary struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Directory string `json:"directory,omitempty"`
-	UpdatedAt string `json:"updated_at,omitempty"`
-	Busy      bool   `json:"busy"`
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	Directory    string `json:"directory,omitempty"`
+	UpdatedAt    string `json:"updated_at,omitempty"`
+	Busy         bool   `json:"busy"`
+	WaitingInput bool   `json:"waiting_input"`
 }
 
 type openCodeTokenCache struct {

@@ -580,13 +580,14 @@ func (s *Server) renderApprovals(w http.ResponseWriter) {
 // 移したため、通常は端末画面を指す。agent=none と OpenCode セッション
 // (OpenCode socket を持つ run) は構造化された操作画面 (/sessions/<ID>) を指す。
 type sessionListEntry struct {
-	ID     string
-	Name   string
-	Agent  string
-	Remote bool
-	Repo   string
-	Href   string
-	State  string
+	ID       string
+	Name     string
+	Agent    string
+	Remote   bool
+	Repo     string
+	Href     string
+	State    string
+	OpenCode openCodeListSummary
 }
 
 type sessionListView struct {
@@ -604,6 +605,7 @@ func (s *Server) renderSessionList(w http.ResponseWriter) {
 		return list[i].ID < list[j].ID
 	})
 	view := sessionListView{Sessions: make([]sessionListEntry, 0, len(list)), Host: s.displayHost()}
+	summaries := s.openCodeListSummaries(list)
 	for _, sess := range list {
 		escaped := url.PathEscape(sess.ID)
 		href := "/session/" + escaped
@@ -611,13 +613,14 @@ func (s *Server) renderSessionList(w http.ResponseWriter) {
 			href = "/sessions/" + escaped
 		}
 		view.Sessions = append(view.Sessions, sessionListEntry{
-			ID:     sess.ID,
-			Name:   sess.Name,
-			Agent:  sess.Agent,
-			Remote: sess.Remote,
-			Repo:   sess.Repo,
-			Href:   href,
-			State:  sess.State(),
+			ID:       sess.ID,
+			Name:     sess.Name,
+			Agent:    sess.Agent,
+			Remote:   sess.Remote,
+			Repo:     sess.Repo,
+			Href:     href,
+			State:    sess.State(),
+			OpenCode: summaries[sess.ID],
 		})
 	}
 	s.renderHTML(w, http.StatusOK, sessionListTemplate, view)

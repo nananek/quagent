@@ -249,7 +249,7 @@ func opencodeEventsHandler(relay *opencodeNoticeRelay) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if relay == nil || !relay.hasSink() {
+		if relay == nil {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -371,10 +371,6 @@ func (r *opencodeNoticeRelay) Created(key string, ev opencodeFormEvent) {
 	interactive := opencodeNoticeInteractive(inputs)
 	r.mu.Lock()
 	sink := r.sink
-	if sink == nil {
-		r.mu.Unlock()
-		return
-	}
 	if interactive {
 		activeCount := 0
 		for _, f := range r.forms {
@@ -396,10 +392,12 @@ func (r *opencodeNoticeRelay) Created(key string, ev opencodeFormEvent) {
 		waiters: map[chan opencodeWaitResult]struct{}{},
 	}
 	r.mu.Unlock()
-	sink.Notify(key, console.Msg{
-		Type: "notice", NoticeKind: kind, NoticeFields: fields,
-		NoticeInteractive: interactive, NoticeInputs: inputs,
-	})
+	if sink != nil {
+		sink.Notify(key, console.Msg{
+			Type: "notice", NoticeKind: kind, NoticeFields: fields,
+			NoticeInteractive: interactive, NoticeInputs: inputs,
+		})
+	}
 	r.notifyForms()
 }
 

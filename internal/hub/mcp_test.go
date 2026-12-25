@@ -901,6 +901,15 @@ func TestMCPWaitOpenCodeTurnTimeout(t *testing.T) {
 	if out["state"] != openCodeTurnStateBusy || out["busy"] != true || out["outcome"] != "running" {
 		t.Fatalf("timeout の結果 = %v", out)
 	}
+	// ターンが起きていない (idle) セッションの timeout は busy:false と整合する
+	// state=idle を返す。
+	upstream.set(1700000020000, 1700000030000, 1700000025000, "succeeded")
+	out = mcpStructured(t, callMCPTool(t, session, "wait_opencode_turn", map[string]any{
+		"session_id": "r1", "session": "ses_turn",
+	}))
+	if out["state"] != openCodeTurnStateIdle || out["busy"] != false || out["outcome"] != "succeeded" {
+		t.Fatalf("idle タイムアウトの結果 = %v", out)
+	}
 	if res := callMCPTool(t, session, "wait_opencode_turn", map[string]any{
 		"session_id": "r1", "session": "ses_turn", "timeout_s": -1,
 	}); !res.IsError {

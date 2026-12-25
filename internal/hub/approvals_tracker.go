@@ -154,17 +154,31 @@ func (s *Server) openCodeFormsSnapshot(sessionID, openCodeSession string) ([]ope
 	}
 	out := []openCodePendingForm{}
 	for _, f := range cur.openCodeForms {
-		if strings.TrimSpace(f.SessionID) != openCodeSession {
+		formSession := strings.TrimSpace(f.SessionID)
+		if openCodeSession != "" && formSession != openCodeSession {
 			continue
 		}
 		out = append(out, openCodePendingForm{
-			Kind:    "form",
-			ID:      truncateRunes(f.ID, 128),
-			Title:   truncateRunes(f.Title, 200),
-			Summary: truncateRunes(f.Summary, 300),
+			Kind:      "form",
+			ID:        truncateRunes(f.ID, 128),
+			Title:     truncateRunes(f.Title, 200),
+			Summary:   truncateRunes(f.Summary, 300),
+			SessionID: formSession,
 		})
 	}
 	return out, cur.formsNotify
+}
+
+// openCodeWaitingSessions は未回答フォームがある opencode セッション ID の集合を返す。
+func (s *Server) openCodeWaitingSessions(sessionID string) map[string]bool {
+	pending, _ := s.openCodeFormsSnapshot(sessionID, "")
+	out := make(map[string]bool, len(pending))
+	for _, p := range pending {
+		if p.SessionID != "" {
+			out[p.SessionID] = true
+		}
+	}
+	return out
 }
 
 // trackerIsCurrent は sess の常設中継がまだ現役かを返す。

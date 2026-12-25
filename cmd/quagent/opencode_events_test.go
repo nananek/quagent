@@ -510,6 +510,69 @@ func TestOpencodeDecisionApplierRoutesFormAnswer(t *testing.T) {
 	}
 }
 
+// TestOpencodeEventsCollectFormsWithoutSink は Discord の送り先が無くても
+// 未回答フォームを relay が保持し、hub 向けの observer に届けることを確かめる。
+func TestOpencodeEventsCollectFormsWithoutSink(t *testing.T) {
+	relay := newOpencodeNoticeRelay(nil)
+	snapshots := make(chan []console.OpenCodeForm, 8)
+	relay.SetFormsObserver(func(forms []console.OpenCodeForm) {
+		snapshots <- append([]console.OpenCodeForm(nil), forms...)
+	})
+	<-snapshots // 設定直後の空スナップショット
+
+	h := opencodeEventsHandler(relay)
+	created := map[string]any{
+		"type": "form", "phase": "created", "session_id": "ses-1", "form_id": "frm_nosink",
+		"title": "Questions", "kind": "question",
+		"fields": []any{map[string]any{
+			"key": "q0", "title": "フレームワーク", "description": "どれを使いますか？", "type": "string",
+		}},
+	}
+	if rec := postOpencodeEvent(t, h, created); rec.Code != http.StatusNoContent {
+		t.Fatalf("created の応答 = %d, want 204", rec.Code)
+	}
+	forms := relay.ActiveForms()
+	if len(forms) != 1 || forms[0].ID != "frm_nosink" || forms[0].SessionID != "ses-1" ||
+		forms[0].Title != "Questions" || !strings.Contains(forms[0].Summary, "フレームワーク") {
+		t.Fatalf("ActiveForms = %+v", forms)
+	}
+	select {
+	case got := <-snapshots:
+		if len(got) != 1 || got[0].ID != "frm_nosink" {
+			t.Fatalf("observer の通知 = %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("observer にフォームが届かない")
+	}
+
+	// 送り先が無いときの回答待ちは unavailable (プラグインを待たせ続けない)。
+	waitRec := httptest.NewRecorder()
+	opencodeWaitHandler(relay).ServeHTTP(waitRec, httptest.NewRequest(http.MethodPost,
+		opencodeEventsWaitPath, strings.NewReader(`{"session_id":"ses-1","form_id":"frm_nosink"}`)))
+	if waitRec.Code != http.StatusOK || !strings.Contains(waitRec.Body.String(), `"unavailable"`) {
+		t.Fatalf("送り先なしの wait = %d %q", waitRec.Code, waitRec.Body.String())
+	}
+
+	replied := map[string]any{
+		"type": "form", "phase": "replied", "session_id": "ses-1", "form_id": "frm_nosink",
+		"answer": map[string]any{"q0": []any{"react"}},
+	}
+	if rec := postOpencodeEvent(t, h, replied); rec.Code != http.StatusNoContent {
+		t.Fatalf("replied の応答 = %d, want 204", rec.Code)
+	}
+	if forms := relay.ActiveForms(); len(forms) != 0 {
+		t.Errorf("replied 後の ActiveForms = %+v", forms)
+	}
+	select {
+	case got := <-snapshots:
+		if len(got) != 0 {
+			t.Errorf("replied 後の observer の通知 = %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("observer に消滅が届かない")
+	}
+}
+
 // TestOpencodeNoticeRelayActiveForms は relay の未回答フォームが ActiveForms と
 // observer に反映され、回答・決着で消えることを確かめる。
 func TestOpencodeNoticeRelayActiveForms(t *testing.T) {
