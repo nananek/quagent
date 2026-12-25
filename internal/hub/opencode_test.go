@@ -329,13 +329,18 @@ func TestOpenCodeSessionPageAndRegister(t *testing.T) {
 	ocHref := "http://127.0.0.1:10000/opencode/r1/" + sess.opencodeToken + "/"
 	for _, want := range []string{
 		`id="terminal-open" href="/session/r1"`,
-		`class="toolbar-link" id="opencode-link" href="` + ocHref + `"`,
+		`class="toolbar-link" id="opencode-link" href="` + ocHref + `" target="_blank" rel="noopener noreferrer"`,
+		`OpenCode Web<svg class="external-icon"`,
+		`stroke="currentColor"`,
 		`id="opencode-sessions"`,
 		`id="opencode-sessions-status"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("session detail に %q が無い: %s", want, body)
 		}
+	}
+	if strings.Contains(body, "OpenCode を開く") {
+		t.Error("session detail に旧ラベル OpenCode を開く が残っている")
 	}
 	if strings.Contains(body, `id="opencode-open"`) {
 		t.Error("ツールバーに重複する OpenCode リンク (opencode-open) が残っている")

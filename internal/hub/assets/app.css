@@ -520,21 +520,65 @@ body[data-screen="detail"] #session-detail {
 .detail-tabs {
   display: flex;
   flex: 0 0 auto;
-  gap: .35rem;
+  gap: .25rem;
   align-items: flex-end;
+  margin-bottom: -.5rem;
+  padding-left: .15rem;
+  position: relative;
+  z-index: 1;
 }
 .detail-tab {
-  padding: .35rem .7rem;
-  border: 1px solid var(--line);
-  border-radius: .45rem;
-  background: var(--btn-bg);
-  color: var(--muted);
+  --detail-tab-chamfer: .5rem;
+  position: relative;
+  z-index: 0;
+  padding: .42rem 1.05rem .38rem;
+  border: 0;
+  border-radius: 0;
+  margin-bottom: 2px;
+  background: transparent;
+  color: var(--tab-fg);
   font-size: .8rem;
+  line-height: 1.25;
+}
+.detail-tab::before,
+.detail-tab::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  clip-path: polygon(
+    var(--detail-tab-chamfer) 0,
+    calc(100% - var(--detail-tab-chamfer)) 0,
+    100% var(--detail-tab-chamfer),
+    100% 100%,
+    0 100%,
+    0 var(--detail-tab-chamfer)
+  );
+}
+.detail-tab::before {
+  inset: 0;
+  background: var(--line);
+}
+.detail-tab::after {
+  inset: 1px;
+  background: var(--tab-bg);
+}
+.detail-tab:hover {
+  color: var(--fg);
+}
+.detail-tab:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .detail-tab[aria-selected="true"] {
-  background: var(--tab-active-bg);
-  border-color: var(--tab-active-bg);
-  color: var(--tab-active-fg);
+  z-index: 1;
+  margin-bottom: -1px;
+  padding-bottom: calc(.38rem + 1px);
+  color: var(--fg);
+}
+.detail-tab[aria-selected="true"]::after {
+  inset: 1px 1px 0;
+  background: var(--card);
 }
 .opencode-open-row { margin: 0; }
 #session-detail .opencode-sessions {
@@ -623,7 +667,9 @@ body[data-screen="detail"] #session-detail {
   align-items: center;
 }
 .toolbar-link {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
   padding: .4rem .6rem;
   border: 1px solid var(--accent);
   border-radius: .45rem;
@@ -631,6 +677,11 @@ body[data-screen="detail"] #session-detail {
   color: var(--btn-primary-fg);
   font-size: .8rem;
   text-decoration: none;
+}
+.toolbar-link .external-icon {
+  width: .95em;
+  height: .95em;
+  flex: 0 0 auto;
 }
 .session-toolbar #session-terminate { margin-left: auto; }
 #startup-dialog-log {
