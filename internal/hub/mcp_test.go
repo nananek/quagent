@@ -1008,6 +1008,69 @@ func TestMCPWaitOpenCodeTurnWaitingInput(t *testing.T) {
 	}
 }
 
+// TestMCPListOpenCodeSessionsWaitingInput は未回答フォームがある OpenCode セッションに
+// list_opencode_sessions が waiting_input を付けることを確かめる。
+func TestMCPListOpenCodeSessionsWaitingInput(t *testing.T) {
+	s, token := mcpTestServer(t)
+	sock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	startFakeOpenCodeUpstream(t, sock)
+	consolePath := testConsolePath(t, "r1")
+	fc := newApprovalsConsole(t, consolePath)
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess.Console = consolePath
+	sess.OpenCode = sock
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	s.startTracker(sess)
+	t.Cleanup(func() { s.stopTracker(sess) })
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	fc.send(t, console.Msg{Type: "opencodeforms", OpenCodeForms: []console.OpenCodeForm{
+		{ID: "frm_wait", SessionID: "ses_busy", Title: "Questions", Summary: "q0: 選ぶ"},
+		{ID: "frm_other", SessionID: "ses_other", Title: "Other", Summary: "other"},
+	}})
+	waitRegistered(t, "未回答フォームの反映", func() bool {
+		pending, _ := s.openCodeFormsSnapshot("r1", "")
+		return len(pending) == 2
+	})
+
+	load := func() map[string]map[string]any {
+		t.Helper()
+		out := mcpStructured(t, callMCPTool(t, session, "list_opencode_sessions", map[string]any{"session_id": "r1"}))
+		sessions, ok := out["sessions"].([]any)
+		if !ok || len(sessions) != 2 {
+			t.Fatalf("list_opencode_sessions = %v, want 2 件", out)
+		}
+		got := map[string]map[string]any{}
+		for _, raw := range sessions {
+			item, _ := raw.(map[string]any)
+			id, _ := item["id"].(string)
+			got[id] = item
+		}
+		return got
+	}
+	got := load()
+	if got["ses_busy"]["waiting_input"] != true || got["ses_busy"]["busy"] != true {
+		t.Errorf("フォームのあるセッション = %v", got["ses_busy"])
+	}
+	if v, ok := got["ses_idle"]["waiting_input"]; ok && v != false {
+		t.Errorf("フォームの無いセッション = %v", got["ses_idle"])
+	}
+
+	fc.send(t, console.Msg{Type: "opencodeforms", OpenCodeForms: []console.OpenCodeForm{}})
+	waitRegistered(t, "フォームの消滅", func() bool {
+		pending, _ := s.openCodeFormsSnapshot("r1", "")
+		return len(pending) == 0
+	})
+	got = load()
+	if v, ok := got["ses_busy"]["waiting_input"]; ok && v != false {
+		t.Errorf("フォーム消滅後のセッション = %v", got["ses_busy"])
+	}
+}
+
 // launchRequestJSONFields は launchRequest の JSON 項目名の集合を返す。
 func launchRequestJSONFields(t *testing.T) map[string]bool {
 	t.Helper()
