@@ -369,7 +369,7 @@ SSH 署名で ssh-agent を利用している場合は、quagent 起動時の環
 
 ### 承認フロー (`--pr-approval`)
 
-PR 作成は既定で承認制（`--pr-approval`、TUI の起動設定「PR を承認制にする」が既定有効）です。ホスト側がブランチを取り込んで push する直前に、承認コンソール上でブランチ名、マージ先、タイトル、本文を提示して `y` / `n` の確認を求めます。
+PR 作成は既定で承認制（`--pr-approval`、TUI の起動設定「PR を承認制にする」が既定有効）です。ホスト側がブランチを取り込んで push する直前に、承認コンソール上でブランチ名、マージ先、タイトル、本文を提示して `y` / `n` の確認を求めます。承認者が判断の代わりに質問を返すと、PR は作成されず質問文がエージェントへ戻ります。エージェントは回答を `note` に添えて `create_pull_request`（CLI では `quagent pr create --note`）を再実行し、何度でも質問・リテイクできます。
 
 - `n` が入力された場合や応答がない場合 (既定 10 分、`approval.decision_timeout` で変更可能) は、push および PR 作成は中止されます。
 - 自動 push に戻す場合は `--pr-approval=false` を指定します。
@@ -533,7 +533,7 @@ hub はセッションの `console.sock` へ `{"type":"ui"}` として接続し�
 - **接続先の既定は本物の Discord:** API の基点は既定で `https://discord.com/api/v10` です。noticord などの Discord 互換サービスは `api_base_url` を明示したときだけ使います。実装は Discord 公式 API v10 / Gateway v10 の仕様に合わせ、互換サービス固有の癖は quagent 側で吸収しません。
 - **投稿と編集:** 承認依頼は embed (`title` / `description` / `color`) と action row のボタン (`type: 2`, `style: 3/1/4/2`) で投稿します。ボタンの `custom_id` は推測できない 64bit nonce (`qg:<nonce>:<action>`) とし、Bot が投稿したチャンネル ID 以外の interaction は無視します。決着時は `PATCH /channels/{channel_id}/messages/{message_id}` で結果を追記し、`components: []` を明示してボタンを消します。
 - **interaction の応答:** ボタン押下は `POST /interactions/{id}/{token}/callback` (Bot 認証ヘッダなし) に `type: 6` (DEFERRED_UPDATE_MESSAGE) を返し、結果の編集はメッセージ編集で行います。質問ボタンは `type: 9` (MODAL) を返します。モーダル送信 (`type: 5`, `data.custom_id`, `data.components[].components[].value`) は回答を取り出して承認フローへ渡し、`type: 4` ephemeral で受領を返します。`channel_id` が投稿先と違う interaction は処理しません。
-- **承認種別:** 接続先申請は承認 (今回のみ / このセッション / 以後確認しない) / 拒否 / 質問、ヘッダ緩和は承認 (今回のみ / このセッション) / 拒否 / 質問に対応し、質問はモーダルで受けます。パッケージ一括取得は承認 (今回のみ / このセッション) / 拒否、バッチのメタデータ参照は承認 (このセッション) / 拒否、PR 作成・Docker イメージ取得・クリップボードは承認 / 拒否に対応します。承認スコープはコンソールと同じ選択肢で、`custom_id` の action (`a`: 今回のみ、`s`: このセッション、`w`: 以後確認しない、`d`: 拒否、`q`: 質問) から判定します。バッチは合流で表示内容が変わるたびに `BatchRevision` と nonce を更新し、古い版の承認を拒否します。
+- **承認種別:** 接続先申請は承認 (今回のみ / このセッション / 以後確認しない) / 拒否 / 質問、ヘッダ緩和は承認 (今回のみ / このセッション) / 拒否 / 質問に対応し、質問はモーダルで受けます。パッケージ一括取得は承認 (今回のみ / このセッション) / 拒否、バッチのメタデータ参照は承認 (このセッション) / 拒否、Docker イメージ取得・クリップボードは承認 / 拒否、PR 作成は承認 / 拒否 / 質問に対応します。承認スコープはコンソールと同じ選択肢で、`custom_id` の action (`a`: 今回のみ、`s`: このセッション、`w`: 以後確認しない、`d`: 拒否、`q`: 質問) から判定します。バッチは合流で表示内容が変わるたびに `BatchRevision` と nonce を更新し、古い版の承認を拒否します。
 - **コンソールとの並立と後着無効:** Discord からの判断は `console.Server.ApplyDecision` を通して既存の `access.Manager` の `claim`/settle と各承認キューへ渡します。コンソールと Discord のどちらが先でも、決着済みの申請に対する後着は `applied=false` となり、Discord には「既に処理済み」の ephemeral 応答を返します。決着時は nonce を無効化してから結果を編集するため、編集前に押された旧ボタンも二重決着しません。
 - **秘密の隔離:** Bot トークンは `bot_token_env` / `bot_token_file` / `bot_token_command` でホスト側だけが取り出し、VM には渡しません。ログには接続先とチャンネル ID だけを出し、トークンを含みません。interaction callback の URL に含まれる interaction token も、エラー文字列から URL 層を剥がして出しません。
 - **Gateway クライアント:** `internal/notify/gateway.go` と `internal/ws` の最小クライアント実装で、`GET /gateway/bot` の URL を `v=10&encoding=json` に正規化して接続します。Identify (`intents: 0`)、Heartbeat (op 1/11、未 ACK で切断)、Resume (op 6)、Reconnect (op 7)、Invalid Session (op 9)、READY の `resume_gateway_url` を使った再接続と指数バックオフを行います。WebSocket クライアントはフレームをマスクし、サーバーからのマスク付きフレームを拒否します。

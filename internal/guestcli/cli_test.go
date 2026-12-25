@@ -180,12 +180,17 @@ func TestHeaderRequestAndRelease(t *testing.T) {
 
 func TestPRCreateFlags(t *testing.T) {
 	var got control.PRRequest
+	question := false
 	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != control.Prefix+"/pr/create" {
 			http.NotFound(w, r)
 			return
 		}
 		_ = json.NewDecoder(r.Body).Decode(&got)
+		if question {
+			_ = json.NewEncoder(w).Encode(pr.Result{Status: pr.StatusQuestion, Question: "根拠は?"})
+			return
+		}
 		_ = json.NewEncoder(w).Encode(pr.Result{URL: "https://example.com/pr/1", Branch: got.Branch, Base: "main", Signed: 1, Created: true, Draft: got.Draft != nil && *got.Draft})
 	})
 	o := setupCLI(t, h)
@@ -195,15 +200,27 @@ func TestPRCreateFlags(t *testing.T) {
 	}
 	var out bytes.Buffer
 	o.Stdout = &out
-	if err := Run([]string{"pr", "create", "--repo", "api", "--branch", "feat/x", "--title", "title", "--body-file", bodyFile, "--from-branch", "existing-pr", "--draft"}, o); err != nil {
+	if err := Run([]string{"pr", "create", "--repo", "api", "--branch", "feat/x", "--title", "title", "--body-file", bodyFile, "--from-branch", "existing-pr", "--draft", "--note", "回答です"}, o); err != nil {
 		t.Fatal(err)
 	}
-	if got.Repo != "api" || got.Branch != "feat/x" || got.Title != "title" || got.Body != "body text\n" || got.FromBranch != "existing-pr" || got.Draft == nil || !*got.Draft {
+	if got.Repo != "api" || got.Branch != "feat/x" || got.Title != "title" || got.Body != "body text\n" || got.FromBranch != "existing-pr" || got.Note != "回答です" || got.Draft == nil || !*got.Draft {
 		t.Fatalf("pr request = %+v", got)
 	}
 	if !strings.Contains(out.String(), "https://example.com/pr/1") {
 		t.Fatalf("output = %q", out.String())
 	}
+	question = true
+	out.Reset()
+	if err := Run([]string{"pr", "create", "--branch", "feat/x", "--title", "title", "--body", "b", "--note", "回答です"}, o); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "status: question") || !strings.Contains(out.String(), "question: 根拠は?") {
+		t.Fatalf("question output = %q", out.String())
+	}
+	if got.Note != "回答です" {
+		t.Fatalf("question note = %q", got.Note)
+	}
+	question = false
 	got = control.PRRequest{}
 	if err := Run([]string{"pr", "create", "--branch", "feat/x", "--title", "title", "--body", "b", "--ready"}, o); err != nil {
 		t.Fatal(err)

@@ -33,6 +33,7 @@ func DecisionOptionsFor(m Msg) []DecisionOption {
 		return []DecisionOption{
 			{Status: access.Approved, Label: "作成", Style: "primary"},
 			{Status: access.Denied, Label: "中止", Style: "danger"},
+			{Status: access.Question, Label: "質問"},
 		}
 	case "dockerrequest":
 		return []DecisionOption{

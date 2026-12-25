@@ -95,11 +95,20 @@ func TestApprovalPayloadTruncatesAndSanitizes(t *testing.T) {
 	if strings.Count(p.Embeds[0].Description, "```")%2 != 0 {
 		t.Errorf("description のコードブロックが閉じていない: %q", p.Embeds[0].Description)
 	}
-	if len(p.Components) != 1 || len(p.Components[0].Components) != 2 {
+	if len(p.Components) != 1 || len(p.Components[0].Components) != 3 {
 		t.Errorf("PR 承認のボタン = %+v", p.Components)
 	}
 	if got := p.Components[0].Components[0].CustomID; got != "qg:v2:req-id:a" {
 		t.Errorf("custom_id = %q", got)
+	}
+	if got := p.Components[0].Components[2]; got.CustomID != "qg:v2:req-id:q" || got.Label != "質問" {
+		t.Errorf("質問ボタン = %+v", got)
+	}
+
+	msg.Note = "回答です"
+	prNote := renderApprovalBodyWithMeta(msg, approvalCardMeta{})
+	if !strings.Contains(prNote, "**備考**\n回答です\n") {
+		t.Errorf("PR の備考が本文に無い: %q", prNote)
 	}
 
 	p = buildMessagePayload("prrequest", msg, "req-id", true, console.Msg{Type: "prsettled", Status: access.Denied})
@@ -113,11 +122,12 @@ func TestApprovalPayloadTruncatesAndSanitizes(t *testing.T) {
 		t.Errorf("色 = %#x", p.Embeds[0].Color)
 	}
 	if !supportsQuestion("request") || !supportsQuestion("relaxrequest") ||
-		!supportsQuestion("mcplaunch") || !supportsQuestion("mcpterminate") || supportsQuestion("prrequest") {
+		!supportsQuestion("prrequest") || !supportsQuestion("mcplaunch") || !supportsQuestion("mcpterminate") {
 		t.Error("supportsQuestion が不正")
 	}
 }
 
+// TestRenderApprovalBodyFormats は申請種別ごとの本文整形を確かめる。
 func TestRenderApprovalBodyFormats(t *testing.T) {
 	const deadline = int64(1760000000)
 	const repoURL = "https://github.com/nananek/quagent"
@@ -487,6 +497,7 @@ func TestBuildButtonsScopes(t *testing.T) {
 		{"prrequest", []wantButton{
 			{"承認", "a", 3},
 			{"拒否", "d", 4},
+			{"質問", "q", 2},
 		}},
 		{"dockerrequest", []wantButton{
 			{"承認", "a", 3},

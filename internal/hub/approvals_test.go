@@ -58,11 +58,11 @@ func TestApprovalRegistryRunUpsertAndSettle(t *testing.T) {
 	}
 
 	// prrequest は prsettled で消える。
-	reg.upsertRun(sess, console.Msg{Type: "prrequest", ID: 3, Branch: "feat/x", Base: "main", FromBranch: "existing-pr", Title: "t"})
+	reg.upsertRun(sess, console.Msg{Type: "prrequest", ID: 3, Branch: "feat/x", Base: "main", FromBranch: "existing-pr", Title: "t", Note: "回答"})
 	if list := reg.list(); len(list) != 1 {
 		t.Fatalf("prrequest が登録されない")
-	} else if list[0].Summary["from_branch"] != "existing-pr" {
-		t.Fatalf("from_branch が承認サマリに無い: %v", list[0].Summary)
+	} else if list[0].Summary["from_branch"] != "existing-pr" || list[0].Summary["note"] != "回答" {
+		t.Fatalf("prrequest の承認サマリが不正: %v", list[0].Summary)
 	}
 	reg.settleRun("r1", console.Msg{Type: "prsettled", ID: 3})
 	if len(reg.list()) != 0 {
@@ -661,12 +661,19 @@ func TestApprovalsAPIAuthorization(t *testing.T) {
 	if status != http.StatusBadRequest {
 		t.Errorf("prrequest への always = %d, want 400: %s", status, body)
 	}
-	// prrequest に質問も返せない。
+	// prrequest への空の質問は 400。内容があれば受け付けて中継へ送る
+	// (このテストのセッションには中継が無いので 502)。
 	status, body = postDecide(map[string]any{
-		"id": `run:r1:prrequest:5`, "status": "question", "question": "?",
+		"id": `run:r1:prrequest:5`, "status": "question", "question": " ",
 	}, nil)
 	if status != http.StatusBadRequest {
-		t.Errorf("prrequest への質問 = %d, want 400: %s", status, body)
+		t.Errorf("prrequest への空の質問 = %d, want 400: %s", status, body)
+	}
+	status, body = postDecide(map[string]any{
+		"id": `run:r1:prrequest:5`, "status": "question", "question": "根拠は?",
+	}, nil)
+	if status != http.StatusBadGateway {
+		t.Errorf("prrequest への質問 = %d, want 502 (中継無し): %s", status, body)
 	}
 	// 未知のフィールドは 400 (DisallowUnknownFields)。
 	status, body = postDecide(map[string]any{"id": mcp.ID(), "status": "approved", "extra": 1}, nil)

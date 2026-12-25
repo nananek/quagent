@@ -112,7 +112,7 @@ func parseCustomID(id string) (requestID, action string, ok bool) {
 
 func supportsQuestion(kind string) bool {
 	switch kind {
-	case "request", "relaxrequest", "mcplaunch", "mcpterminate":
+	case "request", "relaxrequest", "prrequest", "mcplaunch", "mcpterminate":
 		return true
 	}
 	return false
@@ -245,6 +245,7 @@ func renderApprovalBodyWithMeta(m console.Msg, meta approvalCardMeta) string {
 			}
 		}
 		writeTextSection(&b, "本文", m.Body)
+		writeTextSection(&b, "備考", m.Note)
 	case "dockerrequest":
 		image := fmt.Sprintf("%s/%s:%s", m.DockerRegistry, m.DockerRepository, m.DockerReference)
 		writeCodeSection(&b, "イメージ", image)

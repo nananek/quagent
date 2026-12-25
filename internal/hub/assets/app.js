@@ -1389,6 +1389,7 @@
         if (m.from_branch) card.appendChild(el("div", "reason", "起動元ブランチ: " + m.from_branch));
         card.appendChild(el("div", "reason", m.title || ""));
         if (m.body) card.appendChild(el("div", "reason", m.body));
+        if (m.note) card.appendChild(el("div", "reason", "備考: " + m.note));
         appendDecisionButtons(card, m);
         break;
       }

@@ -163,6 +163,7 @@ type prIn struct {
 	Base       string `json:"base,omitempty" jsonschema:"Branch to merge into. Defaults to the repository's default branch."`
 	FromBranch string `json:"from_branch,omitempty" jsonschema:"Existing origin branch this work is based on. Commits reachable from it are reused as-is without re-signing. Omit if the branch is not based on an existing remote branch."`
 	Draft      *bool  `json:"draft,omitempty" jsonschema:"Create the pull request as a draft. For an existing PR, true makes it a draft and false marks it ready for review; omit to leave the draft state unchanged."`
+	Note       string `json:"note,omitempty" jsonschema:"Optional note shown to the reviewer in the approval request, e.g. the answer to a question returned by a previous request."`
 }
 
 // PRPublisher は PR の作成・更新 (pr.Publisher)。
@@ -311,12 +312,17 @@ func Handler(m *access.Manager, pub PRPublisher, logf func(string), tools *extto
 			"Set draft=true to create a draft PR or turn an existing PR back into a draft. Set draft=false to mark an existing draft PR ready for review; omit draft to keep its current state. " +
 			"If the branch is based on an existing remote branch, pass from_branch with that branch name so its commits are reused; otherwise commits without the VM mark are rejected. " +
 			"The result always reports branches_used, branches_limit and branches_remaining for this run (at most 10 distinct branches per run). " +
-			"When branches_remaining is 0, a new branch is rejected with a branch limit error; updating an existing branch still works.",
+			"When branches_remaining is 0, a new branch is rejected with a branch limit error; updating an existing branch still works. " +
+			"If the reviewer asks a question instead of deciding, no PR is created and the result has status=question with the question text. Read it, then call create_pull_request again with the answer in note.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in prIn) (*mcp.CallToolResult, pr.Result, error) {
-		res, err := pub.Publish(pr.Request{Repo: in.Repo, Branch: in.Branch, Title: in.Title, Body: in.Body, Base: in.Base, FromBranch: in.FromBranch, Draft: in.Draft})
+		res, err := pub.Publish(pr.Request{Repo: in.Repo, Branch: in.Branch, Title: in.Title, Body: in.Body, Base: in.Base, FromBranch: in.FromBranch, Draft: in.Draft, Note: in.Note})
 		if err != nil {
 			logf("PR の作成に失敗 (" + in.Branch + "): " + err.Error())
 			return nil, res, err
+		}
+		if res.Status == pr.StatusQuestion {
+			logf("PR の承認で質問が返った (" + in.Branch + "): " + res.Question)
+			return nil, res, nil
 		}
 		verb := "更新"
 		if res.Created {

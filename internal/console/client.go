@@ -448,6 +448,8 @@ func (m model) handleSocketMsg(msg Msg) model {
 				switch msg.Status {
 				case access.Approved:
 					entry.Result = "承認して push した"
+				case access.Question:
+					entry.Result = "質問を返した"
 				case access.TimedOut:
 					entry.Result = "時間切れ (push しなかった)"
 				default:
@@ -569,9 +571,12 @@ func (m model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.questionInput.Blur()
 			if text != "" && len(m.pending) > 0 && m.selectedPending < len(m.pending) {
 				r := m.pending[m.selectedPending]
-				if r.Type == "relaxrequest" {
+				switch r.Type {
+				case "relaxrequest":
 					m.decide(Msg{Type: "relaxdecide", ID: r.ID, Status: access.Question, Question: text})
-				} else {
+				case "prrequest":
+					m.decide(Msg{Type: "prdecide", ID: r.ID, Status: access.Question, Question: text})
+				default:
 					m.decide(Msg{Type: "decide", ID: r.ID, Status: access.Question, Question: text})
 				}
 			}
@@ -658,6 +663,11 @@ func (m model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.decide(Msg{Type: "prdecide", ID: r.ID, Status: access.Approved})
 			case "n", "N":
 				m.decide(Msg{Type: "prdecide", ID: r.ID, Status: access.Denied})
+			case "q", "Q":
+				m.asking = true
+				m.questionInput.Reset()
+				m.questionInput.Focus()
+				return m, textinput.Blink
 			}
 		case "dockerrequest":
 			switch key {
@@ -986,11 +996,19 @@ func (m model) handlePendingClick(x, y int) (tea.Model, tea.Cmd) {
 			m.decide(Msg{Type: "clipdecide", ID: r.ID, Status: access.Denied})
 		}
 	case "prrequest":
-		// [y] 承認して push    [n] 拒否
-		if x < 24 {
+		// [y] 承認して push    [n] 拒否    [q] 質問を返す
+		wY := lipgloss.Width("[y] 承認して push") + 4
+		wN := wY + lipgloss.Width("[n] 拒否") + 4
+		switch {
+		case x < wY:
 			m.decide(Msg{Type: "prdecide", ID: r.ID, Status: access.Approved})
-		} else {
+		case x < wN:
 			m.decide(Msg{Type: "prdecide", ID: r.ID, Status: access.Denied})
+		default:
+			m.asking = true
+			m.questionInput.Reset()
+			m.questionInput.Focus()
+			return m, textinput.Blink
 		}
 	case "dockerrequest":
 		// [y] 承認して取得    [n] 拒否
@@ -1252,21 +1270,29 @@ func (m model) renderActionButtons(r Msg, isHoverRow bool) string {
 		return strY + "    " + strN
 
 	case "prrequest":
-		// [y] 承認して push    [n] 拒否
+		// [y] 承認して push    [n] 拒否    [q] 質問を返す
 		btnY := "[y] 承認して push"
 		btnN := "[n] 拒否"
-		var strY, strN string
-		if isHoverRow && m.mouseX < 24 {
+		btnQ := "[q] 質問を返す"
+		wY := lipgloss.Width(btnY) + 4
+		wN := wY + lipgloss.Width(btnN) + 4
+		var strY, strN, strQ string
+		if isHoverRow && m.mouseX < wY {
 			strY = styleBtnHoverSuccess.Render(btnY)
 		} else {
 			strY = styleKey.Render(btnY)
 		}
-		if isHoverRow && m.mouseX >= 24 {
+		if isHoverRow && m.mouseX >= wY && m.mouseX < wN {
 			strN = styleBtnHoverDanger.Render(btnN)
 		} else {
 			strN = styleKey.Render(btnN)
 		}
-		return strY + "    " + strN
+		if isHoverRow && m.mouseX >= wN {
+			strQ = styleBtnHoverMagenta.Render(btnQ)
+		} else {
+			strQ = styleKey.Render(btnQ)
+		}
+		return strY + "    " + strN + "    " + strQ
 
 	case "dockerrequest":
 		// [y] 承認して取得    [n] 拒否
@@ -1457,6 +1483,9 @@ func (m model) renderPendingTab(availHeight int) string {
 			sb.WriteString(fmt.Sprintf("%s %s\n", styleLabel.Render("本文:"), styleLabel.Render("(なし)")))
 		} else if availHeight >= 8 {
 			sb.WriteString(fmt.Sprintf("%s\n%s\n", styleLabel.Render("本文:"), Sanitize(truncateRunes(b, 500))))
+		}
+		if note := strings.TrimSpace(r.Note); note != "" {
+			sb.WriteString(fmt.Sprintf("%s %s\n", styleLabel.Render("備考:"), Sanitize(note)))
 		}
 	case "dockerrequest":
 		sb.WriteString(fmt.Sprintf("%s %s\n", styleLabel.Render("レジストリ:"), Sanitize(r.DockerRegistry)))
