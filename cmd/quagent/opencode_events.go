@@ -95,6 +95,9 @@ type opencodeActiveForm struct {
 	order       []string
 	labels      map[string]string
 	kind        string
+	sessionID   string
+	title       string
+	summary     string
 	created     time.Time
 	interactive bool
 	result      *opencodeWaitResult
@@ -104,10 +107,11 @@ type opencodeActiveForm struct {
 // opencodeNoticeRelay は opencode のフォーム通知を Discord 向けの通知に変換する。
 // 回答の結果に質問文を添えられるよう、作成時の項目を key ごとに覚えておく。
 type opencodeNoticeRelay struct {
-	sink  opencodeNoticeSink
-	now   func() time.Time
-	mu    sync.Mutex
-	forms map[string]*opencodeActiveForm
+	sink          opencodeNoticeSink
+	now           func() time.Time
+	mu            sync.Mutex
+	forms         map[string]*opencodeActiveForm
+	formsObserver func([]console.OpenCodeForm)
 }
 
 func newOpencodeNoticeRelay(sink opencodeNoticeSink) *opencodeNoticeRelay {
@@ -136,6 +140,106 @@ func (r *opencodeNoticeRelay) SetSink(sink opencodeNoticeSink) {
 	r.mu.Lock()
 	r.sink = sink
 	r.mu.Unlock()
+}
+
+// SetFormsObserver は未回答フォームの一覧が変わるたびに呼ぶ関数を設定する。
+// 設定時点の一覧も 1 回渡す。
+func (r *opencodeNoticeRelay) SetFormsObserver(fn func([]console.OpenCodeForm)) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.formsObserver = fn
+	r.mu.Unlock()
+	if fn != nil {
+		fn(r.ActiveForms())
+	}
+}
+
+// ActiveForms は未回答のフォーム (回答待ち・未決着) を順に返す。
+func (r *opencodeNoticeRelay) ActiveForms() []console.OpenCodeForm {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.activeFormsLocked()
+}
+
+func (r *opencodeNoticeRelay) activeFormsLocked() []console.OpenCodeForm {
+	type item struct {
+		created time.Time
+		form    console.OpenCodeForm
+	}
+	items := make([]item, 0, len(r.forms))
+	for key, f := range r.forms {
+		if f == nil || f.result != nil {
+			continue
+		}
+		id := strings.TrimPrefix(key, "opencode:")
+		items = append(items, item{
+			created: f.created,
+			form: console.OpenCodeForm{
+				ID: id, SessionID: f.sessionID, Title: f.title, Summary: f.summary,
+			},
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].created.Equal(items[j].created) {
+			return items[i].created.Before(items[j].created)
+		}
+		return items[i].form.ID < items[j].form.ID
+	})
+	out := make([]console.OpenCodeForm, 0, len(items))
+	for _, it := range items {
+		out = append(out, it.form)
+	}
+	return out
+}
+
+func (r *opencodeNoticeRelay) notifyForms() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	obs := r.formsObserver
+	var forms []console.OpenCodeForm
+	if obs != nil {
+		forms = r.activeFormsLocked()
+	}
+	r.mu.Unlock()
+	if obs != nil {
+		obs(forms)
+	}
+}
+
+func opencodeNoticeFormSummary(fields []console.NoticeField) string {
+	parts := make([]string, 0, len(fields))
+	for _, f := range fields {
+		text := normalizeAnswerText(f.Text)
+		if text == "" {
+			continue
+		}
+		if f.Label != "" {
+			text = f.Label + ": " + text
+		}
+		parts = append(parts, text)
+	}
+	return truncateNoticeText(strings.Join(parts, " / "), 300)
+}
+
+func opencodeNoticeFormTitle(ev opencodeFormEvent, kind string) string {
+	if title := strings.TrimSpace(ev.Title); title != "" {
+		return truncateNoticeText(title, 200)
+	}
+	switch kind {
+	case "question":
+		return "質問"
+	case "websearch":
+		return "Web 検索の許可"
+	default:
+		return "OpenCode の入力待ち"
+	}
 }
 
 func opencodeEventsHandler(relay *opencodeNoticeRelay) http.Handler {
@@ -262,6 +366,8 @@ func (r *opencodeNoticeRelay) Created(key string, ev opencodeFormEvent) {
 	kind := opencodeNoticeKind(ev.Kind)
 	fields, order, labels := opencodeNoticeFields(ev, kind)
 	inputs := opencodeNoticeInputs(ev)
+	summary := opencodeNoticeFormSummary(fields)
+	title := opencodeNoticeFormTitle(ev, kind)
 	interactive := opencodeNoticeInteractive(inputs)
 	r.mu.Lock()
 	sink := r.sink
@@ -284,15 +390,17 @@ func (r *opencodeNoticeRelay) Created(key string, ev opencodeFormEvent) {
 		r.evictOldestLocked()
 	}
 	r.forms[key] = &opencodeActiveForm{
-		order: order, labels: labels, kind: kind, created: r.now(),
-		interactive: interactive,
-		waiters:     map[chan opencodeWaitResult]struct{}{},
+		order: order, labels: labels, kind: kind,
+		sessionID: strings.TrimSpace(ev.SessionID), title: title, summary: summary,
+		created: r.now(), interactive: interactive,
+		waiters: map[chan opencodeWaitResult]struct{}{},
 	}
 	r.mu.Unlock()
 	sink.Notify(key, console.Msg{
 		Type: "notice", NoticeKind: kind, NoticeFields: fields,
 		NoticeInteractive: interactive, NoticeInputs: inputs,
 	})
+	r.notifyForms()
 }
 
 func (r *opencodeNoticeRelay) evictOldestLocked() {
@@ -324,6 +432,9 @@ func (r *opencodeNoticeRelay) Settled(key string, ev opencodeFormEvent) {
 		delete(r.forms, key)
 	}
 	r.mu.Unlock()
+	if active != nil {
+		r.notifyForms()
+	}
 	if sink == nil {
 		return
 	}
@@ -437,6 +548,7 @@ func (r *opencodeNoticeRelay) ApplyDecision(msg console.Msg) (bool, error) {
 	active.result = &res
 	wakeOpencodeWaitersLocked(active, res)
 	r.mu.Unlock()
+	r.notifyForms()
 	return true, nil
 }
 

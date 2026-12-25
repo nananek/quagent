@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nananek/quagent/internal/console"
 	"github.com/nananek/quagent/internal/paths"
 )
 
@@ -145,6 +146,74 @@ func startFakeOpenCodeUpstream(t *testing.T, sock string) *http.Server {
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	return srv
+}
+
+// fakeOpenCodeTurnUpstream は状態を切り替えられる opencode の状態 API。
+type fakeOpenCodeTurnUpstream struct {
+	mu      sync.Mutex
+	busy    int64
+	idle    int64
+	updated int64
+	outcome string
+	tokens  openCodeTokenUsage
+	reads   int
+}
+
+func (f *fakeOpenCodeTurnUpstream) set(busy, idle, updated int64, outcome string) {
+	f.mu.Lock()
+	f.busy, f.idle, f.updated, f.outcome = busy, idle, updated, outcome
+	f.mu.Unlock()
+}
+
+func (f *fakeOpenCodeTurnUpstream) readCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reads
+}
+
+func startFakeOpenCodeTurnUpstream(t *testing.T, sock string) *fakeOpenCodeTurnUpstream {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(sock), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeOpenCodeTurnUpstream{
+		busy: 1700000010000, idle: 1700000009000,
+		updated: 1700000005000, outcome: "running",
+		tokens: openCodeTokenUsage{Input: 10, Output: 20},
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/session/") {
+			rest := strings.TrimPrefix(r.URL.Path, "/api/session/")
+			id := rest
+			if base, suffix, ok := strings.Cut(rest, "/"); ok {
+				id, rest = base, "/"+suffix
+			} else {
+				rest = ""
+			}
+			if rest == "" && r.Method == http.MethodGet && id == "ses_turn" {
+				f.mu.Lock()
+				f.reads++
+				busy, idle, updated, outcome, tokens := f.busy, f.idle, f.updated, f.outcome, f.tokens
+				f.mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": map[string]any{
+						"id": id, "title": id, "outcome": outcome, "tokens": tokens,
+						"time": map[string]any{"created": int64(1700000000000), "updated": updated, "busy": busy, "idle": idle},
+					},
+				})
+				return
+			}
+		}
+		http.Error(w, `{"_tag":"SessionNotFoundError"}`, http.StatusNotFound)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return f
 }
 
 func writeFakeOpenCodeMessages(w http.ResponseWriter, r *http.Request) {
@@ -1097,5 +1166,171 @@ func TestOpenCodeMessageTruncationAndSkillsFull(t *testing.T) {
 	}
 	if full[1].Description != strings.Repeat("長", 1200) {
 		t.Errorf("full の説明 = %d ルーン", utf8.RuneCountInString(full[1].Description))
+	}
+}
+
+// TestOpenCodeSessionEventsSSE は opencode セッションの状態が SSE で
+// busy → waiting_input → busy → idle (終端) と流れ、idle を送ったら閉じることを
+// 確かめる。
+func TestOpenCodeSessionEventsSSE(t *testing.T) {
+	shortenOpenCodeTurnPoll(t, 10*time.Millisecond)
+	s := newOperatorTestServer(t, testOperatorAuth(t))
+	consolePath := testConsolePath(t, "r1")
+	fc := newApprovalsConsole(t, consolePath)
+	sock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	upstream := startFakeOpenCodeTurnUpstream(t, sock)
+	upstream.set(1700000020000, 1700000010000, 1700000015000, "running")
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess.Console = consolePath
+	sess.OpenCode = sock
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	s.startTracker(sess)
+	t.Cleanup(func() { s.stopTracker(sess) })
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+
+	eventPath := "/api/sessions/r1/opencode/ses_turn/events"
+	if resp, err := http.Get(ts.URL + eventPath); err != nil {
+		t.Fatal(err)
+	} else {
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("未認証の SSE = %d, want 401", resp.StatusCode)
+		}
+	}
+
+	c := newJarClient(t)
+	if resp, body := loginWithPassword(t, c, ts.URL, testOperatorUsername, testOperatorPassword); resp.StatusCode != http.StatusOK {
+		t.Fatalf("login = %d: %s", resp.StatusCode, body)
+	}
+	resp, err := c.Get(ts.URL + eventPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("SSE 応答 = %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+
+	type result struct {
+		state openCodeTurnState
+		err   error
+	}
+	events := make(chan result, 16)
+	go func() {
+		br := bufio.NewReader(resp.Body)
+		for {
+			var data string
+			for {
+				line, err := br.ReadString('\n')
+				if err != nil {
+					events <- result{err: err}
+					close(events)
+					return
+				}
+				line = strings.TrimRight(line, "\r\n")
+				if line == "" {
+					break
+				}
+				if strings.HasPrefix(line, "data: ") {
+					data = strings.TrimPrefix(line, "data: ")
+				}
+			}
+			var st openCodeTurnState
+			if err := json.Unmarshal([]byte(data), &st); err != nil {
+				events <- result{err: err}
+				close(events)
+				return
+			}
+			events <- result{state: st}
+		}
+	}()
+	next := func() openCodeTurnState {
+		t.Helper()
+		select {
+		case r, ok := <-events:
+			if !ok {
+				t.Fatal("SSE が閉じた")
+			}
+			if r.err != nil {
+				t.Fatalf("SSE を読めない: %v", r.err)
+			}
+			return r.state
+		case <-time.After(3 * time.Second):
+			t.Fatal("SSE の更新が届かない")
+		}
+		return openCodeTurnState{}
+	}
+
+	if st := next(); st.State != openCodeTurnStateBusy || !st.Busy {
+		t.Fatalf("初回イベント = %+v", st)
+	}
+	fc.send(t, console.Msg{Type: "opencodeforms", OpenCodeForms: []console.OpenCodeForm{
+		{ID: "frm_sse", SessionID: "ses_turn", Title: "質問", Summary: "q0: 選ぶ"},
+	}})
+	st := next()
+	if st.State != openCodeTurnStateWaitingInput || len(st.Pending) != 1 ||
+		st.Pending[0].ID != "frm_sse" || st.Pending[0].Title != "質問" {
+		t.Fatalf("waiting_input のイベント = %+v", st)
+	}
+	fc.send(t, console.Msg{Type: "opencodeforms", OpenCodeForms: []console.OpenCodeForm{}})
+	if st := next(); st.State != openCodeTurnStateBusy || len(st.Pending) != 0 {
+		t.Fatalf("フォーム消滅後のイベント = %+v", st)
+	}
+	upstream.set(1700000020000, 1700000030000, 1700000025000, "succeeded")
+	st = next()
+	if st.State != openCodeTurnStateIdle || st.Busy || st.Outcome != "succeeded" {
+		t.Fatalf("終端イベント = %+v", st)
+	}
+	select {
+	case r, ok := <-events:
+		if ok && r.err == nil {
+			t.Fatalf("終端後にイベントが続いた: %+v", r.state)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("SSE が終端で閉じない")
+	}
+}
+
+// TestOpenCodeSessionEventsRejectsBadRequests は SSE の認可と入力検査を確かめる。
+func TestOpenCodeSessionEventsRejectsBadRequests(t *testing.T) {
+	shortenOpenCodeTurnPoll(t, 10*time.Millisecond)
+	s := newOperatorTestServer(t, testOperatorAuth(t))
+	sock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	startFakeOpenCodeTurnUpstream(t, sock)
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess.OpenCode = sock
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	noOpenCode := mustTestSession(t, "r2", "beta", "/repo/b", "opencode")
+	if err := s.reg.add(noOpenCode); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	c := newJarClient(t)
+	if resp, body := loginWithPassword(t, c, ts.URL, testOperatorUsername, testOperatorPassword); resp.StatusCode != http.StatusOK {
+		t.Fatalf("login = %d: %s", resp.StatusCode, body)
+	}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/api/sessions/r1/opencode/ses_turn/extra", http.StatusNotFound},
+		{"/api/sessions/r1/opencode/ses_turn", http.StatusNotFound},
+		{"/api/sessions/r2/opencode/ses_turn/events", http.StatusNotFound},
+		{"/api/sessions/nope/opencode/ses_turn/events", http.StatusNotFound},
+	} {
+		resp, err := c.Get(ts.URL + tc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("GET %s = %d, want %d", tc.path, resp.StatusCode, tc.want)
+		}
 	}
 }

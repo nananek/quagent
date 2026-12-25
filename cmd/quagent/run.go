@@ -960,6 +960,8 @@ runcmd:
 			Repo:   strings.Join(cardRepos, "\n"),
 		}, applier, func(s string) { logf("%s", s) })
 		opencodeRelay.SetSink(bridge)
+		con.SetOpenCodeFormsSource(opencodeRelay.ActiveForms)
+		opencodeRelay.SetFormsObserver(func([]console.OpenCodeForm) { con.BroadcastOpenCodeForms() })
 		con.SetApprovalObserver(bridge)
 		defer bridge.Close()
 		logf("Discord 承認: 有効 (hub 経由 socket=%s, channel=%s, api=%s)",

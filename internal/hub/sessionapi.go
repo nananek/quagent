@@ -242,6 +242,21 @@ func (s *Server) authSessionByID(w http.ResponseWriter, r *http.Request, id stri
 //	GET  /api/sessions/<ID>           詳細
 //	POST /api/sessions/<ID>/terminate エージェントと VM の終了要求
 func (s *Server) handleSessionAPI(w http.ResponseWriter, r *http.Request) {
+	if id, sessionID, ok := openCodeSessionEventsAPIPath(r.URL.Path); ok {
+		if !s.requireGet(w, r) {
+			return
+		}
+		sess, ok := s.authSessionByID(w, r, id)
+		if !ok {
+			return
+		}
+		if sess.OpenCode == "" {
+			http.Error(w, "このセッションは opencode web を使えない", http.StatusNotFound)
+			return
+		}
+		s.handleOpenCodeSessionEvents(w, r, sess, sessionID)
+		return
+	}
 	id, action, ok := sessionAPIPath(r.URL.Path)
 	if !ok {
 		http.NotFound(w, r)

@@ -509,3 +509,81 @@ func TestOpencodeDecisionApplierRoutesFormAnswer(t *testing.T) {
 		t.Errorf("承認側へ流れなかった: %+v", approvals.msgs)
 	}
 }
+
+// TestOpencodeNoticeRelayActiveForms は relay の未回答フォームが ActiveForms と
+// observer に反映され、回答・決着で消えることを確かめる。
+func TestOpencodeNoticeRelayActiveForms(t *testing.T) {
+	sink := &fakeNoticeSink{}
+	relay := newOpencodeNoticeRelay(sink)
+	var mu sync.Mutex
+	var snapshots [][]console.OpenCodeForm
+	relay.SetFormsObserver(func(forms []console.OpenCodeForm) {
+		mu.Lock()
+		defer mu.Unlock()
+		snapshots = append(snapshots, append([]console.OpenCodeForm(nil), forms...))
+	})
+	lastSnapshot := func() []console.OpenCodeForm {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(snapshots) == 0 {
+			t.Fatal("フォームの通知が無い")
+		}
+		return snapshots[len(snapshots)-1]
+	}
+
+	relay.Created("opencode:frm_active", opencodeFormEvent{
+		Type: "form", Phase: "created", SessionID: "ses-1", FormID: "frm_active",
+		Title: "Questions", Kind: "question",
+		Fields: []opencodeFormField{{
+			Key: "q0", Title: "フレームワーク", Description: "どれを使いますか？", Type: "string",
+			Options: []opencodeFormOption{{Label: "React", Value: "react"}},
+		}},
+	})
+	sink.take(t)
+	forms := relay.ActiveForms()
+	if len(forms) != 1 {
+		t.Fatalf("ActiveForms = %+v", forms)
+	}
+	if forms[0].ID != "frm_active" || forms[0].SessionID != "ses-1" ||
+		forms[0].Title != "Questions" || !strings.Contains(forms[0].Summary, "フレームワーク: どれを使いますか？") {
+		t.Errorf("ActiveForms[0] = %+v", forms[0])
+	}
+	if got := lastSnapshot(); len(got) != 1 || got[0].ID != "frm_active" {
+		t.Errorf("observer の初期通知 = %+v", got)
+	}
+
+	// 回答済み (result あり) は未回答フォームから外れる。
+	if applied, err := relay.ApplyDecision(console.Msg{
+		Type: opencodeNoticeAnswerDecision, NoticeKey: "opencode:frm_active",
+		Status: access.Approved, NoticeAnswer: map[string]any{"q0": "react"},
+	}); err != nil || !applied {
+		t.Fatalf("ApplyDecision = %v, %v", applied, err)
+	}
+	if forms := relay.ActiveForms(); len(forms) != 0 {
+		t.Errorf("回答後の ActiveForms = %+v", forms)
+	}
+	if got := lastSnapshot(); len(got) != 0 {
+		t.Errorf("回答後の observer = %+v", got)
+	}
+
+	// 決着 (削除) でも observer が空を配る。
+	relay.Created("opencode:frm_settle", opencodeFormEvent{
+		Type: "form", Phase: "created", SessionID: "ses-1", FormID: "frm_settle",
+		Title: "Web Search", Kind: "websearch.provider",
+		Fields: []opencodeFormField{{Key: "choice", Type: "string"}},
+	})
+	sink.take(t)
+	if got := lastSnapshot(); len(got) != 1 || got[0].ID != "frm_settle" || got[0].Title != "Web Search" {
+		t.Errorf("2 件目の observer = %+v", got)
+	}
+	relay.Settled("opencode:frm_settle", opencodeFormEvent{
+		Type: "form", Phase: "cancelled", SessionID: "ses-1", FormID: "frm_settle",
+	})
+	sink.take(t)
+	if forms := relay.ActiveForms(); len(forms) != 0 {
+		t.Errorf("決着後の ActiveForms = %+v", forms)
+	}
+	if got := lastSnapshot(); len(got) != 0 {
+		t.Errorf("決着後の observer = %+v", got)
+	}
+}

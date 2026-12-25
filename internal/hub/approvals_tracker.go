@@ -1,6 +1,10 @@
 package hub
 
-import "github.com/nananek/quagent/internal/console"
+import (
+	"strings"
+
+	"github.com/nananek/quagent/internal/console"
+)
 
 // sessionTracker はセッション 1 つ分の常設の承認コンソール中継。ブラウザの
 // 接続 (handleConsole) とは別に hub が保持し、セッションが登録されている間は
@@ -8,6 +12,10 @@ import "github.com/nananek/quagent/internal/console"
 type sessionTracker struct {
 	sess   *Session
 	bridge *consoleBridge
+	// openCodeForms は run の relay が送ってきた未回答フォームの最新値。
+	// formsNotify は変化のたびに閉じて作り直し、待ち手を起こす。
+	openCodeForms []console.OpenCodeForm
+	formsNotify   chan struct{}
 }
 
 // startTracker はセッションの常設中継を用意する。同じセッションの接続が
@@ -22,11 +30,16 @@ func (s *Server) startTracker(sess *Session) *consoleBridge {
 		}
 		cur.bridge.Close()
 		s.approvals.dropSession(cur.sess.ID)
+		if cur.formsNotify != nil {
+			close(cur.formsNotify)
+		}
 	}
 	bridge := newConsoleBridge(sess.Console, func(m console.Msg) {
 		s.observeConsole(sess, m)
 	})
-	s.trackers[sess.ID] = &sessionTracker{sess: sess, bridge: bridge}
+	s.trackers[sess.ID] = &sessionTracker{
+		sess: sess, bridge: bridge, formsNotify: make(chan struct{}),
+	}
 	return bridge
 }
 
@@ -37,6 +50,12 @@ func (s *Server) stopTracker(sess *Session) {
 	cur, ok := s.trackers[sess.ID]
 	if ok && cur.sess == sess {
 		delete(s.trackers, sess.ID)
+	}
+	if cur, ok := s.trackers[sess.ID]; ok && cur.sess == sess {
+		if cur.formsNotify != nil {
+			close(cur.formsNotify)
+			cur.formsNotify = nil
+		}
 	}
 	s.trackersMu.Unlock()
 	if !ok || cur.sess != sess {
@@ -52,6 +71,10 @@ func (s *Server) closeTrackers() {
 	bridges := make([]*consoleBridge, 0, len(s.trackers))
 	for id, cur := range s.trackers {
 		bridges = append(bridges, cur.bridge)
+		if cur.formsNotify != nil {
+			close(cur.formsNotify)
+			cur.formsNotify = nil
+		}
 		delete(s.trackers, id)
 	}
 	s.trackersMu.Unlock()
@@ -77,6 +100,10 @@ func (s *Server) observeConsole(sess *Session, m console.Msg) {
 	if !s.trackerIsCurrent(sess) {
 		return
 	}
+	if m.Type == openCodeFormsMsgType {
+		s.setOpenCodeForms(sess, m.OpenCodeForms)
+		return
+	}
 	if runRequestKinds[m.Type] {
 		s.approvals.upsertRun(sess, m)
 		return
@@ -84,6 +111,63 @@ func (s *Server) observeConsole(sess *Session, m console.Msg) {
 	if _, ok := runSettlementKinds[m.Type]; ok {
 		s.approvals.settleRun(sess.ID, m)
 	}
+}
+
+const openCodeFormsMsgType = "opencodeforms"
+
+// setOpenCodeForms は未回答フォームのスナップショットを差し替え、待ち手を起こす。
+// 内容が同じなら通知しない。
+func (s *Server) setOpenCodeForms(sess *Session, forms []console.OpenCodeForm) {
+	s.trackersMu.Lock()
+	defer s.trackersMu.Unlock()
+	cur := s.trackers[sess.ID]
+	if cur == nil || cur.sess != sess {
+		return
+	}
+	if sameOpenCodeForms(cur.openCodeForms, forms) {
+		return
+	}
+	cur.openCodeForms = append([]console.OpenCodeForm(nil), forms...)
+	if cur.formsNotify != nil {
+		close(cur.formsNotify)
+	}
+	cur.formsNotify = make(chan struct{})
+}
+
+func sameOpenCodeForms(a, b []console.OpenCodeForm) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// openCodeFormsSnapshot は指定した opencode セッションの未回答フォームと、
+// 次に変化したとき閉じるチャネルを返す。
+func (s *Server) openCodeFormsSnapshot(sessionID, openCodeSession string) ([]openCodePendingForm, <-chan struct{}) {
+	s.trackersMu.Lock()
+	defer s.trackersMu.Unlock()
+	cur := s.trackers[sessionID]
+	if cur == nil {
+		return nil, nil
+	}
+	out := []openCodePendingForm{}
+	for _, f := range cur.openCodeForms {
+		if strings.TrimSpace(f.SessionID) != openCodeSession {
+			continue
+		}
+		out = append(out, openCodePendingForm{
+			Kind:    "form",
+			ID:      truncateRunes(f.ID, 128),
+			Title:   truncateRunes(f.Title, 200),
+			Summary: truncateRunes(f.Summary, 300),
+		})
+	}
+	return out, cur.formsNotify
 }
 
 // trackerIsCurrent は sess の常設中継がまだ現役かを返す。
