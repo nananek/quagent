@@ -26,6 +26,7 @@ import (
 	"github.com/nananek/quagent/internal/proxycache"
 	"github.com/nananek/quagent/internal/sandbox"
 	"github.com/nananek/quagent/internal/tui"
+	"github.com/nananek/quagent/internal/vmfiles"
 )
 
 const usage = `usage:
@@ -107,6 +108,8 @@ func dispatch(args []string) error {
 		return guest.Serve(hostsvc.GuestPort, uint32(port), dockerPort, remote)
 	case cliCommand:
 		return guestcli.Run(args[1:], guestcli.Options{})
+	case vmfiles.GuestCommand:
+		return vmfiles.RunGuest(os.Stdin, os.Stdout)
 	case remoteStatusCommand:
 		return cmdRemoteStatus(args[1:])
 	case "cache":

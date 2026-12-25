@@ -43,6 +43,13 @@ const OpenCodeSocketName = "opencode.sock"
 // OpenCodeSocket は run が hub へ opencode web を中継する socket のパスを返す。
 func OpenCodeSocket(work string) string { return filepath.Join(work, OpenCodeSocketName) }
 
+// FilesSocketName は run の作業ディレクトリの下に置く、hub 向けファイル
+// 読み出し中継の unix socket の名前。
+const FilesSocketName = "files.sock"
+
+// FilesSocket は run が hub へ VM のファイル操作を中継する socket のパスを返す。
+func FilesSocket(work string) string { return filepath.Join(work, FilesSocketName) }
+
 // LogsDir は run 終了後も残す host 側ログの置き場。
 func LogsDir() string { return filepath.Join(StateDir(), "logs") }
 

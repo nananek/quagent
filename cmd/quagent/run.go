@@ -1241,6 +1241,16 @@ runcmd:
 			return err
 		}
 	}
+	var filesRelay *filesRelay
+	if o.Hub {
+		fr, err := startFilesRelay(paths.FilesSocket(work), g, logf)
+		if err != nil {
+			logf("ファイル中継の待ち受け socket を作れない: %v", err)
+		} else {
+			filesRelay = fr
+			defer filesRelay.Close()
+		}
+	}
 	// ブラウザの配色を hub が書き込むファイル。run が端末の配色を判定できなかった
 	// (--theme が空の) ときだけ __attach が読み、色問い合わせに直接答える。これで
 	// tmux クライアントの接続状況で配色が揺れない (デタッチで黒く転ぶのを防ぐ)。
@@ -1256,6 +1266,9 @@ runcmd:
 		req := hubRequest(session, work, repoName, hubRepoDisplay(targets), o.Agent, o.Remote, themeFile, hub.NewInstanceID())
 		if opencodeWeb != nil {
 			req.OpenCode = opencodeWeb.Sock()
+		}
+		if filesRelay != nil {
+			req.Files = filesRelay.Sock()
 		}
 		runSrv, err := hub.ListenRun(paths.RunSocket(work), req, func(s string) { logf("%s", s) })
 		if err != nil {
@@ -1879,6 +1892,7 @@ func hubRequest(session, work, name, repo, agent string, remote bool, themeFile,
 		Remote:    remote,
 		Session:   session,
 		Console:   filepath.Join(work, "console.sock"),
+		Files:     paths.FilesSocket(work),
 		ThemeFile: themeFile,
 		Version:   hub.ProtocolVersion,
 		Instance:  instance,

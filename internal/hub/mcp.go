@@ -639,6 +639,48 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 		return nil, mcpOpenCodeDeleteOut{Deleted: true}, nil
 	})
 
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "read_file",
+		Description: "Read a file from a session's VM. Only paths under /work or /tmp are allowed; .. and symlinks that escape them are rejected. " +
+			"Returns {content, eof, size}; content is paged by byte offset and limit (limit defaults to 65536 bytes and is capped at 262144 bytes). " +
+			"Unknown session ids, sessions without file access and non-regular files are errors.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpReadFileIn) (*mcp.CallToolResult, mcpReadFileOut, error) {
+		out, err := s.readFileOut(ctx, in)
+		if err != nil {
+			return nil, mcpReadFileOut{}, err
+		}
+		return nil, out, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "list_dir",
+		Description: "List a directory in a session's VM. Only paths under /work or /tmp are allowed; .. and symlinks that escape them are rejected. " +
+			"Returns {entries: [{name, type (directory / file / symlink), size}]} up to 1000 sorted entries (truncated=true when more exist). " +
+			"Unknown session ids, sessions without file access and non-directories are errors.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpListDirIn) (*mcp.CallToolResult, mcpListDirOut, error) {
+		out, err := s.listDirOut(ctx, in)
+		if err != nil {
+			return nil, mcpListDirOut{}, err
+		}
+		return nil, out, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "pull_file",
+		Description: "Pull a file's contents from a session's VM as base64 (up to 8 MiB). Only paths under /work or /tmp are allowed; .. and symlinks that escape them are rejected. " +
+			"Returns {path, size, encoding (base64), content_base64, data_base64, data, content} where the base64 aliases hold the same encoded bytes. " +
+			"Unknown session ids, sessions without file access, non-regular files and files over the size limit are errors.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpPullFileIn) (*mcp.CallToolResult, mcpPullFileOut, error) {
+		out, err := s.pullFileOut(ctx, in)
+		if err != nil {
+			return nil, mcpPullFileOut{}, err
+		}
+		return nil, out, nil
+	})
+
 	return srv
 }
 
