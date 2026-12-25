@@ -104,6 +104,14 @@ func shortenMCPApprovalWait(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { mcpApprovalWait = old })
 }
 
+// shortenMCPStartupWait は wait_startup の待ち時間を短くする。
+func shortenMCPStartupWait(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := mcpStartupWait
+	mcpStartupWait = d
+	t.Cleanup(func() { mcpStartupWait = old })
+}
+
 // waitMCPApproval は承認待ちの一覧に現れた MCP の依頼を 1 件返す。
 func waitMCPApproval(t *testing.T, s *Server) approvalView {
 	t.Helper()
@@ -253,7 +261,7 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 		t.Fatalf("tools/list が失敗した: %v", err)
 	}
 	want := []string{
-		"get_resources", "get_session", "get_startup_log", "launch_run", "list_agents", "list_external_tools", "list_sessions", "terminate_session", "wait_approval",
+		"get_resources", "get_session", "get_startup_log", "launch_run", "list_agents", "list_external_tools", "list_sessions", "terminate_session", "wait_approval", "wait_startup",
 	}
 	got := make([]string, 0, len(toolsRes.Tools))
 	byName := map[string]*mcp.Tool{}
@@ -272,7 +280,7 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 
 	// 注釈: 読み取り系は read-only、terminate_session は破壊的、launch_run は
 	// どちらも付けない。
-	for _, name := range []string{"list_sessions", "get_session", "get_startup_log", "wait_approval", "list_agents", "list_external_tools", "get_resources"} {
+	for _, name := range []string{"list_sessions", "get_session", "get_startup_log", "wait_startup", "wait_approval", "list_agents", "list_external_tools", "get_resources"} {
 		tool := byName[name]
 		if tool == nil {
 			continue
@@ -379,6 +387,128 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 	}
 	if v, ok := unknown["log"]; ok && v != "" {
 		t.Errorf("未知の ID にログが付いている: %v", unknown)
+	}
+}
+
+// TestMCPWaitStartupRunning は starting の間は待ち、running になったら
+// ログ付きで返すことを確かめる。
+func TestMCPWaitStartupRunning(t *testing.T) {
+	shortenMCPStartupWait(t, 5*time.Second)
+	s, token := mcpTestServer(t)
+	s.BeginStartupLog("wait-ok", "gamma")
+	s.AppendStartupLog("wait-ok", []byte("cloning\n"))
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	result := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result <- callMCPTool(t, session, "wait_startup", map[string]any{"id": "wait-ok"})
+	}()
+	s.AppendStartupLog("wait-ok", []byte("building\n"))
+	select {
+	case res := <-result:
+		t.Fatalf("running 前に返った: %#v", res.StructuredContent)
+	case <-time.After(50 * time.Millisecond):
+	}
+	s.FinishStartupLog("wait-ok")
+	out := mcpStructured(t, <-result)
+	if out["status"] != StartupStateRunning {
+		t.Fatalf("status = %v, want running", out["status"])
+	}
+	text, _ := out["log"].(string)
+	if !strings.Contains(text, "cloning") || !strings.Contains(text, "building") {
+		t.Errorf("log = %q", text)
+	}
+	if out["name"] != "gamma" || out["launch_id"] != "wait-ok" {
+		t.Errorf("付帯情報 = %v", out)
+	}
+}
+
+// TestMCPWaitStartupFailed は失敗になったらエラーとログを返すことを確かめる。
+func TestMCPWaitStartupFailed(t *testing.T) {
+	shortenMCPStartupWait(t, 5*time.Second)
+	s, token := mcpTestServer(t)
+	s.BeginStartupLog("wait-fail", "delta")
+	s.AppendStartupLog("wait-fail", []byte("pulling image\n"))
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	result := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result <- callMCPTool(t, session, "wait_startup", map[string]any{"id": "wait-fail"})
+	}()
+	time.Sleep(50 * time.Millisecond)
+	select {
+	case res := <-result:
+		t.Fatalf("failed 前に返った: %#v", res.StructuredContent)
+	default:
+	}
+	s.FailStartupLog("wait-fail", "docker が失敗した")
+	out := mcpStructured(t, <-result)
+	if out["status"] != StartupStateFailed {
+		t.Fatalf("status = %v, want failed", out["status"])
+	}
+	if out["error"] != "docker が失敗した" {
+		t.Errorf("error = %v", out["error"])
+	}
+	if text, _ := out["log"].(string); !strings.Contains(text, "pulling image") {
+		t.Errorf("log = %q", text)
+	}
+}
+
+// TestMCPWaitStartupTimeout は待ち時間内に terminal にならなければ starting の
+// スナップショットを返し、再呼び出しで続きを待てることを確かめる。
+func TestMCPWaitStartupTimeout(t *testing.T) {
+	shortenMCPStartupWait(t, 80*time.Millisecond)
+	s, token := mcpTestServer(t)
+	s.BeginStartupLog("wait-slow", "epsilon")
+	s.AppendStartupLog("wait-slow", []byte("still going\n"))
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	out := mcpStructured(t, callMCPTool(t, session, "wait_startup", map[string]any{"id": "wait-slow"}))
+	if out["status"] != StartupStateStarting {
+		t.Fatalf("timeout の status = %v, want starting", out["status"])
+	}
+	if text, _ := out["log"].(string); !strings.Contains(text, "still going") {
+		t.Errorf("timeout の log = %q", text)
+	}
+
+	// timeout_s を指定した場合はその時間で区切る。
+	start := time.Now()
+	shortenMCPStartupWait(t, 5*time.Second)
+	out = mcpStructured(t, callMCPTool(t, session, "wait_startup", map[string]any{"id": "wait-slow", "timeout_s": 1}))
+	if out["status"] != StartupStateStarting {
+		t.Fatalf("timeout_s 指定の status = %v, want starting", out["status"])
+	}
+	if elapsed := time.Since(start); elapsed < 900*time.Millisecond || elapsed > 3*time.Second {
+		t.Errorf("timeout_s=1 の待ち時間 = %v", elapsed)
+	}
+
+	// 再呼び出し中に running になれば結果を返す。
+	result := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result <- callMCPTool(t, session, "wait_startup", map[string]any{"id": "wait-slow"})
+	}()
+	time.Sleep(50 * time.Millisecond)
+	s.FinishStartupLog("wait-slow")
+	out = mcpStructured(t, <-result)
+	if out["status"] != StartupStateRunning {
+		t.Fatalf("再呼び出しの status = %v, want running", out["status"])
+	}
+
+	// ログの無い ID はすぐ unavailable。
+	out = mcpStructured(t, callMCPTool(t, session, "wait_startup", map[string]any{"id": "unknown-id"}))
+	if out["status"] != StartupStateUnavailable {
+		t.Errorf("未知の ID = %v, want unavailable", out)
+	}
+
+	// 負の timeout_s はエラー。
+	if res := callMCPTool(t, session, "wait_startup", map[string]any{"id": "wait-slow", "timeout_s": -1}); !res.IsError {
+		t.Errorf("負の timeout_s がエラーにならない: %#v", res.StructuredContent)
 	}
 }
 

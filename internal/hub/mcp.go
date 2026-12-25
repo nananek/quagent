@@ -37,6 +37,10 @@ const (
 // テストで短くできるよう変数にする。
 var mcpApprovalWait = 50 * time.Second
 
+// mcpStartupWait は wait_startup の 1 回の呼び出しで待つ上限。timeout_s は
+// この値を超えない。テストで短くできるよう変数にする。
+var mcpStartupWait = 50 * time.Second
+
 // 結果の status の値。
 const (
 	mcpStatusPending    = "pending"
@@ -179,6 +183,12 @@ type mcpSessionIDIn struct {
 // mcpApprovalIDIn は wait_approval の入力。
 type mcpApprovalIDIn struct {
 	ApprovalID string `json:"approval_id" jsonschema:"approval_id returned by launch_run or terminate_session with status pending"`
+}
+
+// mcpWaitStartupIn は wait_startup の入力。
+type mcpWaitStartupIn struct {
+	ID       string `json:"id" jsonschema:"launch_id or session id (from launch_run / wait_approval or list_sessions)"`
+	TimeoutS int    `json:"timeout_s,omitempty" jsonschema:"Maximum seconds to wait (optional, capped at ~50s)."`
 }
 
 // handleMCP は MCP のエンドポイント (/mcp) を返す。認証は Bearer トークンだけを
@@ -336,6 +346,18 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 			return nil, nil, fmt.Errorf("セッションが見つからない: %s", in.ID)
 		}
 		return nil, sessionDetailInfo(sess), nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "wait_startup",
+		Description: "Wait for a launch or session startup log to reach a terminal state (running / failed / unavailable), blocking for up to timeout_s (default and maximum ~50s). Returns the same {status, log} as get_startup_log. If it is still starting at the timeout, returns the current snapshot with status=starting; call wait_startup again to keep waiting.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpWaitStartupIn) (*mcp.CallToolResult, mcpStartupOut, error) {
+		out, err := s.waitStartupOut(ctx, in.ID, in.TimeoutS)
+		if err != nil {
+			return nil, mcpStartupOut{}, err
+		}
+		return nil, out, nil
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
@@ -727,7 +749,48 @@ func (s *Server) listSessionsOut() mcpSessionsOut {
 
 // startupLogOut は起動ログを返す。ログが無い ID は status=unavailable だけを返す。
 func (s *Server) startupLogOut(id string) mcpStartupOut {
-	info := s.startupInfo(id)
+	return startupOutOf(s.startupInfo(id))
+}
+
+// waitStartupOut は起動ログが terminal になるまで待つ。timeout_s を省略した
+// 場合や上限を超える場合は mcpStartupWait で区切る。terminal にならなければ
+// 現時点のスナップショットをそのまま返す。
+func (s *Server) waitStartupOut(ctx context.Context, id string, timeoutS int) (mcpStartupOut, error) {
+	if timeoutS < 0 {
+		return mcpStartupOut{}, errors.New("timeout_s の値が不正")
+	}
+	wait := mcpStartupWait
+	if timeoutS > 0 {
+		if req := time.Duration(timeoutS) * time.Second; req < wait {
+			wait = req
+		}
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		info, updated := s.startupSnapshot(id)
+		if info.State != StartupStateStarting {
+			return startupOutOf(info), nil
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 || updated == nil {
+			return startupOutOf(info), nil
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-updated:
+			timer.Stop()
+		case <-timer.C:
+			info, _ = s.startupSnapshot(id)
+			return startupOutOf(info), nil
+		case <-ctx.Done():
+			timer.Stop()
+			return startupOutOf(info), nil
+		}
+	}
+}
+
+// startupOutOf は startupInfo を MCP の出力に写す。
+func startupOutOf(info startupInfo) mcpStartupOut {
 	if info.State == StartupStateUnavailable {
 		return mcpStartupOut{Status: StartupStateUnavailable}
 	}
