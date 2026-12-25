@@ -34,7 +34,7 @@ func TestHelpPrintsSkill(t *testing.T) {
 	if err := Run([]string{"help"}, o); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"quagent net request", "quagent net release", "quagent header request", "quagent pr create", "status=question", "応答なし"} {
+	for _, want := range []string{"quagent net request", "quagent net release", "quagent header request", "quagent pr create", "status=question", "応答なし", "通常の opencode セッション", "remote login", "~/.quagent/remote-token", "MCP ツール"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("skill に %q が無い", want)
 		}

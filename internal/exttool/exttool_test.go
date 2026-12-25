@@ -124,6 +124,13 @@ func TestToolNameSanitizesAndUniquifies(t *testing.T) {
 	if len(long) != MaxToolName {
 		t.Fatalf("long = %q (%d)", long, len(long))
 	}
+	if len(opencodeMCPToolPrefix)+len(long) > maxProviderToolName {
+		t.Fatalf("OpenCode の接頭辞を足すと上限を超える: %q (%d)", opencodeMCPToolPrefix+long, len(opencodeMCPToolPrefix)+len(long))
+	}
+	r := NewRegistry(false, nil)
+	if err := r.Replace(&Set{Tools: []Tool{textTool(strings.Repeat("a", MaxToolName+1), "")}}); err == nil {
+		t.Fatal("MaxToolName を超える外部ツール名が通った")
+	}
 	taken := map[string]bool{"srv__x": true}
 	if got := UniqueName(taken, "srv__x"); got != "srv__x_2" {
 		t.Fatalf("UniqueName = %q", got)

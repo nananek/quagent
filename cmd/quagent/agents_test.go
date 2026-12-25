@@ -266,6 +266,19 @@ func TestBuildOpencodeConfig(t *testing.T) {
 	if got := options["eventsToken"]; got != token {
 		t.Errorf("plugins[0].options.eventsToken = %v, want %v", got, token)
 	}
+
+	// MCP ツールは Code Mode の execute 経由ではなく直接ツールとして公開する。
+	mcp, ok := conf["mcp"].(map[string]any)
+	if !ok {
+		t.Fatalf("mcp is missing or not a map: %v", conf["mcp"])
+	}
+	quagent, ok := mcp["quagent"].(map[string]any)
+	if !ok {
+		t.Fatalf("mcp.quagent is missing or not a map: %v", mcp["quagent"])
+	}
+	if got, ok := quagent["codemode"].(bool); !ok || got {
+		t.Errorf("mcp.quagent.codemode = %v, want false", quagent["codemode"])
+	}
 }
 
 func TestOpencodeProxyPlugin(t *testing.T) {
