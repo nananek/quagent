@@ -59,10 +59,14 @@ func (s *Server) openCodeHref(sess *Session) string {
 	if base == "" {
 		base = strings.TrimRight(s.baseURL, "/")
 	}
-	if base == "" {
-		return "/opencode/" + url.PathEscape(sess.ID) + "/"
+	href := "/opencode/" + url.PathEscape(sess.ID) + "/"
+	if sess.opencodeToken != "" {
+		href += url.PathEscape(sess.opencodeToken) + "/"
 	}
-	return base + "/opencode/" + url.PathEscape(sess.ID) + "/"
+	if base == "" {
+		return href
+	}
+	return base + href
 }
 
 // deriveOpenCodeBase は hub の基点から、別ポートに置く opencode オリジンの
@@ -339,9 +343,10 @@ func normalizeHubProxyPath(p string) string {
 }
 
 // openCodeRoutes は hub とは別オリジン (別ポート) で opencode Web UI を配信する
-// ハンドラを返す。hub の Cookie は同じホストの別ポートにも送られるため、通常の
-// セッション Cookie 認証と Origin 検査を使う。opencode の SPA は localStorage /
-// service worker / history を使うので、ここでは CSP sandbox を付けない。
+// ハンドラを返す。Cookie はポートに紐づかず operator 用の Cookie も同じホストの
+// 別ポートへ送られるため、operator Cookie だけでは認可せずセッション固有の
+// capability パスを必須にする。opencode の SPA は localStorage / service worker /
+// history を使うので、ここでは CSP sandbox を付けない。
 func (s *Server) openCodeRoutes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/opencode/", s.handleOpenCodeOrigin)
@@ -375,7 +380,7 @@ func (s *Server) openCodeOriginAllowed(origin string) bool {
 
 func (s *Server) handleOpenCodeOrigin(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/opencode/")
-	rawID, _, hasSlash := strings.Cut(rest, "/")
+	rawID, tail, hasSlash := strings.Cut(rest, "/")
 	if rawID == "" {
 		openCodeOriginError(w, http.StatusNotFound, "not found")
 		return
@@ -393,22 +398,29 @@ func (s *Server) handleOpenCodeOrigin(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, target, http.StatusTemporaryRedirect)
 		return
 	}
+	capSegment := ""
+	if seg, _, ok := strings.Cut(tail, "/"); ok {
+		capSegment = seg
+	} else {
+		capSegment = tail
+	}
 	kind, cookieSess := s.authenticate(r)
+	found, exists := s.reg.get(id)
+	tokenOK := exists && capSegment != "" && found.opencodeToken != "" && secureEqual(capSegment, found.opencodeToken)
 	var sess *Session
-	switch kind {
-	case authOperator:
-		found, exists := s.reg.get(id)
+	switch {
+	case tokenOK:
+		sess = found
+	case kind == authSession && cookieSess.ID == id:
+		// セッション束縛 Cookie はそのセッション自身にだけ有効。
+		sess = cookieSess
+	case kind == authOperator:
 		if !exists {
 			openCodeOriginError(w, http.StatusNotFound, "セッションが終了している")
 			return
 		}
-		sess = found
-	case authSession:
-		if cookieSess.ID != id {
-			openCodeOriginError(w, http.StatusUnauthorized, "認証が必要")
-			return
-		}
-		sess = cookieSess
+		openCodeOriginError(w, http.StatusUnauthorized, "opencode の capability が必要")
+		return
 	default:
 		openCodeOriginError(w, http.StatusUnauthorized, "認証が必要")
 		return
@@ -421,10 +433,14 @@ func (s *Server) handleOpenCodeOrigin(w http.ResponseWriter, r *http.Request) {
 		openCodeOriginError(w, http.StatusForbidden, "Origin が許可されていない")
 		return
 	}
+	prefix := "/opencode/" + id
+	if tokenOK {
+		prefix += "/" + capSegment
+	}
 	sum := sha256.Sum256([]byte(sess.ID))
 	target := openCodeTarget{
 		sock:   sess.OpenCode,
-		prefix: "/opencode/" + id,
+		prefix: prefix,
 		host:   "opencode-" + hex.EncodeToString(sum[:8]) + ".invalid",
 	}
 	proxy := &httputil.ReverseProxy{

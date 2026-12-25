@@ -326,7 +326,7 @@ func TestOpenCodeSessionPageAndRegister(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("session detail = %d %s", code, body)
 	}
-	ocHref := "http://127.0.0.1:10000/opencode/r1/"
+	ocHref := "http://127.0.0.1:10000/opencode/r1/" + sess.opencodeToken + "/"
 	for _, want := range []string{
 		`id="terminal-open" href="/session/r1"`,
 		`class="toolbar-link" id="opencode-link" href="` + ocHref + `"`,
@@ -409,7 +409,9 @@ func TestOpenCodeOriginHandlerProxyAndAuth(t *testing.T) {
 	}
 	sessTok, _ := sess.Exchange(sess.secret)
 
-	// 未認証は 401。
+	capPath := "/opencode/r1/" + sess.opencodeToken
+
+	// 未認証・capability なしは 401。
 	resp, err := http.Get(ots.URL + "/opencode/r1/")
 	if err != nil {
 		t.Fatal(err)
@@ -419,8 +421,18 @@ func TestOpenCodeOriginHandlerProxyAndAuth(t *testing.T) {
 		t.Errorf("未認証 = %d, want 401", resp.StatusCode)
 	}
 
-	// 通常のオリジンで CSP sandbox を付けずに上流の CSP を通す。
+	// operator Cookie だけでは別セッションにも自身にも入れない。
 	resp, err = http.DefaultClient.Do(mustReq(t, http.MethodGet, ots.URL+"/opencode/r1/", opTok, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("operator Cookie のみ = %d, want 401", resp.StatusCode)
+	}
+
+	// capability パス付きなら通常のオリジンで CSP sandbox を付けずに上流の CSP を通す。
+	resp, err = http.DefaultClient.Do(mustReq(t, http.MethodGet, ots.URL+capPath+"/", opTok, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +445,7 @@ func TestOpenCodeOriginHandlerProxyAndAuth(t *testing.T) {
 		t.Errorf("CSP = %q, want 上流の custom-csp (sandbox を強制しない)", csp)
 	}
 
-	// Cookie 認証で API を中継し、Cookie/Authorization/Referer を漏らさない。
+	// セッション束縛 Cookie で API を中継し、Cookie/Authorization/Referer を漏らさない。
 	req := mustReq(t, http.MethodGet, ots.URL+"/opencode/r1/api/echo?a=1", sessTok, "")
 	req.Header.Set("Origin", ots.URL)
 	resp, err = http.DefaultClient.Do(req)
@@ -457,7 +469,7 @@ func TestOpenCodeOriginHandlerProxyAndAuth(t *testing.T) {
 	}
 
 	// 別 Origin からの要求は拒否。
-	req = mustReq(t, http.MethodGet, ots.URL+"/opencode/r1/api/echo", opTok, "")
+	req = mustReq(t, http.MethodGet, ots.URL+capPath+"/api/echo", opTok, "")
 	req.Header.Set("Origin", "http://evil.example")
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
@@ -577,5 +589,69 @@ func TestOpenCodeSessionDetailTabsDefaultToOpenCode(t *testing.T) {
 	}
 	if strings.Contains(body, `id="opencode-open"`) {
 		t.Error("ツールバーに重複する OpenCode リンクが残っている")
+	}
+}
+
+// TestOpenCodeOriginOperatorCookieCannotCrossSessions は、opencode 別オリジンで
+// 共有 operator Cookie だけでは任意のセッションへ入れないこと、および
+// capability を欠いた別セッションアクセスが拒否されることを確かめる。
+func TestOpenCodeOriginOperatorCookieCannotCrossSessions(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	sock1 := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	sock2 := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r2"))
+	startFakeOpenCodeUpstream(t, sock1)
+	startFakeOpenCodeUpstream(t, sock2)
+
+	s := newTestServer()
+	sess1 := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess1.OpenCode = sock1
+	if err := s.reg.add(sess1); err != nil {
+		t.Fatal(err)
+	}
+	sess2 := mustTestSession(t, "r2", "beta", "/repo/b", "opencode")
+	sess2.OpenCode = sock2
+	if err := s.reg.add(sess2); err != nil {
+		t.Fatal(err)
+	}
+	ots := httptest.NewServer(s.openCodeRoutes())
+	defer ots.Close()
+	s.lnMu.Lock()
+	s.openCodeBaseURL = ots.URL
+	s.lnMu.Unlock()
+
+	opTok, err := s.newLoginToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessTok1, _ := sess1.Exchange(sess1.secret)
+
+	// operator Cookie だけでは r2 へ入れない。
+	for _, p := range []string{"/opencode/r2/", "/opencode/r2/api/echo"} {
+		resp, err := http.DefaultClient.Do(mustReq(t, http.MethodGet, ots.URL+p, opTok, ""))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("operator Cookie のみの %s = %d, want 401", p, resp.StatusCode)
+		}
+	}
+	// セッション束縛 Cookie r1 でも r2 へは入れない。
+	resp, err := http.DefaultClient.Do(mustReq(t, http.MethodGet, ots.URL+"/opencode/r2/api/echo", sessTok1, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("別セッション Cookie の r2 = %d, want 401", resp.StatusCode)
+	}
+	// r2 の capability パスならアクセスできる。
+	resp, err = http.DefaultClient.Do(mustReq(t, http.MethodGet, ots.URL+"/opencode/r2/"+sess2.opencodeToken+"/api/echo", "", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("capability 付き r2 = %d, want 200", resp.StatusCode)
 	}
 }

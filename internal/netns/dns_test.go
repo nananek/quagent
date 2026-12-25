@@ -189,6 +189,27 @@ func TestDetectTunneling(t *testing.T) {
 			wantBlocked: true,
 			wantReason:  "異常なクエリタイプ",
 		},
+		{
+			name:        "Suspicious query type TXT with short label",
+			query:       "data.example.com",
+			qtype:       dnsmessage.TypeTXT,
+			wantBlocked: true,
+			wantReason:  "異常なクエリタイプ",
+		},
+		{
+			name:        "Suspicious query type NULL",
+			query:       "data.example.com",
+			qtype:       dnsmessage.Type(10),
+			wantBlocked: true,
+			wantReason:  "異常なクエリタイプ",
+		},
+		{
+			name:        "Suspicious query type ANY",
+			query:       "data.example.com",
+			qtype:       dnsmessage.Type(255),
+			wantBlocked: true,
+			wantReason:  "異常なクエリタイプ",
+		},
 	}
 
 	for _, tc := range tests {

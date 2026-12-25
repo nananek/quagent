@@ -210,6 +210,11 @@ func Start(opts Options) (*Server, error) {
 				pr.Out.Header.Del("Proxy-Authorization")
 				pr.Out.Header.Del("Referer")
 				pr.Out.Header.Set("Authorization", basicAuth(auth.get()))
+				q := pr.Out.URL.Query()
+				for _, key := range []string{"password", "auth_token", "pair"} {
+					q.Del(key)
+				}
+				pr.Out.URL.RawQuery = q.Encode()
 			},
 			Transport:     rt,
 			FlushInterval: -1, // SSE を即時フラッシュする

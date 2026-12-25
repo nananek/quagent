@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -63,6 +64,18 @@ func TestValidateRequestRejectsPrivileged(t *testing.T) {
 			want: "/run",
 		},
 		{
+			name: "bind var run symlink",
+			path: "/v1.47/containers/create",
+			body: `{"Image":"alpine","HostConfig":{"Binds":["/var/run/docker-real.sock:/sock"]}}`,
+			want: "/run",
+		},
+		{
+			name: "mount var run symlink",
+			path: "/v1.47/containers/create",
+			body: `{"Image":"alpine","HostConfig":{"Mounts":[{"Type":"bind","Source":"/var/run/docker-real.sock","Target":"/sock"}]}}`,
+			want: "/run",
+		},
+		{
 			name: "mount root",
 			path: "/v1.47/containers/create",
 			body: `{"Image":"alpine","HostConfig":{"Mounts":[{"Type":"bind","Source":"/","Target":"/host"}]}}`,
@@ -72,6 +85,12 @@ func TestValidateRequestRejectsPrivileged(t *testing.T) {
 			name: "volume bind",
 			path: "/v1.47/volumes/create",
 			body: `{"Name":"v","Driver":"local","DriverOpts":{"o":"bind","device":"/run/user/1000/docker-real.sock"}}`,
+			want: "/run",
+		},
+		{
+			name: "volume var run symlink",
+			path: "/v1.47/volumes/create",
+			body: `{"Name":"v","Driver":"local","DriverOpts":{"o":"bind","device":"/var/run/docker-real.sock"}}`,
 			want: "/run",
 		},
 		{
@@ -180,5 +199,21 @@ func TestProxyForwardsAllowedAndBlocksDenied(t *testing.T) {
 	defer resp2.Body.Close()
 	if resp2.StatusCode != http.StatusOK || calls.Load() != 2 {
 		t.Fatalf("version status = %d calls = %d", resp2.StatusCode, calls.Load())
+	}
+}
+
+// TestValidateRequestRejectsSymlinkBypass は、/run 等へのシンボリックリンクを
+// 経由した bind/mount を拒否することを確かめる。
+func TestValidateRequestRejectsSymlinkBypass(t *testing.T) {
+	root := t.TempDir()
+	link := filepath.Join(root, "runlink")
+	if err := os.Symlink("/run", link); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(link, "user", "1000", "docker-real.sock")
+	body := `{"Image":"alpine","HostConfig":{"Binds":["` + target + `:/sock"]}}`
+	req := httptest.NewRequest(http.MethodPost, "/v1.47/containers/create", strings.NewReader(body))
+	if err := ValidateRequest(req); err == nil || !strings.Contains(err.Error(), "/run") {
+		t.Fatalf("ValidateRequest() error = %v, want /run rejection for symlink path", err)
 	}
 }
