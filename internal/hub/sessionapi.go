@@ -41,6 +41,7 @@ func sessionDetailInfo(sess *Session) map[string]string {
 		"repo":           sess.Repo,
 		"agent":          sess.Agent,
 		"remote_login":   strconv.FormatBool(sess.Remote),
+		"opencode":       strconv.FormatBool(sess.OpenCode != ""),
 		"state":          sess.State(),
 		"started_at":     started,
 		"hub_version":    strconv.Itoa(ProtocolVersion),

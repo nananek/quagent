@@ -29,6 +29,7 @@ type Session struct {
 	Remote     bool   // remote login (Tailscale 経由の SSH) が有効か
 	Tmux       string // tmux セッション名 (端末の中継に使う)
 	Console    string // console.sock のパス (承認の中継に使う)
+	OpenCode   string // opencode web プロキシの unix socket (空なら従来の端末表示)
 	ThemeFile  string // ブラウザの配色を書くファイル (端末の配色判定が失敗したとき用)
 	Instance   string // run プロセスの識別子 (同じ run の二重登録を識別する)
 	Registered time.Time
@@ -37,6 +38,8 @@ type Session struct {
 	// VersionStatus はその確認結果 (VersionMatch / VersionMismatch / VersionUnknown)。
 	RunVersion    int
 	VersionStatus string
+
+	opencodeToken string // opencode web の capability (サンドボックス化したページから使う)
 
 	mu          sync.Mutex
 	conns       int      // このセッションに紐づく登録接続の数 (登録時は 1)
@@ -306,6 +309,7 @@ func newSession(id, name, repo, agent, tmux, console string) (*Session, error) {
 	}
 	return &Session{
 		ID: id, Name: name, Repo: repo, Agent: agent, Tmux: tmux, Console: console,
+		opencodeToken: newToken(),
 		VersionStatus: VersionUnknown, Registered: time.Now(), secret: secret,
 		conns: 1,
 	}, nil

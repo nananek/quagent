@@ -36,6 +36,7 @@ import (
 	"github.com/nananek/quagent/internal/mcpsrv"
 	"github.com/nananek/quagent/internal/netns"
 	"github.com/nananek/quagent/internal/notifyhub"
+	"github.com/nananek/quagent/internal/opencodeweb"
 	"github.com/nananek/quagent/internal/paths"
 	"github.com/nananek/quagent/internal/pr"
 	"github.com/nananek/quagent/internal/proxycache"
@@ -1205,6 +1206,45 @@ runcmd:
 	}
 
 	session := "quagent-" + filepath.Base(work)
+	// opencode serve のパスワードは run ごとに生成し、VM のホームにだけ 0600 で置く。
+	// ブラウザや hub には per-run のアクセストークンだけを渡し、代理で認証する。
+	opencodePassword, err := opencodeweb.NewSecret()
+	if err != nil {
+		return err
+	}
+	if err := writeOpencodeServerPassword(g, opencodePassword); err != nil {
+		return err
+	}
+	var opencodeWeb *opencodeweb.Server
+	defer func() {
+		if opencodeWeb != nil {
+			opencodeWeb.Close()
+		}
+	}()
+	ensureOpencodeWeb := func() error {
+		if opencodeWeb != nil {
+			return nil
+		}
+		srv, err := opencodeweb.Start(opencodeweb.Options{
+			CID:              g.cid,
+			UpstreamPassword: opencodePassword,
+			SocketPath:       paths.OpenCodeSocket(work),
+			ReloadPassword: func(context.Context) (string, error) {
+				return readOpencodeServerPassword(g)
+			},
+		})
+		if err != nil {
+			return fmt.Errorf("opencode web プロキシを起動できない: %w", err)
+		}
+		opencodeWeb = srv
+		logf("opencode web: %s", srv.URL())
+		return nil
+	}
+	if o.Agent == "opencode" {
+		if err := ensureOpencodeWeb(); err != nil {
+			return err
+		}
+	}
 	// ブラウザの配色を hub が書き込むファイル。run が端末の配色を判定できなかった
 	// (--theme が空の) ときだけ __attach が読み、色問い合わせに直接答える。これで
 	// tmux クライアントの接続状況で配色が揺れない (デタッチで黒く転ぶのを防ぐ)。
@@ -1218,6 +1258,9 @@ runcmd:
 	var hubErr error
 	if o.Hub {
 		req := hubRequest(session, work, repoName, hubRepoDisplay(targets), o.Agent, o.Remote, themeFile, hub.NewInstanceID())
+		if opencodeWeb != nil {
+			req.OpenCode = opencodeWeb.Sock()
+		}
 		runSrv, err := hub.ListenRun(paths.RunSocket(work), req, func(s string) { logf("%s", s) })
 		if err != nil {
 			logf("hub 用の待ち受け socket を作れない: %v", err)
@@ -1311,6 +1354,11 @@ runcmd:
 
 	cur := o.Agent
 	for {
+		if cur == "opencode" {
+			if err := ensureOpencodeWeb(); err != nil {
+				return err
+			}
+		}
 		var agent []string
 		if cur == NoneAgent && remoteLogin {
 			if err := startRemote(); err != nil {
@@ -1559,6 +1607,37 @@ func switchAgent(g vmGuest, cfg *config.Config, next string, providers []string,
 		return fmt.Errorf("%s の権限を変えられない: %v: %s", entrypointPath, err, out)
 	}
 	return nil
+}
+
+// opencodeServerPasswordScript は opencode serve のパスワードを VM のホームへ
+// 0600 で書くシェルスクリプトを返す (標準入力から中身を読む)。
+func opencodeServerPasswordScript() string {
+	path := `"$HOME/` + opencodeServerPasswordRelPath + `"`
+	return `umask 077 && mkdir -p "$HOME/.quagent" && cat > ` + path + ` && chmod 600 ` + path
+}
+
+// writeOpencodeServerPassword は VM の作業ユーザーのホームへ opencode serve の
+// パスワードを 0600 で書く。agent を後から opencode へ切り替えたときも使える。
+func writeOpencodeServerPassword(g vmGuest, password string) error {
+	if out, err := g.sh(opencodeServerPasswordScript(), strings.NewReader(password)); err != nil {
+		return fmt.Errorf("opencode serve のパスワードを VM へ書けない: %v: %s", err, out)
+	}
+	return nil
+}
+
+// readOpencodeServerPassword は VM のパスワードファイルを読み直す。
+// opencode serve が再起動してパスワードが変わったときの再認証に使う。
+func readOpencodeServerPassword(g vmGuest) (string, error) {
+	script := `cat "$HOME/` + opencodeServerPasswordRelPath + `"`
+	out, err := g.sh(script, nil)
+	if err != nil {
+		return "", fmt.Errorf("opencode serve のパスワードを読めない: %v: %s", err, out)
+	}
+	password := strings.TrimSpace(string(out))
+	if password == "" {
+		return "", fmt.Errorf("opencode serve のパスワードが空")
+	}
+	return password, nil
 }
 
 // finishTmp は VM の /work/.tmp を host の .tmp へ回収する。回収できなければ

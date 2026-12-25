@@ -27,6 +27,11 @@ var Dial = func(cid uint32) (net.Conn, error) {
 	return vsock.Dial(cid, Port, nil)
 }
 
+// DialOpenCode は VM (cid) の opencode serve 中継ポートに接続する。
+func DialOpenCode(cid uint32) (net.Conn, error) {
+	return vsock.Dial(cid, OpenCodeProxyPort, nil)
+}
+
 // DialSSH は VM (cid) の SSH 中継ポートに接続する (remote agent モード)。
 func DialSSH(cid uint32) (net.Conn, error) {
 	return vsock.Dial(cid, SSHProxyPort, nil)

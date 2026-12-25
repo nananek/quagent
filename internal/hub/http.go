@@ -558,7 +558,8 @@ func (s *Server) renderSessionPage(w http.ResponseWriter, sess *Session) {
 func (s *Server) renderSessionDetail(w http.ResponseWriter, sess *Session) {
 	s.renderHTML(w, http.StatusOK, sessionDetailTemplate, map[string]string{
 		"Name": sess.Name, "ID": sess.ID, "Agent": sess.Agent,
-		"Remote": strconv.FormatBool(sess.Remote), "Host": s.displayHost(),
+		"Remote": strconv.FormatBool(sess.Remote), "OpenCode": strconv.FormatBool(sess.OpenCode != ""),
+		"OpenCodeHref": openCodeHref(sess), "Host": s.displayHost(),
 	})
 }
 
@@ -575,7 +576,8 @@ func (s *Server) renderApprovals(w http.ResponseWriter) {
 }
 
 // sessionListEntry はセッション一覧の 1 行分。詳細は端末画面のダイアログに
-// 移したため、行き先は端末画面 (remote agent は構造化された操作画面) だけにする。
+// 移したため、通常は端末画面を指す。agent=none と OpenCode セッション
+// (OpenCode socket を持つ run) は構造化された操作画面 (/sessions/<ID>) を指す。
 type sessionListEntry struct {
 	ID     string
 	Name   string
@@ -604,7 +606,7 @@ func (s *Server) renderSessionList(w http.ResponseWriter) {
 	for _, sess := range list {
 		escaped := url.PathEscape(sess.ID)
 		href := "/session/" + escaped
-		if sess.Agent == "none" {
+		if sess.Agent == "none" || sess.OpenCode != "" {
 			href = "/sessions/" + escaped
 		}
 		view.Sessions = append(view.Sessions, sessionListEntry{

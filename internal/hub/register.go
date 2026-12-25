@@ -56,6 +56,9 @@ type registerMsg struct {
 	Remote  bool   `json:"remote,omitempty"`
 	Session string `json:"session"` // tmux セッション名
 	Console string `json:"console"` // console.sock のパス
+	// OpenCode は hub が /opencode/<ID>/ から opencode web へ中継する unix socket。
+	// 古い run や opencode 以外のセッションでは空。
+	OpenCode string `json:"opencode,omitempty"`
 	// ThemeFile は hub がブラウザの配色を書き込むファイル。run が端末の配色を
 	// 判定できなかったとき、__attach が色問い合わせに答えるのに使う。
 	ThemeFile string `json:"theme_file"`
@@ -86,6 +89,7 @@ type Request struct {
 	Remote    bool // remote login (Tailscale 経由の SSH) が有効か
 	Session   string
 	Console   string
+	OpenCode  string
 	ThemeFile string
 	Version   int    // 登録プロトコルの版数 (古い run は 0 のまま送る)
 	Instance  string // run プロセスの識別子 (同じ run の二重接続を識別する)
@@ -155,8 +159,8 @@ func Register(sock string, req Request, timeout time.Duration) (*Registration, e
 	msg := registerMsg{
 		Type: "register", ID: req.ID, Name: req.Name, Repo: req.Repo,
 		Agent: req.Agent, Remote: req.Remote, Session: req.Session, Console: req.Console,
-		ThemeFile: req.ThemeFile, Version: req.Version, Instance: req.Instance,
-		LaunchID: req.LaunchID,
+		OpenCode: req.OpenCode, ThemeFile: req.ThemeFile, Version: req.Version,
+		Instance: req.Instance, LaunchID: req.LaunchID,
 	}
 	if err := enc.Encode(msg); err != nil {
 		c.Close()
@@ -245,6 +249,10 @@ func (s *Server) handleRegister(c net.Conn) {
 		reject("テーマファイルのパスが不正")
 		return
 	}
+	if m.OpenCode != "" && !validOpenCodePath(m.OpenCode) {
+		reject("opencode.sock のパスが不正")
+		return
+	}
 	if !validSessionName(m.Session) {
 		reject("tmux セッション名が不正")
 		return
@@ -264,6 +272,7 @@ func (s *Server) handleRegister(c net.Conn) {
 		return
 	}
 	sess.Remote = remote
+	sess.OpenCode = m.OpenCode
 	sess.ThemeFile = m.ThemeFile
 	sess.Instance = cleanMeta(m.Instance, 64)
 	sess.RunVersion = m.Version
@@ -353,6 +362,10 @@ func validThemeFile(p string) bool {
 	}
 	return validRunsFile(p, "theme")
 }
+
+// validOpenCodePath は opencode web 中継の unix socket が run の作業
+// ディレクトリ配下の opencode.sock であることを確かめる。
+func validOpenCodePath(p string) bool { return validRunsFile(p, "opencode.sock") }
 
 // validRunsFile はパスが run の作業ディレクトリ (RunsDir 直下) の base という
 // 名前のファイルであることを確かめる。

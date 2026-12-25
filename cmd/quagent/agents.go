@@ -39,10 +39,10 @@ const DefaultAgent = "opencode"
 
 var agents = map[string]agentSpec{
 	"opencode": {
-		description: "VM 内で opencode を自動起動する",
+		description: "VM 内で opencode serve を起動し、ブラウザの Web UI で操作する",
 		setup:       setupOpencode,
 		entrypoint: `#!/bin/bash
-# quagent: エージェントを起動する (終了したあと ↑ で呼び戻せる)
+# quagent: opencode serve を起動する (Web UI はホストのプロキシから開く)
 cd /work
 # opencode が作る state / log / DB を既定で 0600 / 0700 にする
 umask 077
@@ -50,7 +50,9 @@ umask 077
 # プロジェクト設定 (.opencode/opencode.json) から shell や plugin を差し替えられないようにする
 OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_MODELS_FETCH=1 \
 OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_CONFIG_PROJECT_DISABLE=1 \
-SHELL=` + opencodeSubboxShell + ` opencode --auto /work`,
+OPENCODE_SERVER_PASSWORD="$(cat "$HOME/` + opencodeServerPasswordRelPath + `")" \
+SHELL=` + opencodeSubboxShell + ` opencode serve --hostname 127.0.0.1 --port ` + opencodeServerGuestPort + `
+`,
 	},
 	"claude": {
 		description: "VM 内で Claude Code を自動起動する",
@@ -204,6 +206,13 @@ const opencodePluginDir = "/home/" + vm.GuestUser + "/.config/opencode/plugins/q
 // 子プロセスはここから subbox の名前空間・マスク・Landlock・seccomp を継承する。
 const opencodeSubboxShell = "/usr/local/bin/quagent-subbox-shell"
 
+// opencodeServerPasswordRelPath は VM の作業ユーザーのホーム配下に置く
+// opencode serve のパスワードファイル。起動のたびにホストが生成して 0600 で書く。
+const opencodeServerPasswordRelPath = ".quagent/opencode-server-password"
+
+// opencodeServerGuestPort は VM 内で opencode serve が loopback に待ち受けるポート。
+const opencodeServerGuestPort = "4096"
+
 // opencodeProxyPlugin は provider の baseURL 差し替えと、opencode 本体の
 // ファイル系ツール (read/edit/grep 等) から機密パスを守るツールフィルター。
 // 保護パスの定義は internal/sandbox の ProtectedPathsSpec が単一の出所。
@@ -232,6 +241,9 @@ func buildOpencodeConfig(cfg *config.Config, providers []string, token string) m
 		"autoupdate": false,
 		"update":     "disable",
 		"shell":      opencodeSubboxShell,
+		// serve には --auto が無いため、TUI の --auto と同じく明示 deny 以外を
+		// 自動許可する設定を入れる。
+		"permission": "allow",
 		"provider":   provV1,
 		"providers":  provV2,
 		"plugins": []any{map[string]any{
