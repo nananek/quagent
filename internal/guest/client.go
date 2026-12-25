@@ -27,7 +27,7 @@ var Dial = func(cid uint32) (net.Conn, error) {
 	return vsock.Dial(cid, Port, nil)
 }
 
-// DialOpenCode は VM (cid) の opencode serve 中継ポートに接続する。
+// DialOpenCode は VM (cid) の opencode バックグラウンドサービス中継ポートに接続する。
 func DialOpenCode(cid uint32) (net.Conn, error) {
 	return vsock.Dial(cid, OpenCodeProxyPort, nil)
 }

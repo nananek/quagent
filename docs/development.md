@@ -64,7 +64,7 @@ NOTICORD_DIR=/path/to/noticord scripts/e2e-noticord.sh   # または make e2e-no
 - `internal/hub` / `internal/notify` — Web 遠隔操作 (hub) の登録・認証・端末中継、Discord Bot 承認 (REST / Gateway / ボタン・モーダル)
 - `e2e` — 通常のテストから分けて実行する noticord 実物との Discord 承認フロー E2E (`-tags=e2e`)
 - `internal/authproxy` / `internal/headerpolicy` / `internal/tlsmitm` — LLM 認証プロキシ、ヘッダ制限ポリシー、動的使い捨て CA
-- `internal/opencodeweb` — VM 内 `opencode serve` の HTTP/SSE をホストの loopback と hub 向け unix socket へ中継するプロキシ
+- `internal/opencodeweb` — VM 内の opencode TUI が起動するバックグラウンドサービスの HTTP/SSE をホストの loopback と hub 向け unix socket へ中継するプロキシ
 - `internal/pr` — VM 内コミットの取り込み、ホスト側での再署名と PR 作成
 - `internal/config` / `internal/paths` / `internal/tui` — 設定管理、パス解決、起動・終了 TUI
 

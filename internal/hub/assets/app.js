@@ -580,12 +580,42 @@
     }
   }
 
+  // 詳細画面の「OpenCode」と「SSH コマンド履歴」のタブ。既定は OpenCode を見せる。
+  function initDetailTabs() {
+    const tablist = document.querySelector(".detail-tabs");
+    if (!tablist) return;
+    const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+    if (tabs.length === 0) return;
+    function select(tab, focus) {
+      for (const t of tabs) {
+        const on = t === tab;
+        t.setAttribute("aria-selected", on ? "true" : "false");
+        t.tabIndex = on ? 0 : -1;
+        const panel = document.getElementById(t.getAttribute("aria-controls") || "");
+        if (panel) panel.hidden = !on;
+      }
+      if (focus) tab.focus();
+    }
+    tabs.forEach((tab) => {
+      tab.addEventListener("click", () => select(tab, false));
+      tab.addEventListener("keydown", (ev) => {
+        if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+        ev.preventDefault();
+        const i = tabs.indexOf(tab);
+        const delta = ev.key === "ArrowRight" ? 1 : -1;
+        select(tabs[(i + delta + tabs.length) % tabs.length], true);
+      });
+    });
+    select(tabs.find((t) => t.getAttribute("aria-selected") === "true") || tabs[0], false);
+  }
+
   // 構造化されたセッション操作画面 (session_detail.html)。詳細は API から読み、
   // 読み込み中・対象なし (404)・取得失敗を出し分ける。終了後は登録が消えるまで
   // ポーリングし、404 になったらセッション一覧へ戻す。
   function initSessionDetail() {
     const root = document.getElementById("session-detail");
     if (!root) return;
+    initDetailTabs();
     const id = root.dataset.session || (document.body && document.body.dataset ? document.body.dataset.session : "") || "";
     const loadingEl = document.getElementById("detail-loading");
     const missingEl = document.getElementById("detail-missing");
@@ -649,6 +679,7 @@
         startTerminalComponent();
         startApprovalsOnce();
         startRemoteHistoryOnce(id);
+        startOpenCodeSessionsOnce(id);
         if (!aliveTimer) aliveTimer = setInterval(checkAlive, 3000);
       },
     });
@@ -1474,6 +1505,78 @@
         },
       });
     }
+  }
+
+  let openCodeSessionsStarted = false;
+  function startOpenCodeSessionsOnce(id) {
+    const list = document.getElementById("opencode-sessions");
+    if (!list || openCodeSessionsStarted) return;
+    openCodeSessionsStarted = true;
+    const status = document.getElementById("opencode-sessions-status");
+    let lastJSON = "";
+    async function load() {
+      try {
+        const res = await fetch("/api/sessions/" + encodeURIComponent(id) + "/opencode", {
+          credentials: "same-origin",
+        });
+        if (!res.ok) {
+          if (status) status.textContent = "opencode のセッション一覧を取得できませんでした (" + res.status + ")。再試行しています…";
+          return;
+        }
+        const data = await res.json();
+        const sessions = Array.isArray(data.sessions) ? data.sessions : [];
+        const key = JSON.stringify(sessions);
+        if (key === lastJSON) return;
+        lastJSON = key;
+        list.replaceChildren();
+        if (sessions.length === 0) {
+          if (status) status.textContent = "まだ opencode のセッションはありません。";
+          return;
+        }
+        if (status) status.textContent = "";
+        for (const s of sessions) {
+          const li = document.createElement("li");
+          li.className = "opencode-session" + (s.busy ? " busy" : "");
+          const main = document.createElement("div");
+          main.className = "opencode-session-main";
+          const title = document.createElement("span");
+          title.className = "opencode-session-title";
+          title.textContent = s.title || "無題のセッション";
+          main.appendChild(title);
+          if (s.directory) {
+            const dir = document.createElement("span");
+            dir.className = "opencode-session-dir";
+            dir.textContent = s.directory;
+            main.appendChild(dir);
+          }
+          li.appendChild(main);
+          const meta = document.createElement("span");
+          meta.className = "opencode-session-meta";
+          if (s.busy) {
+            const busy = document.createElement("span");
+            busy.className = "opencode-session-busy";
+            busy.setAttribute("role", "status");
+            const spinner = document.createElement("span");
+            spinner.className = "opencode-spinner";
+            spinner.setAttribute("aria-hidden", "true");
+            busy.append(spinner, document.createTextNode("実行中"));
+            meta.appendChild(busy);
+          }
+          if (s.updated_at) {
+            const time = document.createElement("time");
+            time.dateTime = s.updated_at;
+            time.textContent = formatDateTime(s.updated_at);
+            meta.appendChild(time);
+          }
+          li.appendChild(meta);
+          list.appendChild(li);
+        }
+      } catch (err) {
+        if (status) status.textContent = "opencode のセッション一覧を取得できませんでした (通信エラー)。再試行しています…";
+      }
+    }
+    load();
+    setInterval(load, 3000);
   }
 
   let remoteHistoryStarted = false;

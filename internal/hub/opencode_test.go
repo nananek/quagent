@@ -55,6 +55,14 @@ func startFakeOpenCodeUpstream(t *testing.T, sock string) *http.Server {
 			})
 			return
 		}
+		if r.URL.Path == "/api/session" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"data":[
+				{"id":"ses_busy","title":"実行中のセッション","location":{"directory":"/work/busy"},"time":{"created":1700000000000,"updated":1700000005000,"busy":1700000010000,"idle":1700000009000}},
+				{"id":"ses_idle","title":"待機中のセッション","location":{"directory":"/work/idle"},"time":{"created":1700000000000,"updated":1700000004000,"busy":1700000002000,"idle":1700000003000}}
+			]}`)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html")
 		w.Header().Set("Content-Security-Policy", "custom-csp")
 		_, _ = io.WriteString(w, "<html>"+r.URL.Path+"</html>")
@@ -318,15 +326,19 @@ func TestOpenCodeSessionPageAndRegister(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("session detail = %d %s", code, body)
 	}
-	ocHref := "/opencode/r1/" + sess.opencodeToken + "/"
+	ocHref := "http://127.0.0.1:10000/opencode/r1/"
 	for _, want := range []string{
 		`id="terminal-open" href="/session/r1"`,
-		`id="opencode-open" href="` + ocHref + `"`,
-		`id="opencode-link" href="` + ocHref + `"`,
+		`class="toolbar-link" id="opencode-link" href="` + ocHref + `"`,
+		`id="opencode-sessions"`,
+		`id="opencode-sessions-status"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("session detail に %q が無い: %s", want, body)
 		}
+	}
+	if strings.Contains(body, `id="opencode-open"`) {
+		t.Error("ツールバーに重複する OpenCode リンク (opencode-open) が残っている")
 	}
 	for _, unwanted := range []string{`id="terminal"`, `/assets/xterm.js`} {
 		if strings.Contains(body, unwanted) {
@@ -373,5 +385,197 @@ func TestOpenCodeSessionPageAndRegister(t *testing.T) {
 		OpenCode: "/etc/passwd", Version: ProtocolVersion,
 	}, 2*time.Second); err == nil {
 		t.Error("run の外の OpenCode パスを登録できてしまった")
+	}
+}
+
+func TestOpenCodeOriginHandlerProxyAndAuth(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	sock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	startFakeOpenCodeUpstream(t, sock)
+	s := newTestServer()
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess.OpenCode = sock
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	ots := httptest.NewServer(s.openCodeRoutes())
+	defer ots.Close()
+	s.lnMu.Lock()
+	s.openCodeBaseURL = ots.URL
+	s.lnMu.Unlock()
+	opTok, err := s.newLoginToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessTok, _ := sess.Exchange(sess.secret)
+
+	// 未認証は 401。
+	resp, err := http.Get(ots.URL + "/opencode/r1/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("未認証 = %d, want 401", resp.StatusCode)
+	}
+
+	// 通常のオリジンで CSP sandbox を付けずに上流の CSP を通す。
+	resp, err = http.DefaultClient.Do(mustReq(t, http.MethodGet, ots.URL+"/opencode/r1/", opTok, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || string(body) != "<html>/</html>" {
+		t.Fatalf("root = %d %q", resp.StatusCode, body)
+	}
+	if csp := resp.Header.Get("Content-Security-Policy"); csp != "custom-csp" {
+		t.Errorf("CSP = %q, want 上流の custom-csp (sandbox を強制しない)", csp)
+	}
+
+	// Cookie 認証で API を中継し、Cookie/Authorization/Referer を漏らさない。
+	req := mustReq(t, http.MethodGet, ots.URL+"/opencode/r1/api/echo?a=1", sessTok, "")
+	req.Header.Set("Origin", ots.URL)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("api = %d %s", resp.StatusCode, body)
+	}
+	var got map[string]string
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["path"] != "/api/echo" || got["cookie"] != "" || got["auth"] != "" || got["referer"] != "" {
+		t.Errorf("upstream 転送内容 = %v", got)
+	}
+	if ck := resp.Header.Get("Set-Cookie"); ck != "" {
+		t.Errorf("Set-Cookie が透過された: %q", ck)
+	}
+
+	// 別 Origin からの要求は拒否。
+	req = mustReq(t, http.MethodGet, ots.URL+"/opencode/r1/api/echo", opTok, "")
+	req.Header.Set("Origin", "http://evil.example")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("不正 Origin = %d, want 403", resp.StatusCode)
+	}
+}
+
+func mustReq(t *testing.T, method, rawURL, tok, origin string) *http.Request {
+	t.Helper()
+	req, err := http.NewRequest(method, rawURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok != "" {
+		req.AddCookie(&http.Cookie{Name: cookieName, Value: tok})
+	}
+	if origin != "" {
+		req.Header.Set("Origin", origin)
+	}
+	return req
+}
+
+func TestOpenCodeSessionsAPI(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	sock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	startFakeOpenCodeUpstream(t, sock)
+	s := newTestServer()
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess.OpenCode = sock
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	other := mustTestSession(t, "r2", "beta", "/repo/b", "opencode")
+	if err := s.reg.add(other); err != nil {
+		t.Fatal(err)
+	}
+	opTok, err := s.newLoginToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+
+	code, body, _ := getWithCookie(t, http.MethodGet, ts.URL+"/api/sessions/r1/opencode", opTok)
+	if code != http.StatusOK {
+		t.Fatalf("opencode セッション一覧 API = %d: %s", code, body)
+	}
+	var doc struct {
+		Sessions []openCodeSessionSummary `json:"sessions"`
+	}
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Sessions) != 2 {
+		t.Fatalf("sessions = %d, want 2: %s", len(doc.Sessions), body)
+	}
+	if got := doc.Sessions[0]; got.ID != "ses_busy" || got.Title != "実行中のセッション" ||
+		got.Directory != "/work/busy" || !got.Busy || got.UpdatedAt != "2023-11-14T22:13:25Z" {
+		t.Errorf("busy セッション = %+v", got)
+	}
+	if got := doc.Sessions[1]; got.ID != "ses_idle" || got.Busy || got.UpdatedAt != "2023-11-14T22:13:24Z" {
+		t.Errorf("idle セッション = %+v", got)
+	}
+
+	if code, _, _ := getWithCookie(t, http.MethodGet, ts.URL+"/api/sessions/r1/opencode", ""); code != http.StatusUnauthorized {
+		t.Errorf("未認証 = %d, want 401", code)
+	}
+	if code, _, _ := getWithCookie(t, http.MethodGet, ts.URL+"/api/sessions/r2/opencode", opTok); code != http.StatusNotFound {
+		t.Errorf("OpenCode の無いセッション = %d, want 404", code)
+	}
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/sessions/r1/opencode", nil)
+	req.AddCookie(&http.Cookie{Name: cookieName, Value: opTok})
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Errorf("POST /api/sessions/r1/opencode = %d, want 405", resp.StatusCode)
+	}
+}
+
+func TestOpenCodeSessionDetailTabsDefaultToOpenCode(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s := newTestServer()
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess.OpenCode = paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	sess.Remote = true
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	opTok, err := s.newLoginToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	code, body, _ := getWithCookie(t, http.MethodGet, ts.URL+"/sessions/r1", opTok)
+	if code != http.StatusOK {
+		t.Fatalf("session detail = %d: %s", code, body)
+	}
+	for _, want := range []string{
+		`id="detail-tabs"`,
+		`id="tab-opencode" role="tab" aria-controls="opencode-section" aria-selected="true"`,
+		`id="tab-history" role="tab" aria-controls="history-card" aria-selected="false"`,
+		`id="opencode-section" role="tabpanel" aria-labelledby="tab-opencode"`,
+		`id="history-card" role="tabpanel" aria-labelledby="tab-history" hidden`,
+		`id="approvals"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("session detail に %q が無い: %s", want, body)
+		}
+	}
+	if strings.Contains(body, `id="opencode-open"`) {
+		t.Error("ツールバーに重複する OpenCode リンクが残っている")
 	}
 }
