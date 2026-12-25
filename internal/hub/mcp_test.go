@@ -263,9 +263,11 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 		t.Fatalf("tools/list が失敗した: %v", err)
 	}
 	want := []string{
+		"create_opencode_session", "delete_opencode_session",
 		"get_opencode_messages", "get_opencode_state", "get_resources", "get_session", "get_startup_log",
-		"launch_run", "list_agents", "list_external_tools", "list_opencode_sessions", "list_opencode_skills",
-		"list_sessions", "terminate_session", "wait_approval", "wait_startup",
+		"interrupt_opencode_session", "launch_run", "list_agents", "list_external_tools",
+		"list_opencode_sessions", "list_opencode_skills", "list_sessions", "prompt_opencode_session",
+		"terminate_session", "wait_approval", "wait_startup",
 	}
 	got := make([]string, 0, len(toolsRes.Tools))
 	byName := map[string]*mcp.Tool{}
@@ -303,6 +305,19 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 		}
 		if tool.Annotations.ReadOnlyHint {
 			t.Error("terminate_session が readOnlyHint になっている")
+		}
+	}
+	if tool := byName["delete_opencode_session"]; tool != nil {
+		if tool.Annotations == nil || tool.Annotations.DestructiveHint == nil || !*tool.Annotations.DestructiveHint {
+			t.Errorf("delete_opencode_session に destructiveHint が無い: %+v", tool.Annotations)
+		}
+		if tool.Annotations.ReadOnlyHint {
+			t.Error("delete_opencode_session が readOnlyHint になっている")
+		}
+	}
+	for _, name := range []string{"create_opencode_session", "prompt_opencode_session", "interrupt_opencode_session"} {
+		if tool := byName[name]; tool != nil && tool.Annotations != nil && tool.Annotations.ReadOnlyHint {
+			t.Errorf("%s が readOnlyHint になっている: %+v", name, tool.Annotations)
 		}
 	}
 	if tool := byName["launch_run"]; tool != nil {
@@ -529,6 +544,84 @@ func TestMCPOpenCodeReadTools(t *testing.T) {
 		{"messages の session なし", "get_opencode_messages", map[string]any{"session_id": "r1", "session": " "}},
 		{"messages の負の limit", "get_opencode_messages", map[string]any{"session_id": "r1", "session": "ses_busy", "limit": -1}},
 		{"messages の未知 before", "get_opencode_messages", map[string]any{"session_id": "r1", "session": "ses_busy", "before": "msg_nope"}},
+	} {
+		if res := callMCPTool(t, session, tc.tool, tc.args); !res.IsError {
+			t.Errorf("%s: エラーにならなかった: %#v", tc.name, res.StructuredContent)
+		}
+	}
+}
+
+// TestMCPOpenCodeWriteTools は opencode の書き込み系ツールが unix socket 越しに
+// セッションの作成・プロンプト送信・中断・削除を行い、入力を検証することを確かめる。
+func TestMCPOpenCodeWriteTools(t *testing.T) {
+	s, token := mcpTestServer(t)
+	sock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	startFakeOpenCodeUpstream(t, sock)
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess.OpenCode = sock
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	noOpenCode := mustTestSession(t, "r2", "beta", "/repo/b", "opencode")
+	if err := s.reg.add(noOpenCode); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	created := mcpStructured(t, callMCPTool(t, session, "create_opencode_session", map[string]any{
+		"session_id": "r1", "title": "新しいセッション",
+	}))
+	if created["id"] != "ses_new" {
+		t.Errorf("create_opencode_session = %v", created)
+	}
+
+	prompted := mcpStructured(t, callMCPTool(t, session, "prompt_opencode_session", map[string]any{
+		"session_id": "r1", "session": "ses_busy", "text": "こんにちは",
+		"skills": []map[string]any{{"id": "skill-demo"}},
+	}))
+	if prompted["message_id"] != "msg_new" {
+		t.Errorf("prompt_opencode_session = %v", prompted)
+	}
+
+	interrupted := mcpStructured(t, callMCPTool(t, session, "interrupt_opencode_session", map[string]any{
+		"session_id": "r1", "session": "ses_busy",
+	}))
+	if interrupted["interrupted"] != true {
+		t.Errorf("interrupt_opencode_session = %v", interrupted)
+	}
+
+	deleted := mcpStructured(t, callMCPTool(t, session, "delete_opencode_session", map[string]any{
+		"session_id": "r1", "session": "ses_busy",
+	}))
+	if deleted["deleted"] != true {
+		t.Errorf("delete_opencode_session = %v", deleted)
+	}
+
+	for _, tc := range []struct {
+		name string
+		tool string
+		args map[string]any
+	}{
+		{"create の未知セッション", "create_opencode_session", map[string]any{"session_id": "nope", "title": "x"}},
+		{"prompt の未知セッション", "prompt_opencode_session", map[string]any{"session_id": "nope", "session": "ses_busy", "text": "x"}},
+		{"interrupt の未知セッション", "interrupt_opencode_session", map[string]any{"session_id": "nope", "session": "ses_busy"}},
+		{"delete の未知セッション", "delete_opencode_session", map[string]any{"session_id": "nope", "session": "ses_busy"}},
+		{"create の OpenCode 無し", "create_opencode_session", map[string]any{"session_id": "r2", "title": "x"}},
+		{"prompt の OpenCode 無し", "prompt_opencode_session", map[string]any{"session_id": "r2", "session": "ses_busy", "text": "x"}},
+		{"interrupt の OpenCode 無し", "interrupt_opencode_session", map[string]any{"session_id": "r2", "session": "ses_busy"}},
+		{"delete の OpenCode 無し", "delete_opencode_session", map[string]any{"session_id": "r2", "session": "ses_busy"}},
+		{"prompt の session なし", "prompt_opencode_session", map[string]any{"session_id": "r1", "session": " ", "text": "x"}},
+		{"interrupt の session なし", "interrupt_opencode_session", map[string]any{"session_id": "r1", "session": " "}},
+		{"delete の session なし", "delete_opencode_session", map[string]any{"session_id": "r1", "session": " "}},
+		{"prompt の未知 opencode セッション", "prompt_opencode_session", map[string]any{"session_id": "r1", "session": "ses_unknown", "text": "x"}},
+		{"interrupt の未知 opencode セッション", "interrupt_opencode_session", map[string]any{"session_id": "r1", "session": "ses_unknown"}},
+		{"delete の未知 opencode セッション", "delete_opencode_session", map[string]any{"session_id": "r1", "session": "ses_unknown"}},
+		{"prompt の空 text", "prompt_opencode_session", map[string]any{"session_id": "r1", "session": "ses_busy", "text": ""}},
+		{"prompt の空白だけの text", "prompt_opencode_session", map[string]any{"session_id": "r1", "session": "ses_busy", "text": "  \n\t "}},
+		{"prompt の長すぎる text", "prompt_opencode_session", map[string]any{"session_id": "r1", "session": "ses_busy", "text": strings.Repeat("あ", openCodePromptTextMaxRunes+1)}},
+		{"prompt の空 skill id", "prompt_opencode_session", map[string]any{"session_id": "r1", "session": "ses_busy", "text": "x", "skills": []map[string]any{{"id": " "}}}},
 	} {
 		if res := callMCPTool(t, session, tc.tool, tc.args); !res.IsError {
 			t.Errorf("%s: エラーにならなかった: %#v", tc.name, res.StructuredContent)

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // openCodeContextKey は ReverseProxy の Rewrite / DialContext へ中継先を運ぶ。
@@ -501,6 +502,7 @@ const (
 	openCodeSkillNameMaxRunes     = 200
 	openCodeSkillDescriptionRunes = 1000
 	openCodeSkillsLimit           = 200
+	openCodePromptTextMaxRunes    = 32000
 )
 
 type openCodeSessionSummary struct {
@@ -543,6 +545,10 @@ type openCodeSkillSummary struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
+}
+
+type openCodePromptSkill struct {
+	ID string `json:"id" jsonschema:"Skill ID (from list_opencode_skills)"`
 }
 
 func truncateRunes(v string, max int) string {
@@ -948,4 +954,151 @@ func (s *Server) fetchOpenCodeSkills(ctx context.Context, sess *Session) ([]open
 		})
 	}
 	return out, nil
+}
+
+func openCodeSessionHTTPError(err error, sessionID, action string) error {
+	var apiErr *openCodeAPIError
+	if errors.As(err, &apiErr) && apiErr.status == http.StatusNotFound {
+		return fmt.Errorf("opencode セッションが見つからない: %s", sessionID)
+	}
+	return fmt.Errorf("%s: %w", action, err)
+}
+
+// createOpenCodeSession は POST /api/session で新しいセッションを作り、その ID を返す。
+func (s *Server) createOpenCodeSession(ctx context.Context, sess *Session, title, directory string) (string, error) {
+	title = strings.TrimSpace(title)
+	directory = strings.TrimSpace(directory)
+	if directory == "" {
+		directory = openCodeWorkDirectory
+	}
+	payload := struct {
+		Title    string `json:"title,omitempty"`
+		Location struct {
+			Directory string `json:"directory"`
+		} `json:"location"`
+	}{Title: title}
+	payload.Location.Directory = directory
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	resp, err := s.openCodeRequest(ctx, sess, openCodeAPIRequest{
+		method: http.MethodPost,
+		path:   "/api/session",
+		body:   body,
+	})
+	if err != nil {
+		return "", fmt.Errorf("opencode のセッションを作成できない: %w", err)
+	}
+	var doc struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(resp, &doc); err != nil {
+		return "", fmt.Errorf("opencode のセッション作成結果を解釈できない: %w", err)
+	}
+	id := strings.TrimSpace(doc.Data.ID)
+	if id == "" {
+		return "", errors.New("opencode のセッション作成結果に id が無い")
+	}
+	return id, nil
+}
+
+func cleanOpenCodePromptText(text string) (string, error) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return "", errors.New("text を指定してください")
+	}
+	if utf8.RuneCountInString(text) > openCodePromptTextMaxRunes {
+		return "", fmt.Errorf("text は %d 文字までです", openCodePromptTextMaxRunes)
+	}
+	return text, nil
+}
+
+func cleanOpenCodePromptSkills(skills []openCodePromptSkill) ([]openCodePromptSkill, error) {
+	if len(skills) == 0 {
+		return nil, nil
+	}
+	out := make([]openCodePromptSkill, 0, len(skills))
+	for _, skill := range skills {
+		id := strings.TrimSpace(skill.ID)
+		if id == "" {
+			return nil, errors.New("skills の id を指定してください")
+		}
+		out = append(out, openCodePromptSkill{ID: id})
+	}
+	return out, nil
+}
+
+// promptOpenCodeSession は POST /api/session/<session>/prompt でメッセージを送り、
+// 受け付けられたメッセージの ID を返す。
+func (s *Server) promptOpenCodeSession(ctx context.Context, sess *Session, sessionID, text string, skills []openCodePromptSkill) (string, error) {
+	text, err := cleanOpenCodePromptText(text)
+	if err != nil {
+		return "", err
+	}
+	skills, err = cleanOpenCodePromptSkills(skills)
+	if err != nil {
+		return "", err
+	}
+	payload := struct {
+		Text   string                `json:"text"`
+		Skills []openCodePromptSkill `json:"skills,omitempty"`
+	}{Text: text, Skills: skills}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	resp, err := s.openCodeRequest(ctx, sess, openCodeAPIRequest{
+		method: http.MethodPost,
+		path:   openCodeSessionPath(sessionID, "/prompt"),
+		body:   body,
+	})
+	if err != nil {
+		return "", openCodeSessionHTTPError(err, sessionID, "opencode にプロンプトを送れない")
+	}
+	var doc struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(resp, &doc); err != nil {
+		return "", fmt.Errorf("opencode のプロンプト応答を解釈できない: %w", err)
+	}
+	id := strings.TrimSpace(doc.Data.ID)
+	if id == "" {
+		return "", errors.New("opencode のプロンプト応答に id が無い")
+	}
+	return id, nil
+}
+
+// interruptOpenCodeSession は POST /api/session/<session>/interrupt を送り、
+// 実行中のエージェントを中断できたかを返す。
+func (s *Server) interruptOpenCodeSession(ctx context.Context, sess *Session, sessionID string) (bool, error) {
+	resp, err := s.openCodeRequest(ctx, sess, openCodeAPIRequest{
+		method: http.MethodPost,
+		path:   openCodeSessionPath(sessionID, "/interrupt"),
+	})
+	if err != nil {
+		return false, openCodeSessionHTTPError(err, sessionID, "opencode のセッションを中断できない")
+	}
+	var doc struct {
+		Interrupted bool `json:"interrupted"`
+	}
+	if err := json.Unmarshal(resp, &doc); err != nil {
+		return false, fmt.Errorf("opencode の中断応答を解釈できない: %w", err)
+	}
+	return doc.Interrupted, nil
+}
+
+// deleteOpenCodeSession は DELETE /api/session/<session> でセッションを削除する。
+func (s *Server) deleteOpenCodeSession(ctx context.Context, sess *Session, sessionID string) error {
+	if _, err := s.openCodeRequest(ctx, sess, openCodeAPIRequest{
+		method: http.MethodDelete,
+		path:   openCodeSessionPath(sessionID, ""),
+	}); err != nil {
+		return openCodeSessionHTTPError(err, sessionID, "opencode のセッションを削除できない")
+	}
+	return nil
 }

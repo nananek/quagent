@@ -60,6 +60,23 @@ func startFakeOpenCodeUpstream(t *testing.T, sock string) *http.Server {
 		}
 		if r.URL.Path == "/api/session" {
 			w.Header().Set("Content-Type", "application/json")
+			if r.Method == http.MethodPost {
+				var body struct {
+					Title    string `json:"title"`
+					Location struct {
+						Directory string `json:"directory"`
+					} `json:"location"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": map[string]any{
+						"id":       "ses_new",
+						"title":    body.Title,
+						"location": map[string]string{"directory": body.Location.Directory},
+					},
+				})
+				return
+			}
 			_, _ = io.WriteString(w, `{"data":[
 				{"id":"ses_busy","title":"実行中のセッション","location":{"directory":"/work/busy"},"time":{"created":1700000000000,"updated":1700000005000,"busy":1700000010000,"idle":1700000009000}},
 				{"id":"ses_idle","title":"待機中のセッション","location":{"directory":"/work/idle"},"time":{"created":1700000000000,"updated":1700000004000,"busy":1700000002000,"idle":1700000003000}}
@@ -78,6 +95,28 @@ func startFakeOpenCodeUpstream(t *testing.T, sock string) *http.Server {
 				{"id":"skill-long","name":"Long","description":"`+strings.Repeat("長", 1200)+`","path":"skill://long/SKILL.md","content":"body"}
 			]}`)
 			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/session/") {
+			rest := strings.TrimPrefix(r.URL.Path, "/api/session/")
+			sid := rest
+			suffix := ""
+			if base, tail, ok := strings.Cut(rest, "/"); ok {
+				sid, suffix = base, "/"+tail
+			}
+			known := sid == "ses_busy" || sid == "ses_idle"
+			switch {
+			case known && suffix == "/prompt" && r.Method == http.MethodPost:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"data":{"id":"msg_new","sessionID":"`+sid+`","type":"user","delivery":"steer"}}`)
+				return
+			case known && suffix == "/interrupt" && r.Method == http.MethodPost:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"interrupted":true}`)
+				return
+			case known && suffix == "" && r.Method == http.MethodDelete:
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
 		}
 		if r.URL.Path == "/api/session/ses_busy" || r.URL.Path == "/api/session/ses_idle" {
 			id := r.URL.Path[len("/api/session/"):]
@@ -834,5 +873,180 @@ func TestOpenCodeOriginOperatorCookieCannotCrossSessions(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("capability 付き r2 = %d, want 200", resp.StatusCode)
+	}
+}
+
+// TestOpenCodeWriteRequests は作成・プロンプト送信・中断・削除が
+// opencode の HTTP API へ期待どおりのメソッド・パス・本文を送ることを確かめる。
+func TestOpenCodeWriteRequests(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "opencode.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type captured struct {
+		method, path, body, contentType string
+	}
+	gotCh := make(chan captured, 8)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		gotCh <- captured{
+			method: r.Method, path: r.URL.Path, body: string(body),
+			contentType: r.Header.Get("Content-Type"),
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/session":
+			_, _ = io.WriteString(w, `{"data":{"id":"ses_created"}}`)
+		case strings.HasSuffix(r.URL.Path, "/prompt"):
+			_, _ = io.WriteString(w, `{"data":{"id":"msg_created"}}`)
+		case strings.HasSuffix(r.URL.Path, "/interrupt"):
+			_, _ = io.WriteString(w, `{"interrupted":true}`)
+		case r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	s := newTestServer()
+	sess := &Session{ID: "r1", OpenCode: sock}
+	ctx := context.Background()
+
+	id, err := s.createOpenCodeSession(ctx, sess, " 新しいセッション ", "")
+	if err != nil {
+		t.Fatalf("createOpenCodeSession: %v", err)
+	}
+	if id != "ses_created" {
+		t.Errorf("作成したセッション ID = %q", id)
+	}
+	got := <-gotCh
+	if got.method != http.MethodPost || got.path != "/api/session" || got.contentType != "application/json" {
+		t.Errorf("作成要求 = %+v", got)
+	}
+	type createPayload struct {
+		Title    string `json:"title"`
+		Location struct {
+			Directory string `json:"directory"`
+		} `json:"location"`
+	}
+	var createBody createPayload
+	if err := json.Unmarshal([]byte(got.body), &createBody); err != nil {
+		t.Fatalf("作成本文を解釈できない: %q", got.body)
+	}
+	if createBody.Title != "新しいセッション" || createBody.Location.Directory != "/work" {
+		t.Errorf("作成本文 = %+v", createBody)
+	}
+
+	if _, err := s.createOpenCodeSession(ctx, sess, "", "/work/sub"); err != nil {
+		t.Fatalf("createOpenCodeSession (directory 指定): %v", err)
+	}
+	got = <-gotCh
+	createBody = createPayload{}
+	if err := json.Unmarshal([]byte(got.body), &createBody); err != nil {
+		t.Fatalf("作成本文を解釈できない: %q", got.body)
+	}
+	if createBody.Title != "" || createBody.Location.Directory != "/work/sub" {
+		t.Errorf("ディレクトリ指定の作成本文 = %q", got.body)
+	}
+
+	msgID, err := s.promptOpenCodeSession(ctx, sess, "ses_busy", "  こんにちは  ",
+		[]openCodePromptSkill{{ID: " skill-demo "}})
+	if err != nil {
+		t.Fatalf("promptOpenCodeSession: %v", err)
+	}
+	if msgID != "msg_created" {
+		t.Errorf("メッセージ ID = %q", msgID)
+	}
+	got = <-gotCh
+	if got.method != http.MethodPost || got.path != "/api/session/ses_busy/prompt" {
+		t.Errorf("プロンプト要求 = %+v", got)
+	}
+	var promptBody struct {
+		Text   string `json:"text"`
+		Skills []struct {
+			ID string `json:"id"`
+		} `json:"skills"`
+	}
+	if err := json.Unmarshal([]byte(got.body), &promptBody); err != nil {
+		t.Fatalf("プロンプト本文を解釈できない: %q", got.body)
+	}
+	if promptBody.Text != "こんにちは" || len(promptBody.Skills) != 1 || promptBody.Skills[0].ID != "skill-demo" {
+		t.Errorf("プロンプト本文 = %+v", promptBody)
+	}
+
+	if _, err := s.promptOpenCodeSession(ctx, sess, "ses_busy", "次", nil); err != nil {
+		t.Fatalf("promptOpenCodeSession (skills なし): %v", err)
+	}
+	got = <-gotCh
+	if strings.Contains(got.body, "skills") {
+		t.Errorf("skills 未指定の本文に skills が含まれている: %q", got.body)
+	}
+
+	interrupted, err := s.interruptOpenCodeSession(ctx, sess, "ses_busy")
+	if err != nil {
+		t.Fatalf("interruptOpenCodeSession: %v", err)
+	}
+	if !interrupted {
+		t.Error("interrupted = false, want true")
+	}
+	got = <-gotCh
+	if got.method != http.MethodPost || got.path != "/api/session/ses_busy/interrupt" {
+		t.Errorf("中断要求 = %+v", got)
+	}
+
+	if err := s.deleteOpenCodeSession(ctx, sess, "ses_busy"); err != nil {
+		t.Fatalf("deleteOpenCodeSession: %v", err)
+	}
+	got = <-gotCh
+	if got.method != http.MethodDelete || got.path != "/api/session/ses_busy" {
+		t.Errorf("削除要求 = %+v", got)
+	}
+}
+
+// TestOpenCodeWriteValidationAndErrors は書き込み系の入力検証と
+// 未知セッション (HTTP 404) のエラー変換を確かめる。
+func TestOpenCodeWriteValidationAndErrors(t *testing.T) {
+	s := newTestServer()
+	sess := &Session{ID: "r1", OpenCode: filepath.Join(t.TempDir(), "missing.sock")}
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name  string
+		text  string
+		skill []openCodePromptSkill
+	}{
+		{"空 text", "", nil},
+		{"空白だけの text", " \t\n ", nil},
+		{"長すぎる text", strings.Repeat("あ", openCodePromptTextMaxRunes+1), nil},
+		{"空の skill id", "hello", []openCodePromptSkill{{ID: " "}}},
+	} {
+		if _, err := s.promptOpenCodeSession(ctx, sess, "ses_busy", tc.text, tc.skill); err == nil {
+			t.Errorf("%s: エラーにならなかった", tc.name)
+		}
+	}
+
+	sock := filepath.Join(t.TempDir(), "notfound.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"_tag":"SessionNotFoundError"}`, http.StatusNotFound)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	sess.OpenCode = sock
+
+	if _, err := s.promptOpenCodeSession(ctx, sess, "ses_missing", "hello", nil); err == nil || !strings.Contains(err.Error(), "見つからない") {
+		t.Errorf("prompt の 404 = %v", err)
+	}
+	if _, err := s.interruptOpenCodeSession(ctx, sess, "ses_missing"); err == nil || !strings.Contains(err.Error(), "見つからない") {
+		t.Errorf("interrupt の 404 = %v", err)
+	}
+	if err := s.deleteOpenCodeSession(ctx, sess, "ses_missing"); err == nil || !strings.Contains(err.Error(), "見つからない") {
+		t.Errorf("delete の 404 = %v", err)
 	}
 }

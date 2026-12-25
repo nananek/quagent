@@ -159,6 +159,41 @@ type mcpOpenCodeMessagesIn struct {
 	Before    string `json:"before,omitempty" jsonschema:"Message ID to page older than (optional, from a previous get_opencode_messages result)."`
 }
 
+// mcpOpenCodeCreateIn は create_opencode_session の入力。
+type mcpOpenCodeCreateIn struct {
+	SessionID string `json:"session_id" jsonschema:"Hub session ID (from list_sessions)"`
+	Title     string `json:"title,omitempty" jsonschema:"Title for the new OpenCode session."`
+	Directory string `json:"directory,omitempty" jsonschema:"Working directory in the VM (optional, default /work)."`
+}
+
+// mcpOpenCodePromptIn は prompt_opencode_session の入力。
+type mcpOpenCodePromptIn struct {
+	SessionID string                `json:"session_id" jsonschema:"Hub session ID (from list_sessions)"`
+	Session   string                `json:"session" jsonschema:"OpenCode session ID (from list_opencode_sessions)"`
+	Text      string                `json:"text" jsonschema:"Prompt text to send to the OpenCode session."`
+	Skills    []openCodePromptSkill `json:"skills,omitempty" jsonschema:"Skills to attach by id (optional, from list_opencode_skills)."`
+}
+
+// mcpOpenCodeCreateOut は create_opencode_session の出力。
+type mcpOpenCodeCreateOut struct {
+	ID string `json:"id"`
+}
+
+// mcpOpenCodePromptOut は prompt_opencode_session の出力。
+type mcpOpenCodePromptOut struct {
+	MessageID string `json:"message_id"`
+}
+
+// mcpOpenCodeInterruptOut は interrupt_opencode_session の出力。
+type mcpOpenCodeInterruptOut struct {
+	Interrupted bool `json:"interrupted"`
+}
+
+// mcpOpenCodeDeleteOut は delete_opencode_session の出力。
+type mcpOpenCodeDeleteOut struct {
+	Deleted bool `json:"deleted"`
+}
+
 // mcpOpenCodeSessionsOut は list_opencode_sessions の出力。
 type mcpOpenCodeSessionsOut struct {
 	Sessions []openCodeSessionSummary `json:"sessions"`
@@ -496,6 +531,78 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 			return nil, mcpOpenCodeSkillsOut{}, err
 		}
 		return nil, mcpOpenCodeSkillsOut{Skills: skills}, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "create_opencode_session",
+		Description: "Create a new OpenCode session in one session's VM with the given title and directory (directory defaults to /work) and return its id. Unknown session ids and sessions without OpenCode are errors.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpOpenCodeCreateIn) (*mcp.CallToolResult, mcpOpenCodeCreateOut, error) {
+		sess, err := s.openCodeSessionForMCP(in.SessionID)
+		if err != nil {
+			return nil, mcpOpenCodeCreateOut{}, err
+		}
+		id, err := s.createOpenCodeSession(ctx, sess, in.Title, in.Directory)
+		if err != nil {
+			return nil, mcpOpenCodeCreateOut{}, err
+		}
+		return nil, mcpOpenCodeCreateOut{ID: id}, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "prompt_opencode_session",
+		Description: "Send a prompt to one OpenCode session in a session's VM and start the agent, returning message_id once queued. text must be non-empty and at most 32000 characters; skills optionally attaches skills by id. Unknown session ids, unknown OpenCode session ids and sessions without OpenCode are errors.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpOpenCodePromptIn) (*mcp.CallToolResult, mcpOpenCodePromptOut, error) {
+		sess, err := s.openCodeSessionForMCP(in.SessionID)
+		if err != nil {
+			return nil, mcpOpenCodePromptOut{}, err
+		}
+		sessionID, err := cleanOpenCodeMCPID(in.Session)
+		if err != nil {
+			return nil, mcpOpenCodePromptOut{}, err
+		}
+		messageID, err := s.promptOpenCodeSession(ctx, sess, sessionID, in.Text, in.Skills)
+		if err != nil {
+			return nil, mcpOpenCodePromptOut{}, err
+		}
+		return nil, mcpOpenCodePromptOut{MessageID: messageID}, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "interrupt_opencode_session",
+		Description: "Interrupt one OpenCode session's running agent in a session's VM. Returns whether an execution was interrupted. Unknown session ids, unknown OpenCode session ids and sessions without OpenCode are errors.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpOpenCodeSessionRefIn) (*mcp.CallToolResult, mcpOpenCodeInterruptOut, error) {
+		sess, err := s.openCodeSessionForMCP(in.SessionID)
+		if err != nil {
+			return nil, mcpOpenCodeInterruptOut{}, err
+		}
+		sessionID, err := cleanOpenCodeMCPID(in.Session)
+		if err != nil {
+			return nil, mcpOpenCodeInterruptOut{}, err
+		}
+		interrupted, err := s.interruptOpenCodeSession(ctx, sess, sessionID)
+		if err != nil {
+			return nil, mcpOpenCodeInterruptOut{}, err
+		}
+		return nil, mcpOpenCodeInterruptOut{Interrupted: interrupted}, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "delete_opencode_session",
+		Description: "Delete one OpenCode session and its child sessions in a session's VM. Unknown session ids, unknown OpenCode session ids and sessions without OpenCode are errors.",
+		Annotations: destructive,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpOpenCodeSessionRefIn) (*mcp.CallToolResult, mcpOpenCodeDeleteOut, error) {
+		sess, err := s.openCodeSessionForMCP(in.SessionID)
+		if err != nil {
+			return nil, mcpOpenCodeDeleteOut{}, err
+		}
+		sessionID, err := cleanOpenCodeMCPID(in.Session)
+		if err != nil {
+			return nil, mcpOpenCodeDeleteOut{}, err
+		}
+		if err := s.deleteOpenCodeSession(ctx, sess, sessionID); err != nil {
+			return nil, mcpOpenCodeDeleteOut{}, err
+		}
+		return nil, mcpOpenCodeDeleteOut{Deleted: true}, nil
 	})
 
 	return srv
