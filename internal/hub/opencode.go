@@ -1,10 +1,12 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -485,7 +487,21 @@ func (s *Server) handleOpenCodeOrigin(w http.ResponseWriter, r *http.Request) {
 	proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 
-const openCodeSessionsLimit = 50
+const (
+	openCodeSessionsLimit         = 50
+	openCodeRequestTimeout        = 3 * time.Second
+	openCodeResponseLimit         = 4 << 20
+	openCodeWorkDirectory         = "/work"
+	openCodeMessagesDefaultLimit  = 20
+	openCodeMessagesMaxLimit      = 50
+	openCodeMessagesMaxPages      = 20
+	openCodeMessageTextMaxRunes   = 1000
+	openCodeToolNameMaxRunes      = 100
+	openCodeSkillIDMaxRunes       = 200
+	openCodeSkillNameMaxRunes     = 200
+	openCodeSkillDescriptionRunes = 1000
+	openCodeSkillsLimit           = 200
+)
 
 type openCodeSessionSummary struct {
 	ID        string `json:"id"`
@@ -493,6 +509,40 @@ type openCodeSessionSummary struct {
 	Directory string `json:"directory,omitempty"`
 	UpdatedAt string `json:"updated_at,omitempty"`
 	Busy      bool   `json:"busy"`
+}
+
+type openCodeTokenCache struct {
+	Read  int64 `json:"read"`
+	Write int64 `json:"write"`
+}
+
+type openCodeTokenUsage struct {
+	Input     int64              `json:"input"`
+	Output    int64              `json:"output"`
+	Reasoning int64              `json:"reasoning"`
+	Cache     openCodeTokenCache `json:"cache"`
+}
+
+type openCodeState struct {
+	Busy    bool               `json:"busy"`
+	Idle    string             `json:"idle"`
+	Outcome string             `json:"outcome"`
+	Updated string             `json:"updated"`
+	Tokens  openCodeTokenUsage `json:"tokens"`
+}
+
+type openCodeMessageSummary struct {
+	ID    string   `json:"id"`
+	Type  string   `json:"type"`
+	Time  string   `json:"time"`
+	Text  string   `json:"text"`
+	Tools []string `json:"tools"`
+}
+
+type openCodeSkillSummary struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
 }
 
 func truncateRunes(v string, max int) string {
@@ -503,20 +553,41 @@ func truncateRunes(v string, max int) string {
 	return string(r[:max]) + "…"
 }
 
-// fetchOpenCodeSessions は hub がセッションの opencode unix socket へ代理で
-// GET /api/session を送り、セッション一覧を画面表示用に要約して返す。VM の
-// 応答は件数・本文サイズ・表示文字列の長さを制限する。
-func (s *Server) fetchOpenCodeSessions(ctx context.Context, sess *Session) ([]openCodeSessionSummary, error) {
+func openCodeTimeString(ms int64) string {
+	if ms <= 0 {
+		return ""
+	}
+	return time.UnixMilli(ms).UTC().Format(time.RFC3339)
+}
+
+type openCodeAPIRequest struct {
+	method  string
+	path    string
+	query   url.Values
+	body    []byte
+	headers map[string]string
+}
+
+type openCodeAPIError struct {
+	status int
+}
+
+func (e *openCodeAPIError) Error() string {
+	return fmt.Sprintf("HTTP %d", e.status)
+}
+
+// openCodeRequest はセッションの opencode unix socket へ任意の HTTP 要求を送り、
+// 2xx の応答本文を返す。タイムアウトと応答サイズは一覧取得と同じ上限に揃える。
+func (s *Server) openCodeRequest(ctx context.Context, sess *Session, call openCodeAPIRequest) ([]byte, error) {
 	if sess == nil || sess.OpenCode == "" {
 		return nil, fmt.Errorf("opencode socket が無い")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	method := call.method
+	if method == "" {
+		method = http.MethodGet
+	}
+	ctx, cancel := context.WithTimeout(ctx, openCodeRequestTimeout)
 	defer cancel()
-	q := url.Values{}
-	q.Set("parentID", "null")
-	q.Set("archived", "false")
-	q.Set("order", "desc")
-	q.Set("limit", strconv.Itoa(openCodeSessionsLimit))
 	sum := sha256.Sum256([]byte(sess.ID))
 	target := openCodeTarget{
 		sock:   sess.OpenCode,
@@ -524,19 +595,66 @@ func (s *Server) fetchOpenCodeSessions(ctx context.Context, sess *Session) ([]op
 		host:   "opencode-" + hex.EncodeToString(sum[:8]) + ".invalid",
 	}
 	reqCtx := context.WithValue(ctx, openCodeContextKey{}, target)
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet,
-		"http://"+target.host+"/api/session?"+q.Encode(), nil)
+	rawURL := "http://" + target.host + call.path
+	if len(call.query) > 0 {
+		rawURL += "?" + call.query.Encode()
+	}
+	var body io.Reader
+	if call.body != nil {
+		body = bytes.NewReader(call.body)
+	}
+	req, err := http.NewRequestWithContext(reqCtx, method, rawURL, body)
 	if err != nil {
 		return nil, err
+	}
+	for key, value := range call.headers {
+		req.Header.Set(key, value)
+	}
+	if call.body != nil && req.Header.Get("Content-Type") == "" {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := s.openCodeTransport.RoundTrip(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
-		return nil, fmt.Errorf("opencode のセッション一覧が HTTP %d を返した", resp.StatusCode)
+		return nil, &openCodeAPIError{status: resp.StatusCode}
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, openCodeResponseLimit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > openCodeResponseLimit {
+		return nil, fmt.Errorf("opencode の応答が大きすぎる")
+	}
+	return data, nil
+}
+
+func openCodeSessionPath(sessionID, suffix string) string {
+	return "/api/session/" + url.PathEscape(sessionID) + suffix
+}
+
+// fetchOpenCodeSessions は hub がセッションの opencode unix socket へ代理で
+// GET /api/session を送り、セッション一覧を画面表示用に要約して返す。VM の
+// 応答は件数・本文サイズ・表示文字列の長さを制限する。
+func (s *Server) fetchOpenCodeSessions(ctx context.Context, sess *Session) ([]openCodeSessionSummary, error) {
+	if sess == nil || sess.OpenCode == "" {
+		return nil, fmt.Errorf("opencode socket が無い")
+	}
+	q := url.Values{}
+	q.Set("parentID", "null")
+	q.Set("archived", "false")
+	q.Set("order", "desc")
+	q.Set("limit", strconv.Itoa(openCodeSessionsLimit))
+	body, err := s.openCodeRequest(ctx, sess, openCodeAPIRequest{
+		method: http.MethodGet,
+		path:   "/api/session",
+		query:  q,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("opencode のセッション一覧を取得できない: %w", err)
 	}
 	var doc struct {
 		Data []struct {
@@ -552,21 +670,281 @@ func (s *Server) fetchOpenCodeSessions(ctx context.Context, sess *Session) ([]op
 			} `json:"time"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&doc); err != nil {
+	if err := json.Unmarshal(body, &doc); err != nil {
 		return nil, fmt.Errorf("opencode のセッション一覧を解釈できない: %w", err)
 	}
 	out := make([]openCodeSessionSummary, 0, len(doc.Data))
 	for _, item := range doc.Data {
-		updated := ""
-		if item.Time.Updated > 0 {
-			updated = time.UnixMilli(item.Time.Updated).UTC().Format(time.RFC3339)
-		}
 		out = append(out, openCodeSessionSummary{
-			ID:        item.ID,
+			ID:        truncateRunes(item.ID, 200),
 			Title:     truncateRunes(item.Title, 200),
 			Directory: truncateRunes(item.Location.Directory, 300),
-			UpdatedAt: updated,
+			UpdatedAt: openCodeTimeString(item.Time.Updated),
 			Busy:      item.Time.Busy > item.Time.Idle,
+		})
+	}
+	return out, nil
+}
+
+// fetchOpenCodeState は GET /api/session/<session> から実行中かどうか、
+// 最終 idle/更新時刻・結果・トークン使用量を取り出す。
+func (s *Server) fetchOpenCodeState(ctx context.Context, sess *Session, sessionID string) (openCodeState, error) {
+	body, err := s.openCodeRequest(ctx, sess, openCodeAPIRequest{
+		method: http.MethodGet,
+		path:   openCodeSessionPath(sessionID, ""),
+	})
+	if err != nil {
+		var apiErr *openCodeAPIError
+		if errors.As(err, &apiErr) && apiErr.status == http.StatusNotFound {
+			return openCodeState{}, fmt.Errorf("opencode セッションが見つからない: %s", sessionID)
+		}
+		return openCodeState{}, fmt.Errorf("opencode のセッション状態を取得できない: %w", err)
+	}
+	var doc struct {
+		Data struct {
+			Tokens  openCodeTokenUsage `json:"tokens"`
+			Outcome string             `json:"outcome"`
+			Time    struct {
+				Updated int64 `json:"updated"`
+				Busy    int64 `json:"busy"`
+				Idle    int64 `json:"idle"`
+			} `json:"time"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return openCodeState{}, fmt.Errorf("opencode のセッション状態を解釈できない: %w", err)
+	}
+	item := doc.Data
+	return openCodeState{
+		Busy:    item.Time.Busy > item.Time.Idle,
+		Idle:    openCodeTimeString(item.Time.Idle),
+		Outcome: truncateRunes(item.Outcome, 100),
+		Updated: openCodeTimeString(item.Time.Updated),
+		Tokens:  item.Tokens,
+	}, nil
+}
+
+type openCodeRawMessage struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	Time struct {
+		Created int64 `json:"created"`
+	} `json:"time"`
+	Text    string `json:"text"`
+	Command string `json:"command"`
+	Output  *struct {
+		Output string `json:"output"`
+	} `json:"output"`
+	Content []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+		Name string `json:"name"`
+	} `json:"content"`
+	Summary string `json:"summary"`
+	Outcome string `json:"outcome"`
+	Name    string `json:"name"`
+	Error   *struct {
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+type openCodeMessagesPage struct {
+	Data   []openCodeRawMessage `json:"data"`
+	Cursor struct {
+		Previous string `json:"previous"`
+		Next     string `json:"next"`
+	} `json:"cursor"`
+}
+
+func summarizeOpenCodeMessage(m openCodeRawMessage) openCodeMessageSummary {
+	tools := []string{}
+	text := ""
+	switch m.Type {
+	case "assistant":
+		parts := []string{}
+		for _, part := range m.Content {
+			switch part.Type {
+			case "text":
+				if strings.TrimSpace(part.Text) != "" {
+					parts = append(parts, part.Text)
+				}
+			case "tool":
+				if name := truncateRunes(part.Name, openCodeToolNameMaxRunes); name != "" {
+					tools = append(tools, name)
+				}
+			}
+		}
+		text = strings.Join(parts, "\n")
+	case "shell":
+		text = m.Command
+		if text == "" && m.Output != nil {
+			text = m.Output.Output
+		}
+	case "compaction":
+		text = m.Summary
+		if m.Error != nil && strings.TrimSpace(text) == "" {
+			text = m.Error.Message
+		}
+	case "idle":
+		text = m.Outcome
+		if text == "" && m.Error != nil {
+			text = m.Error.Message
+		}
+	case "skill":
+		text = m.Text
+		if text == "" {
+			text = m.Name
+		}
+	default:
+		text = m.Text
+	}
+	return openCodeMessageSummary{
+		ID:    truncateRunes(m.ID, 200),
+		Type:  truncateRunes(m.Type, 100),
+		Time:  openCodeTimeString(m.Time.Created),
+		Text:  truncateRunes(text, openCodeMessageTextMaxRunes),
+		Tools: tools,
+	}
+}
+
+func summarizeOpenCodeMessages(items []openCodeRawMessage, limit int) []openCodeMessageSummary {
+	out := make([]openCodeMessageSummary, 0, len(items))
+	for _, item := range items {
+		if len(out) >= limit {
+			break
+		}
+		out = append(out, summarizeOpenCodeMessage(item))
+	}
+	return out
+}
+
+func (s *Server) fetchOpenCodeMessagePage(ctx context.Context, sess *Session, sessionID string, q url.Values) (openCodeMessagesPage, error) {
+	body, err := s.openCodeRequest(ctx, sess, openCodeAPIRequest{
+		method: http.MethodGet,
+		path:   openCodeSessionPath(sessionID, "/message"),
+		query:  q,
+	})
+	if err != nil {
+		var apiErr *openCodeAPIError
+		if errors.As(err, &apiErr) && apiErr.status == http.StatusNotFound {
+			return openCodeMessagesPage{}, fmt.Errorf("opencode セッションが見つからない: %s", sessionID)
+		}
+		return openCodeMessagesPage{}, fmt.Errorf("opencode のメッセージ一覧を取得できない: %w", err)
+	}
+	var page openCodeMessagesPage
+	if err := json.Unmarshal(body, &page); err != nil {
+		return openCodeMessagesPage{}, fmt.Errorf("opencode のメッセージ一覧を解釈できない: %w", err)
+	}
+	return page, nil
+}
+
+// fetchOpenCodeMessages は GET /api/session/<session>/message から新しい順の
+// 要約を返す。before にはメッセージ ID を渡し、それより古いメッセージだけを
+// 返す。limit は既定 20 件、上限 50 件に収める。
+func (s *Server) fetchOpenCodeMessages(ctx context.Context, sess *Session, sessionID string, limit int, before string) ([]openCodeMessageSummary, error) {
+	if limit < 0 {
+		return nil, fmt.Errorf("limit の値が不正")
+	}
+	if limit == 0 {
+		limit = openCodeMessagesDefaultLimit
+	}
+	if limit > openCodeMessagesMaxLimit {
+		limit = openCodeMessagesMaxLimit
+	}
+	before = strings.TrimSpace(before)
+	if before == "" {
+		page, err := s.fetchOpenCodeMessagePage(ctx, sess, sessionID, url.Values{
+			"order": {"desc"},
+			"limit": {strconv.Itoa(limit)},
+		})
+		if err != nil {
+			return nil, err
+		}
+		return summarizeOpenCodeMessages(page.Data, limit), nil
+	}
+	out := make([]openCodeMessageSummary, 0, limit)
+	seen := map[string]bool{}
+	q := url.Values{
+		"order": {"desc"},
+		"limit": {strconv.Itoa(openCodeMessagesMaxLimit)},
+	}
+	started := false
+	lastCursor := ""
+	for pageNum := 0; pageNum < openCodeMessagesMaxPages; pageNum++ {
+		page, err := s.fetchOpenCodeMessagePage(ctx, sess, sessionID, q)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range page.Data {
+			if item.ID != "" && seen[item.ID] {
+				continue
+			}
+			if item.ID != "" {
+				seen[item.ID] = true
+			}
+			if !started {
+				if item.ID == before {
+					started = true
+				}
+				continue
+			}
+			out = append(out, summarizeOpenCodeMessage(item))
+			if len(out) >= limit {
+				return out, nil
+			}
+		}
+		next := page.Cursor.Next
+		if next == "" || next == lastCursor {
+			if !started {
+				return nil, fmt.Errorf("opencode のメッセージが見つからない: %s", before)
+			}
+			return out, nil
+		}
+		lastCursor = next
+		q = url.Values{
+			"limit":  {strconv.Itoa(openCodeMessagesMaxLimit)},
+			"cursor": {next},
+		}
+	}
+	if !started {
+		return nil, fmt.Errorf("opencode のメッセージが見つからない: %s", before)
+	}
+	return out, nil
+}
+
+// fetchOpenCodeSkills は GET /api/skill を /work の location で呼び、スキルの
+// 一覧を表示用に要約して返す。
+func (s *Server) fetchOpenCodeSkills(ctx context.Context, sess *Session) ([]openCodeSkillSummary, error) {
+	body, err := s.openCodeRequest(ctx, sess, openCodeAPIRequest{
+		method: http.MethodGet,
+		path:   "/api/skill",
+		headers: map[string]string{
+			// opencode は location のディレクトリを URL エンコードした値で受け取る。
+			"x-opencode-directory": url.PathEscape(openCodeWorkDirectory),
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("opencode のスキル一覧を取得できない: %w", err)
+	}
+	var doc struct {
+		Data []struct {
+			ID          string `json:"id"`
+			Name        string `json:"name"`
+			Description string `json:"description"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, fmt.Errorf("opencode のスキル一覧を解釈できない: %w", err)
+	}
+	out := make([]openCodeSkillSummary, 0, len(doc.Data))
+	for _, item := range doc.Data {
+		if len(out) >= openCodeSkillsLimit {
+			break
+		}
+		out = append(out, openCodeSkillSummary{
+			ID:          truncateRunes(item.ID, openCodeSkillIDMaxRunes),
+			Name:        truncateRunes(item.Name, openCodeSkillNameMaxRunes),
+			Description: truncateRunes(item.Description, openCodeSkillDescriptionRunes),
 		})
 	}
 	return out, nil

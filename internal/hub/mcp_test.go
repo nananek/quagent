@@ -14,10 +14,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/nananek/quagent/internal/config"
+	"github.com/nananek/quagent/internal/paths"
 )
 
 // mcpTestServer は MCP のテスト用 hub と、発行済みトークンの平文を返す。
@@ -234,7 +236,7 @@ func TestMCPTokenStoreOpenError(t *testing.T) {
 	}
 }
 
-// TestMCPToolsAndReadTools はツールの一覧 (6 つ) と、読み取り系のツールの
+// TestMCPToolsAndReadTools はツールの一覧と、読み取り系のツールの
 // 振る舞い・注釈を確かめる。
 func TestMCPToolsAndReadTools(t *testing.T) {
 	s, token := mcpTestServer(t)
@@ -261,7 +263,9 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 		t.Fatalf("tools/list が失敗した: %v", err)
 	}
 	want := []string{
-		"get_resources", "get_session", "get_startup_log", "launch_run", "list_agents", "list_external_tools", "list_sessions", "terminate_session", "wait_approval", "wait_startup",
+		"get_opencode_messages", "get_opencode_state", "get_resources", "get_session", "get_startup_log",
+		"launch_run", "list_agents", "list_external_tools", "list_opencode_sessions", "list_opencode_skills",
+		"list_sessions", "terminate_session", "wait_approval", "wait_startup",
 	}
 	got := make([]string, 0, len(toolsRes.Tools))
 	byName := map[string]*mcp.Tool{}
@@ -280,7 +284,11 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 
 	// 注釈: 読み取り系は read-only、terminate_session は破壊的、launch_run は
 	// どちらも付けない。
-	for _, name := range []string{"list_sessions", "get_session", "get_startup_log", "wait_startup", "wait_approval", "list_agents", "list_external_tools", "get_resources"} {
+	for _, name := range []string{
+		"list_sessions", "get_session", "get_startup_log", "wait_startup", "wait_approval",
+		"list_agents", "list_external_tools", "get_resources",
+		"list_opencode_sessions", "get_opencode_state", "get_opencode_messages", "list_opencode_skills",
+	} {
 		tool := byName[name]
 		if tool == nil {
 			continue
@@ -387,6 +395,144 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 	}
 	if v, ok := unknown["log"]; ok && v != "" {
 		t.Errorf("未知の ID にログが付いている: %v", unknown)
+	}
+}
+
+// TestMCPOpenCodeReadTools は opencode の読み取りツールが unix socket 越しに
+// 情報を返し、切り詰め・ページング・エラー処理を行うことを確かめる。
+func TestMCPOpenCodeReadTools(t *testing.T) {
+	s, token := mcpTestServer(t)
+	sock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	startFakeOpenCodeUpstream(t, sock)
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess.OpenCode = sock
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	noOpenCode := mustTestSession(t, "r2", "beta", "/repo/b", "opencode")
+	if err := s.reg.add(noOpenCode); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	// list_opencode_sessions は opencode のセッション一覧を返す。
+	out := mcpStructured(t, callMCPTool(t, session, "list_opencode_sessions", map[string]any{"session_id": "r1"}))
+	sessions, ok := out["sessions"].([]any)
+	if !ok || len(sessions) != 2 {
+		t.Fatalf("list_opencode_sessions = %v, want 2 件", out)
+	}
+	busy, _ := sessions[0].(map[string]any)
+	if busy["id"] != "ses_busy" || busy["title"] != "実行中のセッション" ||
+		busy["directory"] != "/work/busy" || busy["busy"] != true || busy["updated_at"] != "2023-11-14T22:13:25Z" {
+		t.Errorf("busy セッション = %v", busy)
+	}
+	idle, _ := sessions[1].(map[string]any)
+	if idle["id"] != "ses_idle" || idle["busy"] != false || idle["updated_at"] != "2023-11-14T22:13:24Z" {
+		t.Errorf("idle セッション = %v", idle)
+	}
+
+	// get_opencode_state は busy/idle/outcome/updated/tokens を返す。
+	state := mcpStructured(t, callMCPTool(t, session, "get_opencode_state", map[string]any{
+		"session_id": "r1", "session": "ses_busy",
+	}))
+	if state["busy"] != true || state["idle"] != "2023-11-14T22:13:29Z" ||
+		state["outcome"] != "succeeded" || state["updated"] != "2023-11-14T22:13:25Z" {
+		t.Errorf("get_opencode_state = %v", state)
+	}
+	tokens, _ := state["tokens"].(map[string]any)
+	if fmt.Sprint(tokens["input"]) != "123" || fmt.Sprint(tokens["output"]) != "45" || fmt.Sprint(tokens["reasoning"]) != "6" {
+		t.Errorf("tokens = %v", tokens)
+	}
+	cache, _ := tokens["cache"].(map[string]any)
+	if fmt.Sprint(cache["read"]) != "7" || fmt.Sprint(cache["write"]) != "8" {
+		t.Errorf("tokens.cache = %v", cache)
+	}
+
+	// get_opencode_messages は既定 20 件・新しい順で、本文を切り詰める。
+	msgsOut := mcpStructured(t, callMCPTool(t, session, "get_opencode_messages", map[string]any{
+		"session_id": "r1", "session": "ses_busy",
+	}))
+	msgs, ok := msgsOut["messages"].([]any)
+	if !ok || len(msgs) != 5 {
+		t.Fatalf("get_opencode_messages = %v, want 5 件", msgsOut)
+	}
+	first, _ := msgs[0].(map[string]any)
+	if first["id"] != "msg_005" || first["type"] != "idle" || first["time"] != "2023-11-14T22:13:25Z" {
+		t.Errorf("先頭メッセージ = %v", first)
+	}
+	second, _ := msgs[1].(map[string]any)
+	if second["id"] != "msg_004" || second["type"] != "shell" || second["text"] != "ls -la" {
+		t.Errorf("shell メッセージ = %v", second)
+	}
+	assistant, _ := msgs[3].(map[string]any)
+	if assistant["id"] != "msg_002" || assistant["type"] != "assistant" {
+		t.Errorf("assistant メッセージ = %v", assistant)
+	}
+	text, _ := assistant["text"].(string)
+	if utf8.RuneCountInString(text) > openCodeMessageTextMaxRunes+1 || !strings.HasSuffix(text, "…") {
+		t.Errorf("assistant の本文が切り詰められていない: %d ルーン", utf8.RuneCountInString(text))
+	}
+	tools, _ := assistant["tools"].([]any)
+	if len(tools) != 2 || tools[0] != "read" || tools[1] != "edit" {
+		t.Errorf("assistant の tools = %v", assistant["tools"])
+	}
+
+	// limit と before で古いメッセージへページングできる。
+	page := mcpStructured(t, callMCPTool(t, session, "get_opencode_messages", map[string]any{
+		"session_id": "r1", "session": "ses_busy", "limit": 2,
+	}))
+	pageMsgs, _ := page["messages"].([]any)
+	if len(pageMsgs) != 2 || pageMsgs[0].(map[string]any)["id"] != "msg_005" ||
+		pageMsgs[1].(map[string]any)["id"] != "msg_004" {
+		t.Errorf("limit=2 のメッセージ = %v", page)
+	}
+	older := mcpStructured(t, callMCPTool(t, session, "get_opencode_messages", map[string]any{
+		"session_id": "r1", "session": "ses_busy", "limit": 2, "before": "msg_004",
+	}))
+	olderMsgs, _ := older["messages"].([]any)
+	if len(olderMsgs) != 2 || olderMsgs[0].(map[string]any)["id"] != "msg_003" ||
+		olderMsgs[1].(map[string]any)["id"] != "msg_002" {
+		t.Errorf("before=msg_004 のメッセージ = %v", older)
+	}
+
+	// list_opencode_skills は x-opencode-directory: /work で取得し、説明を切り詰める。
+	skillsOut := mcpStructured(t, callMCPTool(t, session, "list_opencode_skills", map[string]any{"session_id": "r1"}))
+	skills, ok := skillsOut["skills"].([]any)
+	if !ok || len(skills) != 2 {
+		t.Fatalf("list_opencode_skills = %v, want 2 件", skillsOut)
+	}
+	skill, _ := skills[0].(map[string]any)
+	if skill["id"] != "skill-demo" || skill["name"] != "Demo" || skill["description"] != "デモ用のスキル" {
+		t.Errorf("skill = %v", skill)
+	}
+	longSkill, _ := skills[1].(map[string]any)
+	longDesc, _ := longSkill["description"].(string)
+	if utf8.RuneCountInString(longDesc) > openCodeSkillDescriptionRunes+1 || !strings.HasSuffix(longDesc, "…") {
+		t.Errorf("skill の説明が切り詰められていない: %d ルーン", utf8.RuneCountInString(longDesc))
+	}
+
+	// 未知の hub セッション・opencode を使わないセッション・不正な入力はエラー。
+	for _, tc := range []struct {
+		name string
+		tool string
+		args map[string]any
+	}{
+		{"list の未知セッション", "list_opencode_sessions", map[string]any{"session_id": "nope"}},
+		{"state の未知セッション", "get_opencode_state", map[string]any{"session_id": "nope", "session": "ses_busy"}},
+		{"skills の未知セッション", "list_opencode_skills", map[string]any{"session_id": "nope"}},
+		{"list の OpenCode 無し", "list_opencode_sessions", map[string]any{"session_id": "r2"}},
+		{"state の OpenCode 無し", "get_opencode_state", map[string]any{"session_id": "r2", "session": "ses_busy"}},
+		{"messages の OpenCode 無し", "get_opencode_messages", map[string]any{"session_id": "r2", "session": "ses_busy"}},
+		{"skills の OpenCode 無し", "list_opencode_skills", map[string]any{"session_id": "r2"}},
+		{"messages の session なし", "get_opencode_messages", map[string]any{"session_id": "r1", "session": " "}},
+		{"messages の負の limit", "get_opencode_messages", map[string]any{"session_id": "r1", "session": "ses_busy", "limit": -1}},
+		{"messages の未知 before", "get_opencode_messages", map[string]any{"session_id": "r1", "session": "ses_busy", "before": "msg_nope"}},
+	} {
+		if res := callMCPTool(t, session, tc.tool, tc.args); !res.IsError {
+			t.Errorf("%s: エラーにならなかった: %#v", tc.name, res.StructuredContent)
+		}
 	}
 }
 

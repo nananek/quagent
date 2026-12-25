@@ -140,6 +140,40 @@ func (s *Server) listExternalToolsOut() mcpExternalToolsOut {
 	return out
 }
 
+// mcpOpenCodeSessionIn は hub のセッション ID だけを取る opencode ツールの入力。
+type mcpOpenCodeSessionIn struct {
+	SessionID string `json:"session_id" jsonschema:"Hub session ID (from list_sessions)"`
+}
+
+// mcpOpenCodeSessionRefIn は hub のセッション ID と opencode のセッション ID を取る入力。
+type mcpOpenCodeSessionRefIn struct {
+	SessionID string `json:"session_id" jsonschema:"Hub session ID (from list_sessions)"`
+	Session   string `json:"session" jsonschema:"OpenCode session ID (from list_opencode_sessions)"`
+}
+
+// mcpOpenCodeMessagesIn は get_opencode_messages の入力。
+type mcpOpenCodeMessagesIn struct {
+	SessionID string `json:"session_id" jsonschema:"Hub session ID (from list_sessions)"`
+	Session   string `json:"session" jsonschema:"OpenCode session ID (from list_opencode_sessions)"`
+	Limit     int    `json:"limit,omitempty" jsonschema:"Maximum number of messages to return (optional, default 20, max 50)."`
+	Before    string `json:"before,omitempty" jsonschema:"Message ID to page older than (optional, from a previous get_opencode_messages result)."`
+}
+
+// mcpOpenCodeSessionsOut は list_opencode_sessions の出力。
+type mcpOpenCodeSessionsOut struct {
+	Sessions []openCodeSessionSummary `json:"sessions"`
+}
+
+// mcpOpenCodeMessagesOut は get_opencode_messages の出力。
+type mcpOpenCodeMessagesOut struct {
+	Messages []openCodeMessageSummary `json:"messages"`
+}
+
+// mcpOpenCodeSkillsOut は list_opencode_skills の出力。
+type mcpOpenCodeSkillsOut struct {
+	Skills []openCodeSkillSummary `json:"skills"`
+}
+
 type mcpLaunchIn struct {
 	URLs          []string `json:"urls" jsonschema:"Remote repository URLs to run (https / ssh / file or scp form). Every URL must match the hub's allowed hosts."`
 	Agent         string   `json:"agent,omitempty" jsonschema:"Agent relay to run in the VM (agy / claude / codex / opencode / none). none starts no agent and provides no API relay; it requires remote=true. Omit for the CLI default."`
@@ -392,11 +426,104 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 		return nil, collectHostResources(), nil
 	})
 
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "list_opencode_sessions",
+		Description: "List the OpenCode sessions in one session's VM, newest first, with id, title, directory, busy and updated_at. Unknown session ids and sessions without OpenCode are errors.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpOpenCodeSessionIn) (*mcp.CallToolResult, mcpOpenCodeSessionsOut, error) {
+		sess, err := s.openCodeSessionForMCP(in.SessionID)
+		if err != nil {
+			return nil, mcpOpenCodeSessionsOut{}, err
+		}
+		sessions, err := s.fetchOpenCodeSessions(ctx, sess)
+		if err != nil {
+			return nil, mcpOpenCodeSessionsOut{}, err
+		}
+		return nil, mcpOpenCodeSessionsOut{Sessions: sessions}, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_opencode_state",
+		Description: "Get the state of one OpenCode session in a session's VM: busy, idle, outcome, updated and token usage. Unknown session ids, unknown OpenCode session ids and sessions without OpenCode are errors.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpOpenCodeSessionRefIn) (*mcp.CallToolResult, openCodeState, error) {
+		sess, err := s.openCodeSessionForMCP(in.SessionID)
+		if err != nil {
+			return nil, openCodeState{}, err
+		}
+		sessionID, err := cleanOpenCodeMCPID(in.Session)
+		if err != nil {
+			return nil, openCodeState{}, err
+		}
+		out, err := s.fetchOpenCodeState(ctx, sess, sessionID)
+		if err != nil {
+			return nil, openCodeState{}, err
+		}
+		return nil, out, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "get_opencode_messages",
+		Description: "Get recent messages of one OpenCode session, newest first, summarized as id, type, time, text (truncated) and tools. limit defaults to 20 and is capped at 50; before is a message id to page to older messages. Unknown session ids, unknown OpenCode session ids and sessions without OpenCode are errors.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpOpenCodeMessagesIn) (*mcp.CallToolResult, mcpOpenCodeMessagesOut, error) {
+		sess, err := s.openCodeSessionForMCP(in.SessionID)
+		if err != nil {
+			return nil, mcpOpenCodeMessagesOut{}, err
+		}
+		sessionID, err := cleanOpenCodeMCPID(in.Session)
+		if err != nil {
+			return nil, mcpOpenCodeMessagesOut{}, err
+		}
+		messages, err := s.fetchOpenCodeMessages(ctx, sess, sessionID, in.Limit, in.Before)
+		if err != nil {
+			return nil, mcpOpenCodeMessagesOut{}, err
+		}
+		return nil, mcpOpenCodeMessagesOut{Messages: messages}, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "list_opencode_skills",
+		Description: "List the OpenCode skills available in the VM's /work directory, with id, name and description. Unknown session ids and sessions without OpenCode are errors.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpOpenCodeSessionIn) (*mcp.CallToolResult, mcpOpenCodeSkillsOut, error) {
+		sess, err := s.openCodeSessionForMCP(in.SessionID)
+		if err != nil {
+			return nil, mcpOpenCodeSkillsOut{}, err
+		}
+		skills, err := s.fetchOpenCodeSkills(ctx, sess)
+		if err != nil {
+			return nil, mcpOpenCodeSkillsOut{}, err
+		}
+		return nil, mcpOpenCodeSkillsOut{Skills: skills}, nil
+	})
+
 	return srv
 }
 
 // boolPtr は *bool を作る (アノテーションの既定値がポインタのため)。
 func boolPtr(b bool) *bool { return &b }
+
+// openCodeSessionForMCP は hub のセッションから opencode socket を持つものを取り出す。
+func (s *Server) openCodeSessionForMCP(sessionID string) (*Session, error) {
+	sess, ok := s.reg.get(sessionID)
+	if !ok {
+		return nil, fmt.Errorf("セッションが見つからない: %s", sessionID)
+	}
+	if sess.OpenCode == "" {
+		return nil, fmt.Errorf("このセッションは opencode を使えない: %s", sessionID)
+	}
+	return sess, nil
+}
+
+// cleanOpenCodeMCPID は opencode のセッション ID 入力を整える。
+func cleanOpenCodeMCPID(raw string) (string, error) {
+	id := strings.TrimSpace(raw)
+	if id == "" {
+		return "", errors.New("session を指定してください")
+	}
+	return id, nil
+}
 
 // mcpNoteMaxRunes は承認依頼の備考 (note) の長さの上限 (文字数)。
 const mcpNoteMaxRunes = 500

@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -63,6 +66,38 @@ func startFakeOpenCodeUpstream(t *testing.T, sock string) *http.Server {
 			]}`)
 			return
 		}
+		if r.URL.Path == "/api/skill" {
+			dir, err := url.PathUnescape(r.Header.Get("x-opencode-directory"))
+			if err != nil || dir != "/work" {
+				http.Error(w, "unexpected directory", http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"location":{"directory":"/work"},"data":[
+				{"id":"skill-demo","name":"Demo","description":"デモ用のスキル","path":"skill://demo/SKILL.md","content":"secret body"},
+				{"id":"skill-long","name":"Long","description":"`+strings.Repeat("長", 1200)+`","path":"skill://long/SKILL.md","content":"body"}
+			]}`)
+			return
+		}
+		if r.URL.Path == "/api/session/ses_busy" || r.URL.Path == "/api/session/ses_idle" {
+			id := r.URL.Path[len("/api/session/"):]
+			w.Header().Set("Content-Type", "application/json")
+			if id == "ses_busy" {
+				_, _ = io.WriteString(w, `{"data":{"id":"ses_busy","title":"実行中のセッション","outcome":"succeeded","tokens":{"input":123,"output":45,"reasoning":6,"cache":{"read":7,"write":8}},"time":{"created":1700000000000,"updated":1700000005000,"busy":1700000010000,"idle":1700000009000}}}`)
+			} else {
+				_, _ = io.WriteString(w, `{"data":{"id":"ses_idle","title":"待機中のセッション","outcome":"failed","tokens":{"input":1,"output":2,"reasoning":3,"cache":{"read":4,"write":5}},"time":{"created":1700000000000,"updated":1700000004000,"busy":1700000002000,"idle":1700000003000}}}`)
+			}
+			return
+		}
+		if r.URL.Path == "/api/session/ses_busy/message" {
+			w.Header().Set("Content-Type", "application/json")
+			writeFakeOpenCodeMessages(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/session/") {
+			http.Error(w, `{"_tag":"SessionNotFoundError"}`, http.StatusNotFound)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html")
 		w.Header().Set("Content-Security-Policy", "custom-csp")
 		_, _ = io.WriteString(w, "<html>"+r.URL.Path+"</html>")
@@ -70,6 +105,147 @@ func startFakeOpenCodeUpstream(t *testing.T, sock string) *http.Server {
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	return srv
+}
+
+func writeFakeOpenCodeMessages(w http.ResponseWriter, r *http.Request) {
+	longText := strings.Repeat("あ", 1200)
+	messages := []map[string]any{
+		{"id": "msg_001", "type": "user", "time": map[string]any{"created": int64(1700000001000)}, "text": "最初の指示"},
+		{"id": "msg_002", "type": "assistant", "time": map[string]any{"created": int64(1700000002000)}, "content": []map[string]any{
+			{"type": "text", "text": longText},
+			{"type": "tool", "name": "read", "state": map[string]any{"status": "completed", "input": map[string]any{}, "content": []any{}}},
+			{"type": "tool", "name": "edit", "state": map[string]any{"status": "completed", "input": map[string]any{}, "content": []any{}}},
+			{"type": "reasoning", "text": "考え中"},
+		}},
+		{"id": "msg_003", "type": "synthetic", "time": map[string]any{"created": int64(1700000003000)}, "text": "通知"},
+		{"id": "msg_004", "type": "shell", "time": map[string]any{"created": int64(1700000004000)}, "command": "ls -la", "output": map[string]any{"output": "file1\n", "size": 6, "cursor": 6, "truncated": false}},
+		{"id": "msg_005", "type": "idle", "time": map[string]any{"created": int64(1700000005000)}, "outcome": "succeeded"},
+	}
+	if r.URL.Query().Get("order") == "desc" {
+		for i, j := 0, len(messages)-1; i < j; i, j = i+1, j-1 {
+			messages[i], messages[j] = messages[j], messages[i]
+		}
+	}
+	offset := 0
+	if cursor := r.URL.Query().Get("cursor"); cursor != "" {
+		offset, _ = strconv.Atoi(cursor)
+	}
+	limit := 20
+	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 {
+		limit = v
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(messages) {
+		offset = len(messages)
+	}
+	end := offset + limit
+	if end > len(messages) {
+		end = len(messages)
+	}
+	next := ""
+	if end < len(messages) {
+		next = strconv.Itoa(end)
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"data":   messages[offset:end],
+		"cursor": map[string]any{"previous": nil, "next": next},
+	})
+}
+
+// TestOpenCodeRequestGeneralized は共通クライアントがメソッド・パス・クエリ・
+// 本文・追加ヘッダーを送り、非 2xx をエラーにすることを確かめる。
+func TestOpenCodeRequestGeneralized(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "opencode.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type captured struct {
+		method, path, query, body, header string
+	}
+	gotCh := make(chan captured, 1)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/fail" {
+			http.Error(w, "failed", http.StatusBadGateway)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		gotCh <- captured{
+			method: r.Method, path: r.URL.Path, query: r.URL.RawQuery,
+			body: string(body), header: r.Header.Get("X-Test"),
+		}
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	s := newTestServer()
+	sess := &Session{ID: "r1", OpenCode: sock}
+	body, err := s.openCodeRequest(context.Background(), sess, openCodeAPIRequest{
+		method:  http.MethodPost,
+		path:    "/api/echo",
+		query:   url.Values{"x": {"1 2"}},
+		body:    []byte(`{"hello":"world"}`),
+		headers: map[string]string{"X-Test": "yes"},
+	})
+	if err != nil {
+		t.Fatalf("openCodeRequest: %v", err)
+	}
+	if string(body) != `{"ok":true}` {
+		t.Errorf("body = %q", body)
+	}
+	got := <-gotCh
+	if got.method != http.MethodPost || got.path != "/api/echo" || got.query != "x=1+2" ||
+		got.body != `{"hello":"world"}` || got.header != "yes" {
+		t.Errorf("上流へ送った要求 = %+v", got)
+	}
+
+	_, err = s.openCodeRequest(context.Background(), sess, openCodeAPIRequest{path: "/api/fail"})
+	var apiErr *openCodeAPIError
+	if !errors.As(err, &apiErr) || apiErr.status != http.StatusBadGateway {
+		t.Errorf("非 2xx のエラー = %v", err)
+	}
+	if _, err := s.openCodeRequest(context.Background(), &Session{ID: "r2"}, openCodeAPIRequest{path: "/api/session"}); err == nil {
+		t.Error("opencode socket が無いのに成功した")
+	}
+}
+
+// TestOpenCodeFetchMessageLimits は get_opencode_messages の limit 既定値と
+// 上限が upstream への limit に反映されることを確かめる。
+func TestOpenCodeFetchMessageLimits(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "opencode.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var limits []string
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		limits = append(limits, r.URL.Query().Get("limit"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[],"cursor":{"previous":null,"next":null}}`)
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { _ = srv.Close() })
+
+	s := newTestServer()
+	sess := &Session{ID: "r1", OpenCode: sock}
+	if _, err := s.fetchOpenCodeMessages(context.Background(), sess, "ses_x", 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.fetchOpenCodeMessages(context.Background(), sess, "ses_x", 999, ""); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	got := append([]string(nil), limits...)
+	mu.Unlock()
+	if len(got) != 2 || got[0] != "20" || got[1] != "50" {
+		t.Errorf("upstream の limit = %v, want [20 50]", got)
+	}
 }
 
 func TestOpenCodeProxyPathAuthAndHeaders(t *testing.T) {
