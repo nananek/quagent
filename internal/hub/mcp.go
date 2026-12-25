@@ -151,6 +151,13 @@ type mcpOpenCodeSessionRefIn struct {
 	Session   string `json:"session" jsonschema:"OpenCode session ID (from list_opencode_sessions)"`
 }
 
+// mcpOpenCodeTurnIn は wait_opencode_turn の入力。
+type mcpWaitOpenCodeTurnIn struct {
+	SessionID string `json:"session_id" jsonschema:"Hub session ID (from list_sessions)"`
+	Session   string `json:"session" jsonschema:"OpenCode session ID (from list_opencode_sessions)"`
+	TimeoutS  int    `json:"timeout_s,omitempty" jsonschema:"Maximum seconds to wait (optional, capped at ~50s)."`
+}
+
 // mcpOpenCodeMessagesIn は get_opencode_messages の入力。
 type mcpOpenCodeMessagesIn struct {
 	SessionID string `json:"session_id" jsonschema:"Hub session ID (from list_sessions)"`
@@ -500,6 +507,26 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 		out, err := s.fetchOpenCodeState(ctx, sess, sessionID)
 		if err != nil {
 			return nil, openCodeState{}, err
+		}
+		return nil, out, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "wait_opencode_turn",
+		Description: "Wait for one OpenCode session turn to finish in a session's VM. Reads the current busy/idle baseline, then observes GET /api/session/<session> about every second. Returns state=idle with the final outcome, busy, idle, updated and tokens once a busy turn returns to idle. If unanswered input forms are pending, returns state=waiting_input with pending [{kind, id, title, summary}] (answer them through the existing Discord/OpenCode path). If it is still busy or no turn completes at timeout_s (optional, capped at ~50s), returns the current snapshot with state=busy; call wait_opencode_turn again to keep waiting. Unknown session ids, unknown OpenCode session ids and sessions without OpenCode are errors.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpWaitOpenCodeTurnIn) (*mcp.CallToolResult, openCodeTurnState, error) {
+		sess, err := s.openCodeSessionForMCP(in.SessionID)
+		if err != nil {
+			return nil, openCodeTurnState{}, err
+		}
+		sessionID, err := cleanOpenCodeMCPID(in.Session)
+		if err != nil {
+			return nil, openCodeTurnState{}, err
+		}
+		out, err := s.waitOpenCodeTurn(ctx, sess, sessionID, in.TimeoutS)
+		if err != nil {
+			return nil, openCodeTurnState{}, err
 		}
 		return nil, out, nil
 	})

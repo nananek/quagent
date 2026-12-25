@@ -96,6 +96,18 @@ type Msg struct {
 	NoticeInputs      []NoticeInput  `json:"notice_inputs,omitempty"`
 	NoticeKey         string         `json:"notice_key,omitempty"`
 	NoticeAnswer      map[string]any `json:"notice_answer,omitempty"`
+
+	// opencode の未回答フォーム (opencodeforms) の一覧。run 側の中継が持つ
+	// active forms をそのまま映す。
+	OpenCodeForms []OpenCodeForm `json:"opencode_forms,omitempty"`
+}
+
+// OpenCodeForm は opencode の未回答フォーム 1 件の要約。
+type OpenCodeForm struct {
+	ID        string `json:"id"`
+	SessionID string `json:"session_id,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Summary   string `json:"summary,omitempty"`
 }
 
 // NoticeField は承認不要の通知に並べる 1 項目。Label は見出し、Text は本文。
@@ -200,6 +212,10 @@ type Server struct {
 	backlog    []Msg        // UI が繋がる前のログ
 	clip       clipState
 	observer   ApprovalObserver
+
+	// opencodeFormsSource は未回答フォームの現在値を返す (run 側の relay)。
+	// 登録時に現在値を送り、変更時は BroadcastOpenCodeForms で全 UI に配る。
+	openCodeFormsSource func() []OpenCodeForm
 
 	// PR の作成承認。access.Manager とは別に、この Server が直接待つ。
 	prMu      sync.Mutex
@@ -427,6 +443,31 @@ func (s *Server) SetNotifyCommand(argv []string) {
 	s.notifyMu.Unlock()
 }
 
+// SetOpenCodeFormsSource は opencode の未回答フォームを読む関数を設定し、
+// 現在値を接続中の UI へ配る。ソースは呼び出しごとに現在値を返す。
+func (s *Server) SetOpenCodeFormsSource(source func() []OpenCodeForm) {
+	s.mu.Lock()
+	s.openCodeFormsSource = source
+	s.mu.Unlock()
+	s.BroadcastOpenCodeForms()
+}
+
+// BroadcastOpenCodeForms はソースから未回答フォームのスナップショットを読み、
+// 全 UI へ opencodeforms として配る。空でも配る (最後のフォーム消滅を伝える)。
+func (s *Server) BroadcastOpenCodeForms() {
+	s.mu.Lock()
+	source := s.openCodeFormsSource
+	s.mu.Unlock()
+	if source == nil {
+		return
+	}
+	forms := source()
+	if forms == nil {
+		forms = []OpenCodeForm{}
+	}
+	s.broadcast(Msg{Type: "opencodeforms", OpenCodeForms: forms})
+}
+
 // SetApprovalObserver は承認の発生・更新・決着を受け取る外部フックを設定する。
 // 設定時点で保留中の申請があれば、それらもすぐに通知する。
 func (s *Server) SetApprovalObserver(o ApprovalObserver) {
@@ -599,6 +640,13 @@ func (s *Server) register(cl *client) {
 		_ = s.send(cl, msg)
 	}
 	s.backlog = nil
+	if s.openCodeFormsSource != nil {
+		forms := s.openCodeFormsSource()
+		if forms == nil {
+			forms = []OpenCodeForm{}
+		}
+		_ = s.send(cl, Msg{Type: "opencodeforms", OpenCodeForms: forms})
+	}
 	for _, r := range s.m.Pending() {
 		_ = s.send(cl, s.requestMsg(r))
 	}

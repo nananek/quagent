@@ -325,8 +325,9 @@ func isDecision(t string) bool {
 // browserVisible は console から受けたメッセージをブラウザへ中継してよいかを返す。
 // hubreissued は再発行したワンタイム URL を運ぶ。Web 承認パネルは URL 再発行を
 // 扱わないため、これをブラウザへ流さない (TUI だけが受け取る)。
+// opencodeforms は hub が MCP と SSE のために読む内部スナップショット。
 func browserVisible(m console.Msg) bool {
-	return m.Type != "hubreissued"
+	return m.Type != "hubreissued" && m.Type != openCodeFormsMsgType
 }
 
 func writeBinary(ctx context.Context, c *ws.Conn, b []byte) error {

@@ -19,6 +19,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/nananek/quagent/internal/config"
+	"github.com/nananek/quagent/internal/console"
 	"github.com/nananek/quagent/internal/paths"
 )
 
@@ -112,6 +113,22 @@ func shortenMCPStartupWait(t *testing.T, d time.Duration) {
 	old := mcpStartupWait
 	mcpStartupWait = d
 	t.Cleanup(func() { mcpStartupWait = old })
+}
+
+// shortenMCPOpenCodeWait は wait_opencode_turn の待ち時間を短くする。
+func shortenMCPOpenCodeWait(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := mcpOpenCodeWait
+	mcpOpenCodeWait = d
+	t.Cleanup(func() { mcpOpenCodeWait = old })
+}
+
+// shortenOpenCodeTurnPoll は opencode の観察間隔を短くする。
+func shortenOpenCodeTurnPoll(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := openCodeTurnPollInterval
+	openCodeTurnPollInterval = d
+	t.Cleanup(func() { openCodeTurnPollInterval = old })
 }
 
 // waitMCPApproval は承認待ちの一覧に現れた MCP の依頼を 1 件返す。
@@ -267,7 +284,7 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 		"get_opencode_messages", "get_opencode_state", "get_resources", "get_session", "get_startup_log",
 		"interrupt_opencode_session", "launch_run", "list_agents", "list_external_tools",
 		"list_opencode_sessions", "list_opencode_skills", "list_sessions", "prompt_opencode_session",
-		"terminate_session", "wait_approval", "wait_startup",
+		"terminate_session", "wait_approval", "wait_opencode_turn", "wait_startup",
 	}
 	got := make([]string, 0, len(toolsRes.Tools))
 	byName := map[string]*mcp.Tool{}
@@ -290,6 +307,7 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 		"list_sessions", "get_session", "get_startup_log", "wait_startup", "wait_approval",
 		"list_agents", "list_external_tools", "get_resources",
 		"list_opencode_sessions", "get_opencode_state", "get_opencode_messages", "list_opencode_skills",
+		"wait_opencode_turn",
 	} {
 		tool := byName[name]
 		if tool == nil {
@@ -784,6 +802,200 @@ func TestMCPWaitStartupTimeout(t *testing.T) {
 	// 負の timeout_s はエラー。
 	if res := callMCPTool(t, session, "wait_startup", map[string]any{"id": "wait-slow", "timeout_s": -1}); !res.IsError {
 		t.Errorf("負の timeout_s がエラーにならない: %#v", res.StructuredContent)
+	}
+}
+
+// TestMCPWaitOpenCodeTurnTransition は busy → idle の遷移と、idle から始まる
+// ターンでも busy を一度見てから idle になったら返すことを確かめる。
+func TestMCPWaitOpenCodeTurnTransition(t *testing.T) {
+	shortenMCPOpenCodeWait(t, 5*time.Second)
+	shortenOpenCodeTurnPoll(t, 10*time.Millisecond)
+	s, token := mcpTestServer(t)
+	sock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	upstream := startFakeOpenCodeTurnUpstream(t, sock)
+	upstream.set(1700000020000, 1700000010000, 1700000015000, "running")
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess.OpenCode = sock
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	// 最初から busy なら、baseline で busy を見たことにして idle を待つ。
+	result := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result <- callMCPTool(t, session, "wait_opencode_turn", map[string]any{
+			"session_id": "r1", "session": "ses_turn",
+		})
+	}()
+	waitRegistered(t, "wait_opencode_turn の baseline 読み取り", func() bool {
+		return upstream.readCount() >= 2
+	})
+	upstream.set(1700000020000, 1700000030000, 1700000025000, "succeeded")
+	out := mcpStructured(t, <-result)
+	if out["state"] != openCodeTurnStateIdle || out["busy"] != false || out["outcome"] != "succeeded" {
+		t.Fatalf("busy からの待機結果 = %v", out)
+	}
+	if out["idle"] != "2023-11-14T22:13:50Z" || out["updated"] != "2023-11-14T22:13:45Z" {
+		t.Errorf("時刻 = %v", out)
+	}
+	if tokens, _ := out["tokens"].(map[string]any); fmt.Sprint(tokens["input"]) != "10" || fmt.Sprint(tokens["output"]) != "20" {
+		t.Errorf("tokens = %v", out["tokens"])
+	}
+
+	// idle の baseline ではすぐ返らず、busy を一度見てから idle で返す。
+	upstream.set(1700000020000, 1700000030000, 1700000025000, "succeeded")
+	result = make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result <- callMCPTool(t, session, "wait_opencode_turn", map[string]any{
+			"session_id": "r1", "session": "ses_turn",
+		})
+	}()
+	time.Sleep(40 * time.Millisecond)
+	select {
+	case res := <-result:
+		t.Fatalf("idle の baseline で即座に返った: %#v", res.StructuredContent)
+	default:
+	}
+	upstream.set(1700000040000, 1700000030000, 1700000035000, "running")
+	time.Sleep(40 * time.Millisecond)
+	select {
+	case res := <-result:
+		t.Fatalf("busy 中に返った: %#v", res.StructuredContent)
+	default:
+	}
+	upstream.set(1700000040000, 1700000050000, 1700000045000, "succeeded")
+	out = mcpStructured(t, <-result)
+	if out["state"] != openCodeTurnStateIdle || out["busy"] != false || out["outcome"] != "succeeded" {
+		t.Fatalf("idle から busy→idle の結果 = %v", out)
+	}
+}
+
+// TestMCPWaitOpenCodeTurnTimeout は終わらないと現在のスナップショットを
+// state=busy で返し、負の timeout_s はエラーにすることを確かめる。
+func TestMCPWaitOpenCodeTurnTimeout(t *testing.T) {
+	shortenMCPOpenCodeWait(t, 80*time.Millisecond)
+	shortenOpenCodeTurnPoll(t, 10*time.Millisecond)
+	s, token := mcpTestServer(t)
+	sock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	upstream := startFakeOpenCodeTurnUpstream(t, sock)
+	upstream.set(1700000020000, 1700000010000, 1700000015000, "running")
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess.OpenCode = sock
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	noOpenCode := mustTestSession(t, "r2", "beta", "/repo/b", "opencode")
+	if err := s.reg.add(noOpenCode); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	out := mcpStructured(t, callMCPTool(t, session, "wait_opencode_turn", map[string]any{
+		"session_id": "r1", "session": "ses_turn",
+	}))
+	if out["state"] != openCodeTurnStateBusy || out["busy"] != true || out["outcome"] != "running" {
+		t.Fatalf("timeout の結果 = %v", out)
+	}
+	if res := callMCPTool(t, session, "wait_opencode_turn", map[string]any{
+		"session_id": "r1", "session": "ses_turn", "timeout_s": -1,
+	}); !res.IsError {
+		t.Errorf("負の timeout_s がエラーにならない: %#v", res.StructuredContent)
+	}
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"未知セッション", map[string]any{"session_id": "nope", "session": "ses_turn"}},
+		{"OpenCode 無し", map[string]any{"session_id": "r2", "session": "ses_turn"}},
+		{"session なし", map[string]any{"session_id": "r1", "session": " "}},
+		{"未知 opencode セッション", map[string]any{"session_id": "r1", "session": "ses_unknown"}},
+	} {
+		if res := callMCPTool(t, session, "wait_opencode_turn", tc.args); !res.IsError {
+			t.Errorf("%s: エラーにならなかった: %#v", tc.name, res.StructuredContent)
+		}
+	}
+}
+
+// TestMCPWaitOpenCodeTurnWaitingInput は relay の未回答フォームが console.sock
+// 経由で hub に届くと、wait_opencode_turn が waiting_input と pending を返す
+// ことを確かめる。
+func TestMCPWaitOpenCodeTurnWaitingInput(t *testing.T) {
+	shortenMCPOpenCodeWait(t, 5*time.Second)
+	shortenOpenCodeTurnPoll(t, 10*time.Millisecond)
+	s, token := mcpTestServer(t)
+	sock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	upstream := startFakeOpenCodeTurnUpstream(t, sock)
+	upstream.set(1700000020000, 1700000010000, 1700000015000, "running")
+	consolePath := testConsolePath(t, "r1")
+	fc := newApprovalsConsole(t, consolePath)
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess.Console = consolePath
+	sess.OpenCode = sock
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	s.startTracker(sess)
+	t.Cleanup(func() { s.stopTracker(sess) })
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	// 別の opencode セッションのフォームは混ざらない。
+	fc.send(t, console.Msg{Type: "opencodeforms", OpenCodeForms: []console.OpenCodeForm{
+		{ID: "frm_other", SessionID: "ses_other", Title: "Other", Summary: "other"},
+		{ID: "frm_turn", SessionID: "ses_turn", Title: "Questions", Summary: "q0: フレームワークを選ぶ"},
+	}})
+	waitRegistered(t, "未回答フォームの反映", func() bool {
+		pending, _ := s.openCodeFormsSnapshot("r1", "ses_turn")
+		return len(pending) == 1
+	})
+
+	out := mcpStructured(t, callMCPTool(t, session, "wait_opencode_turn", map[string]any{
+		"session_id": "r1", "session": "ses_turn",
+	}))
+	if out["state"] != openCodeTurnStateWaitingInput {
+		t.Fatalf("waiting_input の state = %v", out["state"])
+	}
+	pending, ok := out["pending"].([]any)
+	if !ok || len(pending) != 1 {
+		t.Fatalf("pending = %v", out["pending"])
+	}
+	item, _ := pending[0].(map[string]any)
+	if item["kind"] != "form" || item["id"] != "frm_turn" ||
+		item["title"] != "Questions" || item["summary"] != "q0: フレームワークを選ぶ" {
+		t.Errorf("pending[0] = %v", item)
+	}
+
+	// 待機中にフォームが届いたら timeout を待たずに waiting_input で返る。
+	fc.send(t, console.Msg{Type: "opencodeforms", OpenCodeForms: []console.OpenCodeForm{}})
+	waitRegistered(t, "フォームの消滅", func() bool {
+		p, _ := s.openCodeFormsSnapshot("r1", "ses_turn")
+		return len(p) == 0
+	})
+	result := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result <- callMCPTool(t, session, "wait_opencode_turn", map[string]any{
+			"session_id": "r1", "session": "ses_turn",
+		})
+	}()
+	waitRegistered(t, "待機中の snapshot 読み取り", func() bool {
+		return upstream.readCount() >= 2
+	})
+	fc.send(t, console.Msg{Type: "opencodeforms", OpenCodeForms: []console.OpenCodeForm{
+		{ID: "frm_mid", SessionID: "ses_turn", Title: "許可", Summary: "q0: allow"},
+	}})
+	out = mcpStructured(t, <-result)
+	if out["state"] != openCodeTurnStateWaitingInput {
+		t.Fatalf("待機中のフォームの state = %v", out["state"])
+	}
+	pending, _ = out["pending"].([]any)
+	if len(pending) != 1 || pending[0].(map[string]any)["id"] != "frm_mid" {
+		t.Errorf("待機中の pending = %v", out["pending"])
 	}
 }
 
