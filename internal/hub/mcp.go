@@ -101,6 +101,7 @@ type mcpStartupOut struct {
 }
 
 // mcpLaunchIn は launch_run の入力。launchRequest と同じ JSON 項目名を持ち、
+// remote login だけはクライアントから受け取らず hub が設定から自動で決める。
 // 省略した項目は CLI の既定に任せる (そのため全項目を省略可能にしてある)。
 // mcpAgentsOut は list_agents の出力。
 type mcpAgentsOut struct {
@@ -225,8 +226,7 @@ type mcpOpenCodeSkillsOut struct {
 
 type mcpLaunchIn struct {
 	URLs          []string `json:"urls" jsonschema:"Remote repository URLs to run (https / ssh / file or scp form). Every URL must match the hub's allowed hosts."`
-	Agent         string   `json:"agent,omitempty" jsonschema:"Agent relay to run in the VM (agy / claude / codex / opencode / none). none starts no agent and provides no API relay; it requires remote=true. Omit for the CLI default."`
-	Remote        bool     `json:"remote,omitempty" jsonschema:"Enable Tailscale remote login (SSH into the VM), independently of the agent relay. Required when agent is none."`
+	Agent         string   `json:"agent,omitempty" jsonschema:"Agent relay to run in the VM (agy / claude / codex / opencode / none). none starts no agent and provides no API relay, so it requires remote login (enabled automatically when the hub has a Tailscale auth key). Omit for the CLI default."`
 	Branch        string   `json:"branch,omitempty" jsonschema:"Branch to check out in every repository (must exist in each). Omit for each repository default branch."`
 	Image         string   `json:"image,omitempty" jsonschema:"VM image recipe name. Omit for the CLI default."`
 	Theme         string   `json:"theme,omitempty" jsonschema:"Terminal color scheme for the agent TUI (light or dark). Omit to detect from the terminal or hub browser."`
@@ -245,7 +245,7 @@ type mcpLaunchIn struct {
 // request は入力を launchRequest に写す。
 func (in mcpLaunchIn) request() launchRequest {
 	return launchRequest{
-		URLs: in.URLs, Agent: in.Agent, Remote: in.Remote, Branch: in.Branch, Image: in.Image, Theme: in.Theme, CPUs: in.CPUs, MemMiB: in.MemMiB,
+		URLs: in.URLs, Agent: in.Agent, Branch: in.Branch, Image: in.Image, Theme: in.Theme, CPUs: in.CPUs, MemMiB: in.MemMiB,
 		Tools: in.Tools, WithTools: in.WithTools, WithoutTools: in.WithoutTools,
 		Allow: in.Allow, LocalHead: in.LocalHead,
 		NestedVirt: in.NestedVirt, PRApprovalOff: in.PRApprovalOff,
@@ -346,6 +346,7 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name: "launch_run",
 		Description: "Ask the human reviewer to start a run from remote repositories in a new VM. " +
+			"Remote login (Tailscale SSH) is enabled automatically by the hub when it can obtain a Tailscale auth key, and is not an input. " +
 			"Blocks for up to ~50s; if the reviewer has not decided yet it returns status=pending with an approval_id, " +
 			"then call wait_approval with that id. The approval stays valid for 10 minutes; " +
 			"a late approval still starts the run and wait_approval returns status=started. " +
@@ -355,6 +356,11 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 			"Invalid input is rejected before any approval is created.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpLaunchIn) (*mcp.CallToolResult, mcpOutcomeOut, error) {
 		req := in.request()
+		remote, err := s.autoMCPLaunchRemote(req.Agent)
+		if err != nil {
+			return nil, mcpOutcomeOut{}, err
+		}
+		req.Remote = remote
 		_, refs, err := s.checkLaunchRequest(req)
 		if err != nil {
 			return nil, mcpOutcomeOut{}, err
@@ -918,10 +924,10 @@ func validateLaunchFields(req launchRequest) error {
 		return errors.New("agent の値が不正")
 	}
 	if req.Agent == "remote" {
-		return errors.New("agent の \"remote\" は廃止されました。エージェントを自動起動しない場合は agent に \"none\" を指定し、remote login は remote: true で有効にしてください")
+		return errors.New("agent の \"remote\" は廃止されました。エージェントを自動起動しない場合は agent に \"none\" を指定し、remote login を有効にしてください")
 	}
 	if req.Agent == "none" && !req.Remote {
-		return errors.New("agent が \"none\" のときは remote を true にしてください (API 中継も remote login も無い VM は起動できません)")
+		return errors.New("agent が \"none\" のときは remote login が必要です (API 中継も remote login も無い VM は起動できません)")
 	}
 	if req.Image != "" && !validLaunchAgent(req.Image) {
 		return errors.New("image の値が不正")
@@ -972,6 +978,18 @@ func validateLaunchFields(req launchRequest) error {
 		return fmt.Errorf("リモート URL は %d 件までです", maxLaunchURLs)
 	}
 	return nil
+}
+
+// autoMCPLaunchRemote は MCP の launch_run で remote login を有効にするかを
+// hub の設定から決める。Tailscale の auth key を取得できるなら有効にする。
+// agent が none のときは remote login が必須なので、取得できない理由を返す。
+func (s *Server) autoMCPLaunchRemote(agent string) (bool, error) {
+	if _, err := s.cfg.Remote.AuthKey(); err == nil {
+		return true, nil
+	} else if agent == "none" {
+		return false, fmt.Errorf("agent が \"none\" のときは remote login が必要だが、%w", err)
+	}
+	return false, nil
 }
 
 // checkLaunchRequest は launch_run の入力を handleLaunch と同じ規則で確かめ、

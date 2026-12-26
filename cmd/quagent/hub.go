@@ -126,6 +126,7 @@ func cmdHub(args []string) error {
 			PasswordHash: pol.OperatorPasswordHash(),
 		},
 		RemoteRepos:   cfg.RemoteRepos,
+		Remote:        cfg.Remote,
 		ExternalTools: externalTools,
 		Agents:        AgentCatalog(),
 		Logger:        func(s string) { logf("%s", s) },

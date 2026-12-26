@@ -60,6 +60,10 @@ type Config struct {
 	// RemoteRepos はリモートリポジトリから run を起動するときの許可ホスト。
 	// nil または AllowedHosts が空なら起動を拒否する。
 	RemoteRepos *config.RemoteReposPolicy
+	// Remote は remote login (Tailscale 経由の SSH) の設定。MCP の launch_run は
+	// ここから Tailscale の auth key を取得できるときだけ remote login を自動で
+	// 有効にする。
+	Remote *config.RemotePolicy
 	// ExternalTools は起動フォームの外部ツール選択肢 (設定の tool_servers /
 	// mcp_servers)。空ならフォームに外部ツールの項目を出さない。
 	ExternalTools []config.ExternalTool
