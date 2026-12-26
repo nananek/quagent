@@ -218,9 +218,9 @@ func startFakeOpenCodeTurnUpstream(t *testing.T, sock string) *fakeOpenCodeTurnU
 				http.Error(w, "failed", http.StatusServiceUnavailable)
 				return
 			}
-			items := make([]map[string]string, 0, len(active))
+			items := make(map[string]any, len(active))
 			for _, id := range active {
-				items = append(items, map[string]string{"id": id})
+				items[id] = map[string]any{"id": id}
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": items})
@@ -351,6 +351,35 @@ func writeFakeOpenCodeMessages(w http.ResponseWriter, r *http.Request) {
 		"data":   messages[offset:end],
 		"cursor": map[string]any{"previous": nil, "next": next},
 	})
+}
+
+// TestParseOpenCodeSessionIDs は実行中セッション集合の object-map 形式と
+// 既存の配列形式を受け付けることを確かめる。
+func TestParseOpenCodeSessionIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want string
+	}{
+		{"実行中の object-map", `{"data":{"ses_b":{"id":"ses_b"},"ses_a":null,"other":{}}}`, "ses_a,ses_b"},
+		{"空の値でもキーを ID にする", `{"data":{"ses_a":"","ses_b":{}}}`, "ses_a,ses_b"},
+		{"空の object-map", `{"data":{}}`, ""},
+		{"オブジェクト配列", `{"data":[{"id":"ses_c"}]}`, "ses_c"},
+		{"文字列配列", `{"data":["ses_d"]}`, "ses_d"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseOpenCodeSessionIDs([]byte(tc.body))
+			if err != nil {
+				t.Fatalf("parseOpenCodeSessionIDs: %v", err)
+			}
+			if strings.Join(got, ",") != tc.want {
+				t.Errorf("IDs = %v, want %q", got, tc.want)
+			}
+		})
+	}
+	if _, err := parseOpenCodeSessionIDs([]byte(`{"data":{"other":{}}}`)); err == nil {
+		t.Error("セッション ID キーの無い object-map がエラーにならない")
+	}
 }
 
 // TestOpenCodeRequestGeneralized は共通クライアントがメソッド・パス・クエリ・
