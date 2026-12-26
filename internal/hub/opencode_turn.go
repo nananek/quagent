@@ -36,14 +36,17 @@ type openCodePendingForm struct {
 }
 
 // openCodeTurnState は wait_opencode_turn と SSE が返すスナップショット。
+// DescendantsRunning は取得できたときだけ入れる (0 件と取得失敗を区別する)。
 type openCodeTurnState struct {
-	State   string                `json:"state"`
-	Outcome string                `json:"outcome"`
-	Busy    bool                  `json:"busy"`
-	Idle    string                `json:"idle"`
-	Updated string                `json:"updated"`
-	Tokens  openCodeTokenUsage    `json:"tokens"`
-	Pending []openCodePendingForm `json:"pending,omitempty"`
+	State              string                `json:"state"`
+	Outcome            string                `json:"outcome"`
+	Busy               bool                  `json:"busy"`
+	Idle               string                `json:"idle"`
+	Updated            string                `json:"updated"`
+	Tokens             openCodeTokenUsage    `json:"tokens"`
+	Pending            []openCodePendingForm `json:"pending,omitempty"`
+	DescendantsRunning *int                  `json:"descendants_running,omitempty"`
+	DescendantsError   string                `json:"descendants_error,omitempty"`
 }
 
 func openCodeTurnStateFrom(st openCodeState) openCodeTurnState {
@@ -78,11 +81,28 @@ func (s *Server) openCodeTurnSnapshot(ctx context.Context, sess *Session, sessio
 	return out, waitCh, nil
 }
 
-// waitOpenCodeTurn は opencode の 1 ターンを待つ。現在の busy/idle を基準にし、
+// waitOpenCodeTurn は opencode の 1 ターンを待ち、返り値に実行中の子孫
+// セッション件数を添える。子孫の取得に失敗しても待ちの結果はそのまま返し、
+// 失敗理由を DescendantsError に入れる。
+func (s *Server) waitOpenCodeTurn(ctx context.Context, sess *Session, sessionID string, timeoutS int) (openCodeTurnState, error) {
+	out, err := s.waitOpenCodeTurnCore(ctx, sess, sessionID, timeoutS)
+	if err != nil {
+		return out, err
+	}
+	count, derr := s.fetchOpenCodeDescendantsRunning(context.WithoutCancel(ctx), sess, sessionID)
+	if derr != nil {
+		out.DescendantsError = derr.Error()
+	} else {
+		out.DescendantsRunning = &count
+	}
+	return out, nil
+}
+
+// waitOpenCodeTurnCore は opencode の 1 ターンを待つ。現在の busy/idle を基準にし、
 // busy > idle を一度見たあとに idle >= busy へ戻ったら idle として返す。
 // timeout 時は現在のスナップショットをそのまま返す (busy なら state=busy、
 // ターンが起きていない・終わっているなら state=idle)。
-func (s *Server) waitOpenCodeTurn(ctx context.Context, sess *Session, sessionID string, timeoutS int) (openCodeTurnState, error) {
+func (s *Server) waitOpenCodeTurnCore(ctx context.Context, sess *Session, sessionID string, timeoutS int) (openCodeTurnState, error) {
 	if timeoutS < 0 {
 		return openCodeTurnState{}, errors.New("timeout_s の値が不正")
 	}

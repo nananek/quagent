@@ -849,6 +849,9 @@ func TestMCPWaitOpenCodeTurnTransition(t *testing.T) {
 	if tokens, _ := out["tokens"].(map[string]any); fmt.Sprint(tokens["input"]) != "10" || fmt.Sprint(tokens["output"]) != "20" {
 		t.Errorf("tokens = %v", out["tokens"])
 	}
+	if got, ok := out["descendants_running"]; !ok || fmt.Sprint(got) != "0" {
+		t.Errorf("子孫なしの descendants_running = %v (present=%v), want 0", got, ok)
+	}
 
 	// idle の baseline ではすぐ返らず、busy を一度見てから idle で返す。
 	upstream.set(1700000020000, 1700000030000, 1700000025000, "succeeded")
@@ -935,6 +938,75 @@ func TestMCPWaitOpenCodeTurnTimeout(t *testing.T) {
 	}
 }
 
+// TestMCPWaitOpenCodeTurnDescendants は実行中の子・孫セッションを数え、
+// timeout と idle の応答に descendants_running を付けることを確かめる。
+func TestMCPWaitOpenCodeTurnDescendants(t *testing.T) {
+	shortenMCPOpenCodeWait(t, 150*time.Millisecond)
+	shortenOpenCodeTurnPoll(t, 10*time.Millisecond)
+	s, token := mcpTestServer(t)
+	sock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
+	upstream := startFakeOpenCodeTurnUpstream(t, sock)
+	upstream.set(1700000020000, 1700000010000, 1700000015000, "running")
+	upstream.setDescendants("ses_turn", "ses_child_busy", "ses_child_idle")
+	upstream.setDescendants("ses_child_busy", "ses_grand_busy")
+	upstream.setDescendants("ses_child_idle", "ses_grand_idle")
+	upstream.setActive("ses_child_busy", "ses_grand_busy", "ses_unrelated")
+	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
+	sess.OpenCode = sock
+	if err := s.reg.add(sess); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	// timeout で busy のまま返っても子孫の件数を添える。
+	out := mcpStructured(t, callMCPTool(t, session, "wait_opencode_turn", map[string]any{
+		"session_id": "r1", "session": "ses_turn",
+	}))
+	if out["state"] != openCodeTurnStateBusy || out["busy"] != true {
+		t.Fatalf("timeout の結果 = %v", out)
+	}
+	if got := out["descendants_running"]; fmt.Sprint(got) != "2" {
+		t.Errorf("timeout の descendants_running = %v, want 2", got)
+	}
+
+	// busy → idle の遷移で返るときにも件数を添える。
+	before := upstream.readCount()
+	result := make(chan *mcp.CallToolResult, 1)
+	go func() {
+		result <- callMCPTool(t, session, "wait_opencode_turn", map[string]any{
+			"session_id": "r1", "session": "ses_turn",
+		})
+	}()
+	waitRegistered(t, "wait_opencode_turn の baseline 読み取り", func() bool {
+		return upstream.readCount() >= before+2
+	})
+	upstream.set(1700000020000, 1700000030000, 1700000025000, "succeeded")
+	out = mcpStructured(t, <-result)
+	if out["state"] != openCodeTurnStateIdle || out["busy"] != false {
+		t.Fatalf("idle の結果 = %v", out)
+	}
+	if got := out["descendants_running"]; fmt.Sprint(got) != "2" {
+		t.Errorf("idle の descendants_running = %v, want 2", got)
+	}
+
+	// 子孫の取得に失敗しても待ち本体は返り、descendants_running は省く。
+	upstream.setDescendantsFailure(true)
+	out = mcpStructured(t, callMCPTool(t, session, "wait_opencode_turn", map[string]any{
+		"session_id": "r1", "session": "ses_turn",
+	}))
+	if out["state"] != openCodeTurnStateIdle {
+		t.Fatalf("取得失敗時の state = %v", out["state"])
+	}
+	if _, ok := out["descendants_running"]; ok {
+		t.Errorf("取得失敗時に descendants_running が入った: %v", out["descendants_running"])
+	}
+	if errText, _ := out["descendants_error"].(string); errText == "" {
+		t.Errorf("取得失敗時に descendants_error が無い: %v", out)
+	}
+}
+
 // TestMCPWaitOpenCodeTurnWaitingInput は relay の未回答フォームが console.sock
 // 経由で hub に届くと、wait_opencode_turn が waiting_input と pending を返す
 // ことを確かめる。
@@ -945,6 +1017,8 @@ func TestMCPWaitOpenCodeTurnWaitingInput(t *testing.T) {
 	sock := paths.OpenCodeSocket(filepath.Join(paths.RunsDir(), "r1"))
 	upstream := startFakeOpenCodeTurnUpstream(t, sock)
 	upstream.set(1700000020000, 1700000010000, 1700000015000, "running")
+	upstream.setDescendants("ses_turn", "ses_child")
+	upstream.setActive("ses_child")
 	consolePath := testConsolePath(t, "r1")
 	fc := newApprovalsConsole(t, consolePath)
 	sess := mustTestSession(t, "r1", "alpha", "/repo/a", "opencode")
@@ -974,6 +1048,9 @@ func TestMCPWaitOpenCodeTurnWaitingInput(t *testing.T) {
 	}))
 	if out["state"] != openCodeTurnStateWaitingInput {
 		t.Fatalf("waiting_input の state = %v", out["state"])
+	}
+	if got := out["descendants_running"]; fmt.Sprint(got) != "1" {
+		t.Errorf("waiting_input の descendants_running = %v, want 1", got)
 	}
 	pending, ok := out["pending"].([]any)
 	if !ok || len(pending) != 1 {

@@ -503,6 +503,7 @@ const (
 	openCodeSkillDescriptionRunes = 200
 	openCodeSkillsLimit           = 200
 	openCodePromptTextMaxRunes    = 32000
+	openCodeDescendantsTimeout    = 3 * time.Second
 )
 
 type openCodeSessionSummary struct {
@@ -718,6 +719,161 @@ func (s *Server) fetchOpenCodeSessions(ctx context.Context, sess *Session) ([]op
 		})
 	}
 	return out, nil
+}
+
+// parseOpenCodeSessionIDs はセッション一覧や実行中セッション集合の応答から
+// セッション ID を取り出す。data で包まれた配列と、ID 文字列または id を
+// 持つオブジェクトの配列を受け付ける。
+func parseOpenCodeSessionIDs(body []byte) ([]string, error) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("空の応答")
+	}
+	if trimmed[0] == '{' {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &obj); err != nil {
+			return nil, err
+		}
+		if raw, ok := obj["data"]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			trimmed = bytes.TrimSpace(raw)
+		} else if raw, ok := obj["id"]; ok {
+			var id string
+			if err := json.Unmarshal(raw, &id); err != nil {
+				return nil, err
+			}
+			if id == "" {
+				return nil, nil
+			}
+			return []string{id}, nil
+		} else {
+			for _, key := range []string{"items", "ids", "sessions", "active"} {
+				if raw, ok := obj[key]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+					return parseOpenCodeSessionIDs(raw)
+				}
+			}
+			return nil, fmt.Errorf("セッション一覧の形式が不正")
+		}
+	}
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, fmt.Errorf("セッション一覧の形式が不正")
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(trimmed, &items); err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		item = bytes.TrimSpace(item)
+		if len(item) == 0 {
+			continue
+		}
+		if item[0] == '"' {
+			var id string
+			if err := json.Unmarshal(item, &id); err != nil {
+				return nil, err
+			}
+			if id != "" {
+				out = append(out, id)
+			}
+			continue
+		}
+		var ref struct {
+			ID        string `json:"id"`
+			SessionID string `json:"sessionID"`
+			Session   string `json:"session_id"`
+		}
+		if err := json.Unmarshal(item, &ref); err != nil {
+			return nil, err
+		}
+		id := ref.ID
+		if id == "" {
+			id = ref.SessionID
+		}
+		if id == "" {
+			id = ref.Session
+		}
+		if id != "" {
+			out = append(out, id)
+		}
+	}
+	return out, nil
+}
+
+// fetchOpenCodeActiveSessionIDs は GET /api/session/active で、このサーバー
+// プロセスで実行中のセッション集合を返す。
+func (s *Server) fetchOpenCodeActiveSessionIDs(ctx context.Context, sess *Session) (map[string]bool, error) {
+	body, err := s.openCodeRequest(ctx, sess, openCodeAPIRequest{
+		method: http.MethodGet,
+		path:   "/api/session/active",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("opencode の実行中セッションを取得できない: %w", err)
+	}
+	ids, err := parseOpenCodeSessionIDs(body)
+	if err != nil {
+		return nil, fmt.Errorf("opencode の実行中セッションを解釈できない: %w", err)
+	}
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
+}
+
+// fetchOpenCodeChildSessionIDs は GET /api/session?parentID=<id> で直接の
+// 子セッション ID を返す。
+func (s *Server) fetchOpenCodeChildSessionIDs(ctx context.Context, sess *Session, parentID string) ([]string, error) {
+	q := url.Values{}
+	q.Set("parentID", parentID)
+	body, err := s.openCodeRequest(ctx, sess, openCodeAPIRequest{
+		method: http.MethodGet,
+		path:   "/api/session",
+		query:  q,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("opencode の子セッションを取得できない: %w", err)
+	}
+	ids, err := parseOpenCodeSessionIDs(body)
+	if err != nil {
+		return nil, fmt.Errorf("opencode の子セッションを解釈できない: %w", err)
+	}
+	return ids, nil
+}
+
+// fetchOpenCodeDescendantsRunning は親から子・孫を辿り、実行中の子孫セッション
+// の件数を返す。取得に失敗した場合はエラーを返し、部分的な件数は返さない。
+func (s *Server) fetchOpenCodeDescendantsRunning(ctx context.Context, sess *Session, sessionID string) (int, error) {
+	if sess == nil || sess.OpenCode == "" {
+		return 0, fmt.Errorf("opencode socket が無い")
+	}
+	ctx, cancel := context.WithTimeout(ctx, openCodeDescendantsTimeout)
+	defer cancel()
+	active, err := s.fetchOpenCodeActiveSessionIDs(ctx, sess)
+	if err != nil {
+		return 0, err
+	}
+	visited := map[string]bool{sessionID: true}
+	queue := []string{sessionID}
+	running := 0
+	for len(queue) > 0 {
+		parent := queue[0]
+		queue = queue[1:]
+		children, err := s.fetchOpenCodeChildSessionIDs(ctx, sess, parent)
+		if err != nil {
+			return 0, err
+		}
+		for _, child := range children {
+			if child == "" || visited[child] {
+				continue
+			}
+			visited[child] = true
+			if active[child] {
+				running++
+			}
+			queue = append(queue, child)
+		}
+	}
+	return running, nil
 }
 
 // fetchOpenCodeState は GET /api/session/<session> から実行中かどうか、
