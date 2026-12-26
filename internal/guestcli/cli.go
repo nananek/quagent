@@ -14,6 +14,7 @@ import (
 
 	"github.com/nananek/quagent/internal/access"
 	"github.com/nananek/quagent/internal/control"
+	"github.com/nananek/quagent/internal/pr"
 )
 
 // Options は CLI の接続先と出力先。テストで差し替える。
@@ -454,6 +455,7 @@ func runPR(args []string, o Options) error {
 	fromBranch := fs.String("from-branch", "", "PR の基盤にした origin の既存ブランチ (省略時は upstream から自動)")
 	draft := fs.Bool("draft", false, "ドラフト PR にする / 戻す")
 	ready := fs.Bool("ready", false, "既存のドラフト PR をレビュー可能にする")
+	note := fs.String("note", "", "承認者に見せる備考 (質問への回答など)")
 	jsonOut := fs.Bool("json", false, "JSON で出力する")
 	if err := parseFlags(fs, args[1:]); err != nil {
 		return err
@@ -501,13 +503,17 @@ func runPR(args []string, o Options) error {
 		return err
 	}
 	res, err := cl.PRCreate(control.PRRequest{
-		Repo: *repo, Branch: *branch, Title: *title, Body: text, Base: *base, FromBranch: from, Draft: draftPtr,
+		Repo: *repo, Branch: *branch, Title: *title, Body: text, Base: *base, FromBranch: from, Draft: draftPtr, Note: *note,
 	})
 	if err != nil {
 		return err
 	}
 	if *jsonOut {
 		return json.NewEncoder(o.Stdout).Encode(res)
+	}
+	if res.Status == pr.StatusQuestion {
+		fmt.Fprintf(o.Stdout, "status: %s\nquestion: %s\n", res.Status, res.Question)
+		return nil
 	}
 	verb := "更新"
 	if res.Created {

@@ -31,6 +31,7 @@ var DefaultProtected = []string{"main", "master", "develop"}
 // 敵対的なエージェントに host の資源 (署名・ディスク・Git サーバー) を使い潰させない上限。
 const (
 	maxTitleRunes = 256
+	maxNoteRunes  = 1000
 	maxBodyBytes  = 60000
 	maxNewCommits = 500 // 1 回の依頼で署名し直すコミット数
 	maxBranches   = 10  // 1 回の run で PR にできるブランチ数
@@ -55,7 +56,12 @@ type Request struct {
 	// Draft は PR をドラフトにするか。nil なら、作成時は通常の PR を作り、
 	// 既存 PR のドラフト状態は変えない。
 	Draft *bool
+	// Note は承認者に見せる備考 (直前の質問への回答など)。空なら出さない。
+	Note string
 }
+
+// StatusQuestion は承認者が判断の代わりに質問を返したことを表す Result.Status。
+const StatusQuestion = "question"
 
 // Result は依頼の結果。
 type Result struct {
@@ -67,6 +73,10 @@ type Result struct {
 	Signed  int    `json:"signed"`  // 今回署名し直したコミット数
 	Created bool   `json:"created"` // PR を新しく作った
 	Draft   bool   `json:"draft"`   // 依頼後の PR のドラフト状態
+	// Status は承認者から質問が返ったときだけ "question" になる。
+	Status string `json:"status,omitempty"`
+	// Question は承認者が返した質問文。質問が無ければ空。
+	Question string `json:"question,omitempty"`
 	// BranchesUsed / BranchesLimit / BranchesRemaining は、この run で PR に
 	// したブランチ数・上限・残り。失敗した依頼でも現在の値を返す。
 	BranchesUsed      int `json:"branches_used"`
@@ -296,9 +306,14 @@ func (p *Publisher) publish(req Request) (Result, error) {
 	if utf8.RuneCountInString(req.Title) > maxTitleRunes || len(req.Body) > maxBodyBytes {
 		return Result{}, fmt.Errorf("タイトルは %d 文字、本文は %d バイトまで", maxTitleRunes, maxBodyBytes)
 	}
+	req.Note = strings.TrimSpace(req.Note)
+	if utf8.RuneCountInString(req.Note) > maxNoteRunes {
+		return Result{}, fmt.Errorf("備考は %d 文字まで", maxNoteRunes)
+	}
 	if wait := p.MinInterval - time.Since(p.last); wait > 0 {
 		return Result{}, fmt.Errorf("PR の依頼は %s おきにしかできない。%s 後にもう一度", p.MinInterval, wait.Round(time.Second))
 	}
+	prevLast := p.last
 	p.last = time.Now()
 	base := req.Base
 	if base == "" {
@@ -320,6 +335,12 @@ func (p *Publisher) publish(req Request) (Result, error) {
 		ar := req
 		ar.Base = base
 		if err := p.Approve(ar); err != nil {
+			var q interface{ ApprovalQuestion() string }
+			if errors.As(err, &q) {
+				// 質問は再申請のための決着なので、依頼間隔を消費しない。
+				p.last = prevLast
+				return Result{Status: StatusQuestion, Question: strings.TrimSpace(q.ApprovalQuestion())}, nil
+			}
 			return Result{}, err
 		}
 	}

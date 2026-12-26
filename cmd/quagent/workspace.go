@@ -281,7 +281,7 @@ func newWorkspacePublisher(cfg *config.Config, targets []repoTarget, work string
 		if prApproval {
 			repoName := approvalName
 			p.Approve = func(req pr.Request) error {
-				return con.AskPR(console.PRInfo{Repo: repoName, Branch: req.Branch, Base: req.Base, FromBranch: req.FromBranch, Title: req.Title, Body: req.Body, Draft: req.Draft})
+				return con.AskPR(console.PRInfo{Repo: repoName, Branch: req.Branch, Base: req.Base, FromBranch: req.FromBranch, Title: req.Title, Body: req.Body, Draft: req.Draft, Note: req.Note})
 			}
 		}
 		pubs[t.Name] = p

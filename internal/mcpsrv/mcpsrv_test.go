@@ -265,6 +265,7 @@ func TestHandlerToolsIntegration(t *testing.T) {
 			"body":        "PR body",
 			"from_branch": "existing-pr",
 			"draft":       true,
+			"note":        "回答です",
 		},
 	})
 	if err != nil {
@@ -281,6 +282,9 @@ func TestHandlerToolsIntegration(t *testing.T) {
 	}
 	if lastReq.FromBranch != "existing-pr" {
 		t.Errorf("from_branch が Publisher に渡っていない: %+v", lastReq)
+	}
+	if lastReq.Note != "回答です" {
+		t.Errorf("note が Publisher に渡っていない: %+v", lastReq)
 	}
 	if len(logs) == 0 || !strings.Contains(logs[0], "PR を作成") {
 		t.Errorf("expected log message for PR creation, got %v", logs)
@@ -540,5 +544,51 @@ func TestCreatePullRequestBranchUsage(t *testing.T) {
 	}
 	if !strings.Contains(text, "上限") {
 		t.Errorf("上限エラーと分からない文面: %s", text)
+	}
+}
+
+// TestCreatePullRequestQuestion は質問で差し戻された依頼がエラーではなく
+// status=question と質問文つきの結果で返ることを確かめる。
+func TestCreatePullRequestQuestion(t *testing.T) {
+	var logs []string
+	var lastReq pr.Request
+	pub := testPublisher{
+		res:  pr.Result{Status: pr.StatusQuestion, Question: "根拠は?", BranchesUsed: 1, BranchesLimit: 10, BranchesRemaining: 9},
+		last: &lastReq,
+	}
+	h := Handler(nil, pub, func(s string) { logs = append(logs, s) }, nil)
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.1.0"}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp", DisableStandaloneSSE: true}, nil)
+	if err != nil {
+		t.Fatalf("client.Connect failed: %v", err)
+	}
+	defer session.Close()
+	res, err := session.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "create_pull_request",
+		Arguments: map[string]any{"branch": "feature", "title": "t", "body": "b", "note": "回答です"},
+	})
+	if err != nil {
+		t.Fatalf("CallTool failed: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("質問がエラー扱いになった: %v", res.Content)
+	}
+	raw, _ := json.Marshal(res.StructuredContent)
+	var out pr.Result
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatalf("構造化出力を読めない: %v", err)
+	}
+	if out.Status != pr.StatusQuestion || out.Question != "根拠は?" {
+		t.Errorf("質問の結果 = %+v", out)
+	}
+	if lastReq.Note != "回答です" {
+		t.Errorf("note = %q", lastReq.Note)
+	}
+	if len(logs) == 0 || !strings.Contains(logs[0], "質問が返った") || strings.Contains(logs[0], "PR を作成") {
+		t.Errorf("質問時のログ = %v", logs)
 	}
 }

@@ -202,6 +202,7 @@
         if (s.from_branch) appendReason(card, s.from_branch, "起動元ブランチ: ");
         appendReason(card, s.title);
         appendReason(card, s.body);
+        appendReason(card, s.note, "備考: ");
         appendDecisions();
         break;
       }

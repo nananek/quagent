@@ -148,16 +148,33 @@ func TestPRCreate(t *testing.T) {
 	h, _, pub := newTestHandler(t)
 	draft := true
 	rec := doJSON(t, h, http.MethodPost, Prefix+"/pr/create", PRRequest{
-		Repo: "api", Branch: "feat/x", Title: "add", Body: "body", Base: "main", FromBranch: "existing-pr", Draft: &draft,
+		Repo: "api", Branch: "feat/x", Title: "add", Body: "body", Base: "main", FromBranch: "existing-pr", Draft: &draft, Note: "回答です",
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if pub.got.Repo != "api" || pub.got.Branch != "feat/x" || pub.got.Title != "add" || pub.got.Base != "main" || pub.got.FromBranch != "existing-pr" || pub.got.Draft == nil || !*pub.got.Draft {
+	if pub.got.Repo != "api" || pub.got.Branch != "feat/x" || pub.got.Title != "add" || pub.got.Base != "main" || pub.got.FromBranch != "existing-pr" || pub.got.Note != "回答です" || pub.got.Draft == nil || !*pub.got.Draft {
 		t.Fatalf("publisher got %+v", pub.got)
 	}
 	if !strings.Contains(rec.Body.String(), "https://example.com/pr/1") {
 		t.Fatalf("body=%s", rec.Body.String())
+	}
+
+	// 質問はエラーではなく結果として返り、質問文が JSON に載る。
+	pub.res = pr.Result{Status: pr.StatusQuestion, Question: "根拠は?"}
+	rec = doJSON(t, h, http.MethodPost, Prefix+"/pr/create", PRRequest{Branch: "feat/x", Title: "t", Body: "b", Note: "回答"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("question status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var qres pr.Result
+	if err := json.Unmarshal(rec.Body.Bytes(), &qres); err != nil {
+		t.Fatal(err)
+	}
+	if qres.Status != pr.StatusQuestion || qres.Question != "根拠は?" {
+		t.Fatalf("question result = %+v", qres)
+	}
+	if pub.got.Note != "回答" {
+		t.Fatalf("question note = %q", pub.got.Note)
 	}
 }
 

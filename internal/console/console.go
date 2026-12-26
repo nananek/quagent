@@ -63,6 +63,7 @@ type Msg struct {
 	Title      string `json:"title,omitempty"`
 	Body       string `json:"body,omitempty"`
 	Draft      *bool  `json:"draft,omitempty"`
+	Note       string `json:"note,omitempty"`
 
 	// 動的ヘッダ・メソッド緩和 (relaxrequest / relaxsettled) の内容。
 	RelaxHost    string   `json:"relax_host,omitempty"`
@@ -261,6 +262,8 @@ type PRInfo struct {
 	Body       string
 	// Draft は PR のドラフト状態の希望。nil なら現状維持 (新規は通常の PR)。
 	Draft *bool
+	// Note は承認者に見せる備考 (直前の質問への回答など)。
+	Note string
 }
 
 type prRequest struct {
@@ -270,6 +273,7 @@ type prRequest struct {
 	done     chan struct{}
 	status   access.Status
 	approved bool
+	question string
 }
 
 // DockerImageInfo は承認コンソールに諮る Docker イメージ取得の内容。
@@ -405,7 +409,7 @@ func (s *Server) serve(c net.Conn) {
 		case "clipdecide":
 			s.clipDecide(msg.ID, msg.Status == access.Approved)
 		case "prdecide":
-			s.settlePR(msg.ID, msg.Status)
+			s.settlePR(msg.ID, msg.Status, msg.Question)
 		case "dockerdecide":
 			s.settleDocker(msg.ID, msg.Status)
 		case "batchdecide":
@@ -548,10 +552,16 @@ func (s *Server) ApplyDecision(m Msg) (applied bool, err error) {
 		}
 		return true, nil
 	case "prdecide":
-		if m.Status != access.Approved && m.Status != access.Denied && m.Status != access.TimedOut {
+		switch m.Status {
+		case access.Approved, access.Denied, access.TimedOut:
+		case access.Question:
+			if strings.TrimSpace(m.Question) == "" {
+				return false, fmt.Errorf("PR の質問が空")
+			}
+		default:
 			return false, fmt.Errorf("PR の判断が不正: %s", m.Status)
 		}
-		return s.settlePR(m.ID, m.Status), nil
+		return s.settlePR(m.ID, m.Status, m.Question), nil
 	case "dockerdecide":
 		if m.Status != access.Approved && m.Status != access.Denied && m.Status != access.TimedOut {
 			return false, fmt.Errorf("Docker 取得の判断が不正: %s", m.Status)
@@ -692,8 +702,23 @@ func (s *Server) relaxRequestMsg(r *access.RelaxRequest) Msg {
 		DeadlineUnix: deadline.Unix()}
 }
 
+// PRQuestionError は PR 作成の承認で、承認者が判断の代わりに質問を返した
+// ことを表す。PR は作成されず、呼び出し側は質問に答えて再申請する。
+type PRQuestionError struct {
+	Question string
+}
+
+func (e *PRQuestionError) Error() string {
+	return "PR の作成承認で質問が返った。質問に答えて再度 create_pull_request してください: " + e.Question
+}
+
+// ApprovalQuestion は質問文を返す。pr.Publisher が質問による差し戻しを
+// 通常の失敗と区別するために使う。
+func (e *PRQuestionError) ApprovalQuestion() string { return e.Question }
+
 // AskPR は PR の作成を承認コンソールに諮り、承認されるまで待つ。拒否・時間切れ・
-// 終了ならエラーを返し、呼び出し側 (pr.Publisher) は push しない。
+// 終了ならエラーを返し、呼び出し側 (pr.Publisher) は push しない。質問が返った
+// 場合も *PRQuestionError を返し、PR は作成しない。
 func (s *Server) AskPR(info PRInfo) error {
 	req := &prRequest{info: info, created: time.Now(), done: make(chan struct{})}
 	s.prMu.Lock()
@@ -715,6 +740,9 @@ func (s *Server) AskPR(info PRInfo) error {
 		s.settlePR(req.id, access.Denied)
 		return fmt.Errorf("終了したので PR を作らなかった")
 	}
+	if req.status == access.Question {
+		return &PRQuestionError{Question: req.question}
+	}
 	if req.approved {
 		return nil
 	}
@@ -725,7 +753,7 @@ func (s *Server) AskPR(info PRInfo) error {
 }
 
 // settlePR は承認待ちの PR を決着させ、UI に知らせる。既に決着していれば何もしない。
-func (s *Server) settlePR(id int, status access.Status) bool {
+func (s *Server) settlePR(id int, status access.Status, question ...string) bool {
 	s.prMu.Lock()
 	idx := -1
 	for i, r := range s.prPending {
@@ -742,10 +770,13 @@ func (s *Server) settlePR(id int, status access.Status) bool {
 	s.prPending = append(s.prPending[:idx], s.prPending[idx+1:]...)
 	req.status = status
 	req.approved = status == access.Approved
+	if len(question) > 0 && status == access.Question {
+		req.question = question[0]
+	}
 	s.prMu.Unlock()
 	s.clearNotifyApproval("prrequest", id)
 	close(req.done)
-	s.broadcast(Msg{Type: "prsettled", ID: id, Status: status})
+	s.broadcast(Msg{Type: "prsettled", ID: id, Status: status, Question: req.question})
 	return true
 }
 
@@ -753,6 +784,7 @@ func (s *Server) prRequestMsg(r *prRequest) Msg {
 	deadline := r.created.Add(s.decisionTimeout)
 	return Msg{Type: "prrequest", ID: r.id, Repo: r.info.Repo, Branch: r.info.Branch, Base: r.info.Base,
 		FromBranch: r.info.FromBranch, Title: r.info.Title, Body: r.info.Body, Draft: r.info.Draft,
+		Note:     r.info.Note,
 		Deadline: deadline.Format("15:04:05"), DeadlineUnix: deadline.Unix()}
 }
 

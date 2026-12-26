@@ -103,16 +103,19 @@ func TestApprovalsDecideRunMatrix(t *testing.T) {
 		{name: "dockerrequest/denied/once", reqKind: "dockerrequest", status: denied, kind: "once", wantHTTP: http.StatusBadRequest},
 		{name: "clip/denied/once", reqKind: "clip", status: denied, kind: "once", wantHTTP: http.StatusBadRequest},
 
-		// status=question: request / relaxrequest だけ受理し、質問文が必須。
+		// status=question: request / relaxrequest / prrequest だけ受理し、質問文が必須。
 		{name: "request/question", reqKind: "request", status: question, question: "何に使いますか", wantHTTP: http.StatusOK, wantMsgType: "decide"},
 		{name: "relaxrequest/question", reqKind: "relaxrequest", status: question, question: "どの API ですか", wantHTTP: http.StatusOK, wantMsgType: "relaxdecide"},
+		{name: "prrequest/question", reqKind: "prrequest", status: question, question: "何に使いますか", wantHTTP: http.StatusOK, wantMsgType: "prdecide"},
 		{name: "request/question/empty", reqKind: "request", status: question, wantHTTP: http.StatusBadRequest},
 		{name: "request/question/blank", reqKind: "request", status: question, question: "  ", wantHTTP: http.StatusBadRequest},
 		{name: "request/question/with-kind", reqKind: "request", status: question, kind: "once", question: "何に使いますか", wantHTTP: http.StatusBadRequest},
 		{name: "relaxrequest/question/empty", reqKind: "relaxrequest", status: question, wantHTTP: http.StatusBadRequest},
 		{name: "relaxrequest/question/with-kind", reqKind: "relaxrequest", status: question, kind: "session", question: "どの API ですか", wantHTTP: http.StatusBadRequest},
 		{name: "batchrequest/question", reqKind: "batchrequest", status: question, question: "何に使いますか", wantHTTP: http.StatusBadRequest},
-		{name: "prrequest/question", reqKind: "prrequest", status: question, question: "何に使いますか", wantHTTP: http.StatusBadRequest},
+		{name: "prrequest/question/empty", reqKind: "prrequest", status: question, wantHTTP: http.StatusBadRequest},
+		{name: "prrequest/question/blank", reqKind: "prrequest", status: question, question: "  ", wantHTTP: http.StatusBadRequest},
+		{name: "prrequest/question/with-kind", reqKind: "prrequest", status: question, kind: "once", question: "何に使いますか", wantHTTP: http.StatusBadRequest},
 		{name: "dockerrequest/question", reqKind: "dockerrequest", status: question, question: "何に使いますか", wantHTTP: http.StatusBadRequest},
 		{name: "clip/question", reqKind: "clip", status: question, question: "何に使いますか", wantHTTP: http.StatusBadRequest},
 

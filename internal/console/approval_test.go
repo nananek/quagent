@@ -1,6 +1,7 @@
 package console
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -176,8 +177,32 @@ func TestApplyDecisionPRAndDocker(t *testing.T) {
 	if applied, err := s.ApplyDecision(Msg{Type: "prdecide", ID: prMsg.ID, Status: access.Approved}); applied || err != nil {
 		t.Fatalf("後着の prdecide: applied=%v err=%v", applied, err)
 	}
+	if applied, err := s.ApplyDecision(Msg{Type: "prdecide", ID: prMsg.ID, Status: access.Question, Question: "?"}); applied || err != nil {
+		t.Fatalf("後着の prdecide question: applied=%v err=%v", applied, err)
+	}
+
+	// 質問は PR を決着させ、質問文を AskPR に返す。空の質問や不正な状態は拒否する。
+	prErr = make(chan error, 1)
+	go func() {
+		prErr <- s.AskPR(PRInfo{Branch: "feat/q", Base: "main", Title: "t"})
+	}()
+	prMsg = waitObserved(t, o, "prrequest", func(m Msg) bool { return m.Type == "prrequest" && m.Branch == "feat/q" })
 	if applied, err := s.ApplyDecision(Msg{Type: "prdecide", ID: prMsg.ID, Status: access.Question}); applied || err == nil {
-		t.Fatalf("不正な prdecide: applied=%v err=%v", applied, err)
+		t.Fatalf("空の質問: applied=%v err=%v", applied, err)
+	}
+	if applied, err := s.ApplyDecision(Msg{Type: "prdecide", ID: prMsg.ID, Status: access.Question, Question: "根拠は?"}); !applied || err != nil {
+		t.Fatalf("prdecide question: applied=%v err=%v", applied, err)
+	}
+	var qe *PRQuestionError
+	if err := <-prErr; !errors.As(err, &qe) || qe.Question != "根拠は?" {
+		t.Fatalf("質問の AskPR = %v, want 根拠は?", err)
+	}
+	settled := waitObserved(t, o, "prsettled", func(m Msg) bool { return m.Type == "prsettled" && m.ID == prMsg.ID })
+	if settled.Status != access.Question || settled.Question != "根拠は?" {
+		t.Fatalf("質問の prsettled = %+v", settled)
+	}
+	if applied, err := s.ApplyDecision(Msg{Type: "prdecide", ID: prMsg.ID, Status: access.Question, Question: "?"}); applied || err != nil {
+		t.Fatalf("決着後の prdecide: applied=%v err=%v", applied, err)
 	}
 
 	dockerErr := make(chan error, 1)

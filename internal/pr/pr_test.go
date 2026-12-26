@@ -618,6 +618,58 @@ func TestPublishApprovalGatesPush(t *testing.T) {
 	}
 }
 
+type testApprovalQuestion string
+
+func (e testApprovalQuestion) Error() string            { return "question: " + string(e) }
+func (e testApprovalQuestion) ApprovalQuestion() string { return string(e) }
+
+// 質問で差し戻された依頼は push せず状態つきの結果で返り、質問への回答
+// (Note) を添えた再申請を依頼間隔に邪魔されず何度でも出せる。
+func TestPublishApprovalQuestion(t *testing.T) {
+	f := newFixture(t)
+	run(t, f.guest, "git", "switch", "-q", "-c", "feature")
+	commit(t, f.guest, "a.txt", "a\n")
+
+	f.p.MinInterval = time.Hour
+	var got Request
+	calls := 0
+	f.p.Approve = func(req Request) error {
+		calls++
+		got = req
+		if calls <= 2 {
+			return testApprovalQuestion(fmt.Sprintf("確認 %d", calls))
+		}
+		return nil
+	}
+
+	for i, want := range []string{"確認 1", "確認 2"} {
+		res, err := f.p.Publish(Request{Branch: "feature", Title: "t", Body: "b", Note: fmt.Sprintf(" 回答 %d ", i+1)})
+		if err != nil {
+			t.Fatalf("%d 回目の質問: %v", i+1, err)
+		}
+		if res.Status != StatusQuestion || res.Question != want || res.URL != "" || res.Created || res.Signed != 0 {
+			t.Fatalf("%d 回目の質問結果 = %+v", i+1, res)
+		}
+		if got.Note != fmt.Sprintf("回答 %d", i+1) || got.Base != "main" {
+			t.Fatalf("%d 回目の承認内容 = %+v", i+1, got)
+		}
+		if out, _ := exec.Command("git", "-C", f.origin, "rev-parse", "--verify", "-q", "feature").Output(); len(out) > 0 {
+			t.Fatal("質問で差し戻されたのに push された")
+		}
+	}
+
+	res, err := f.p.Publish(Request{Branch: "feature", Title: "t", Body: "b", Note: "直しました"})
+	if err != nil {
+		t.Fatalf("回答後の再申請: %v", err)
+	}
+	if res.Status != "" || res.Question != "" || res.Signed != 1 {
+		t.Fatalf("再申請の結果 = %+v", res)
+	}
+	if calls != 3 {
+		t.Fatalf("承認呼び出し = %d, want 3", calls)
+	}
+}
+
 // 別の run でも、quagent が前に push したブランチに追加コミットを積める。
 // 前に push したコミットは内容で照合して再利用するので履歴は書き換わらない。
 func TestPublishUpdatesExistingBranch(t *testing.T) {

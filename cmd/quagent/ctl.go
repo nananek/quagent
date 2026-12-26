@@ -379,6 +379,7 @@ func sanitizeEvent(m console.Msg) console.Msg {
 	m.Base = console.Sanitize(m.Base)
 	m.FromBranch = console.Sanitize(m.FromBranch)
 	m.Title = console.Sanitize(m.Title)
+	m.Note = console.Sanitize(m.Note)
 	m.RelaxHost = console.Sanitize(m.RelaxHost)
 	m.RelaxHeaders = sanitizeStrings(m.RelaxHeaders)
 	m.RelaxMethods = sanitizeStrings(m.RelaxMethods)
@@ -445,8 +446,12 @@ func ctlEventLine(m console.Msg) string {
 		if m.FromBranch != "" {
 			from = "  from=" + console.Sanitize(m.FromBranch)
 		}
-		return fmt.Sprintf("[%s] %sid=%d  %s%s -> %s%s  %q", now(), kind("pr"), m.ID,
-			repo, console.Sanitize(m.Branch), console.Sanitize(m.Base), from, console.Sanitize(m.Title))
+		note := ""
+		if m.Note != "" {
+			note = "  note=" + console.Sanitize(m.Note)
+		}
+		return fmt.Sprintf("[%s] %sid=%d  %s%s -> %s%s  %q%s", now(), kind("pr"), m.ID,
+			repo, console.Sanitize(m.Branch), console.Sanitize(m.Base), from, console.Sanitize(m.Title), note)
 	case "dockerrequest":
 		return fmt.Sprintf("[%s] %sid=%d  %s/%s:%s", now(), kind("docker"), m.ID,
 			console.Sanitize(m.DockerRegistry), console.Sanitize(m.DockerRepository), console.Sanitize(m.DockerReference))

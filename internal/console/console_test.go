@@ -3,6 +3,7 @@ package console
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -316,6 +317,29 @@ func TestAskPR(t *testing.T) {
 	}
 	if err := wait(errCh); err == nil {
 		t.Fatal("拒否したのに nil が返った")
+	}
+
+	// 質問は PR を作らず質問文つきで返り、答えを添えて何度でも再申請できる。
+	for _, q := range []string{"タイトルを変えて", "本文に理由を足して"} {
+		errCh, req = ask(PRInfo{Branch: "feature", Base: "main", Title: "t", Note: "回答"})
+		if req.Note != "回答" {
+			t.Fatalf("承認に備考が渡っていない: %+v", req)
+		}
+		if err := enc.Encode(Msg{Type: "prdecide", ID: req.ID, Status: access.Question, Question: q}); err != nil {
+			t.Fatal(err)
+		}
+		err := wait(errCh)
+		var qe *PRQuestionError
+		if !errors.As(err, &qe) || qe.Question != q {
+			t.Fatalf("質問の決着 = %v, want %q", err, q)
+		}
+	}
+	errCh, req = ask(PRInfo{Branch: "feature", Base: "main", Title: "t", Note: "直しました"})
+	if err := enc.Encode(Msg{Type: "prdecide", ID: req.ID, Status: access.Approved}); err != nil {
+		t.Fatal(err)
+	}
+	if err := wait(errCh); err != nil {
+		t.Fatalf("再申請を承認したのに %v", err)
 	}
 }
 
@@ -896,6 +920,34 @@ func TestTUIModelDecisions(t *testing.T) {
 	// prrequest の決着
 	newM, _ = m.Update(socketMsg(Msg{Type: "prsettled", ID: 2, Status: access.Denied}))
 	m = newM.(model)
+
+	// prrequest の質問 (q で入力して prdecide question を送る)
+	newM, _ = m.Update(socketMsg(Msg{Type: "prrequest", ID: 20, Title: "PR Question"}))
+	m = newM.(model)
+	newM, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'q'}})
+	m = newM.(model)
+	if !m.asking {
+		t.Fatal("expected asking for prrequest question")
+	}
+	for _, r := range "根拠は?" {
+		newM, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = newM.(model)
+	}
+	newM, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = newM.(model)
+	select {
+	case out := <-m.outChan:
+		if out.Type != "prdecide" || out.ID != 20 || out.Status != access.Question || out.Question != "根拠は?" {
+			t.Errorf("expected question prdecide, got %+v", out)
+		}
+	default:
+		t.Fatal("expected question prdecide on outChan")
+	}
+	newM, _ = m.Update(socketMsg(Msg{Type: "prsettled", ID: 20, Status: access.Question, Question: "根拠は?"}))
+	m = newM.(model)
+	if len(m.history) == 0 || !strings.Contains(m.history[0].Result, "質問") {
+		t.Errorf("履歴に質問の決着が残っていない: %+v", m.history)
+	}
 
 	// 3.5 dockerrequest 要求
 	newM, _ = m.Update(socketMsg(Msg{Type: "dockerrequest", ID: 3, DockerRegistry: "docker.io", DockerRepository: "library/golang", DockerReference: "1.24"}))
