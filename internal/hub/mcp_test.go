@@ -345,8 +345,8 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 		}
 	}
 
-	// launch_run の入力は launchRequest と同じ JSON 項目名 (と MCP 専用の
-	// note) で、urls だけが必須。
+	// launch_run の入力は launchRequest の JSON 項目名から remote を除いたもの
+	// (と MCP 専用の note) で、urls だけが必須。remote は hub が自動で決める。
 	if tool := byName["launch_run"]; tool != nil {
 		schema, ok := tool.InputSchema.(map[string]any)
 		if !ok {
@@ -354,6 +354,7 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 		}
 		props, _ := schema["properties"].(map[string]any)
 		wantFields := launchRequestJSONFields(t)
+		delete(wantFields, "remote")
 		for name := range wantFields {
 			if props[name] == nil {
 				t.Errorf("launch_run の入力に %q が無い (schema: %v)", name, props)
@@ -363,6 +364,9 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 			if !wantFields[name] && name != "note" {
 				t.Errorf("launch_run の入力に余計な項目 %q がある", name)
 			}
+		}
+		if props["remote"] != nil {
+			t.Errorf("launch_run の入力に remote がある (schema: %v)", props)
 		}
 		required := map[string]bool{}
 		switch rs := schema["required"].(type) {
@@ -1093,6 +1097,7 @@ func mcpLaunchTestServer(t *testing.T) (*Server, string, *fakeLaunchProcess) {
 	t.Helper()
 	s, token := mcpTestServer(t)
 	s.cfg.RemoteRepos = &config.RemoteReposPolicy{AllowedHosts: []string{"github.com"}}
+	s.cfg.Remote = &config.RemotePolicy{AuthKeyEnv: "QUAGENT_TEST_MISSING_TS_AUTHKEY"}
 	fake := &fakeLaunchProcess{}
 	s.cfg.LaunchProcess = fake.start
 	return s, token, fake
@@ -1115,7 +1120,8 @@ func TestMCPLaunchRunRejectsInvalidInput(t *testing.T) {
 		{"壊れた URL", map[string]any{"urls": []string{"https://github.com/org/repo.git?token=1"}}},
 		{"agent が不正", map[string]any{"urls": []string{"https://github.com/org/repo.git"}, "agent": "bad agent"}},
 		{"agent の remote 廃止", map[string]any{"urls": []string{"https://github.com/org/repo.git"}, "agent": "remote"}},
-		{"none で remote なし", map[string]any{"urls": []string{"https://github.com/org/repo.git"}, "agent": "none"}},
+		{"none で authkey なし", map[string]any{"urls": []string{"https://github.com/org/repo.git"}, "agent": "none"}},
+		{"remote は渡せない", map[string]any{"urls": []string{"https://github.com/org/repo.git"}, "remote": true}},
 		{"cpus が範囲外", map[string]any{"urls": []string{"https://github.com/org/repo.git"}, "cpus": 999}},
 	} {
 		res := callMCPTool(t, session, "launch_run", tc.args)
@@ -1129,6 +1135,134 @@ func TestMCPLaunchRunRejectsInvalidInput(t *testing.T) {
 	if fake.calls.Load() != 0 {
 		t.Errorf("起動が呼ばれた: %d 回", fake.calls.Load())
 	}
+}
+
+// TestMCPLaunchRunRejectsRemoteArg は launch_run に remote を渡せないことを
+// 確かめる。remote は hub が設定から自動で決める。
+func TestMCPLaunchRunRejectsRemoteArg(t *testing.T) {
+	s, token, fake := mcpLaunchTestServer(t)
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	session := connectMCP(t, ts.URL, token)
+
+	for _, remote := range []bool{true, false} {
+		res := callMCPTool(t, session, "launch_run", map[string]any{
+			"urls":   []string{"https://github.com/org/repo.git"},
+			"remote": remote,
+		})
+		if !res.IsError {
+			t.Errorf("remote=%v が受け付けられた: %#v", remote, res.StructuredContent)
+		}
+	}
+	if list := s.approvals.list(); len(list) != 0 {
+		t.Errorf("remote 指定で承認待ちが作られた: %+v", list)
+	}
+	if fake.calls.Load() != 0 {
+		t.Errorf("remote 指定で起動が呼ばれた: %d 回", fake.calls.Load())
+	}
+}
+
+// TestMCPLaunchRunAutoRemote は launch_run の remote login が Tailscale の
+// auth key を取得できるかどうかで自動的に決まり、agent=none の検証にも
+// その結果が使われることを確かめる。
+func TestMCPLaunchRunAutoRemote(t *testing.T) {
+	shortenMCPTimeout(t, time.Minute)
+	shortenMCPApprovalWait(t, 200*time.Millisecond)
+
+	t.Run("auth key なしは remote 無効", func(t *testing.T) {
+		s, token, fake := mcpLaunchTestServer(t)
+		s.cfg.Remote = &config.RemotePolicy{AuthKeyEnv: "QUAGENT_TEST_MISSING_TS_AUTHKEY"}
+		ts := httptest.NewServer(s.routes())
+		defer ts.Close()
+		session := connectMCP(t, ts.URL, token)
+
+		out := mcpStructured(t, callMCPTool(t, session, "launch_run", map[string]any{
+			"urls":  []string{"https://github.com/org/repo.git"},
+			"agent": "claude",
+		}))
+		if out["status"] != mcpStatusPending {
+			t.Fatalf("結果 = %v, want pending", out)
+		}
+		approvalID, _ := out["approval_id"].(string)
+		view := waitMCPApproval(t, s)
+		detail, _ := view.Summary["detail"].(map[string]any)
+		if detail["remote"] != false {
+			t.Errorf("承認詳細の remote = %v, want false", detail["remote"])
+		}
+		if !s.approvals.decideMCP(approvalID, approvalDecidedByWeb, true) {
+			t.Fatal("許可の判断が通らない")
+		}
+		waitRegistered(t, "偽の起動", func() bool { return fake.calls.Load() == 1 })
+		if fake.lastOpts.Remote {
+			t.Errorf("auth key がないのに remote login が有効になった: %+v", fake.lastOpts)
+		}
+	})
+
+	t.Run("auth key ありは remote 有効で none も起動できる", func(t *testing.T) {
+		s, token, fake := mcpLaunchTestServer(t)
+		keyPath := filepath.Join(t.TempDir(), "ts-authkey")
+		if err := os.WriteFile(keyPath, []byte("tskey-auth-test\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s.cfg.Remote = &config.RemotePolicy{AuthKeyFile: keyPath}
+		ts := httptest.NewServer(s.routes())
+		defer ts.Close()
+		session := connectMCP(t, ts.URL, token)
+
+		out := mcpStructured(t, callMCPTool(t, session, "launch_run", map[string]any{
+			"urls":  []string{"https://github.com/org/repo.git"},
+			"agent": "none",
+		}))
+		if out["status"] != mcpStatusPending {
+			t.Fatalf("結果 = %v, want pending", out)
+		}
+		approvalID, _ := out["approval_id"].(string)
+		view := waitMCPApproval(t, s)
+		detail, _ := view.Summary["detail"].(map[string]any)
+		if detail["remote"] != true {
+			t.Errorf("承認詳細の remote = %v, want true", detail["remote"])
+		}
+		if !s.approvals.decideMCP(approvalID, approvalDecidedByWeb, true) {
+			t.Fatal("許可の判断が通らない")
+		}
+		waitRegistered(t, "偽の起動", func() bool { return fake.calls.Load() == 1 })
+		if fake.lastOpts.Agent != "none" || !fake.lastOpts.Remote {
+			t.Errorf("none + remote login が渡っていない: %+v", fake.lastOpts)
+		}
+	})
+
+	t.Run("none で auth key なしは理由が分かるエラー", func(t *testing.T) {
+		s, token, fake := mcpLaunchTestServer(t)
+		s.cfg.Remote = &config.RemotePolicy{AuthKeyEnv: "QUAGENT_TEST_MISSING_TS_AUTHKEY"}
+		ts := httptest.NewServer(s.routes())
+		defer ts.Close()
+		session := connectMCP(t, ts.URL, token)
+
+		res := callMCPTool(t, session, "launch_run", map[string]any{
+			"urls":  []string{"https://github.com/org/repo.git"},
+			"agent": "none",
+		})
+		if !res.IsError {
+			t.Fatalf("エラーにならなかった: %#v", res.StructuredContent)
+		}
+		var text strings.Builder
+		for _, c := range res.Content {
+			if tc, ok := c.(*mcp.TextContent); ok {
+				text.WriteString(tc.Text)
+			}
+		}
+		got := text.String()
+		if !strings.Contains(got, "remote login") || !strings.Contains(got, "auth key") ||
+			!strings.Contains(got, "QUAGENT_TEST_MISSING_TS_AUTHKEY") {
+			t.Errorf("エラー文に理由が無い: %q", got)
+		}
+		if list := s.approvals.list(); len(list) != 0 {
+			t.Errorf("承認待ちが作られた: %+v", list)
+		}
+		if fake.calls.Load() != 0 {
+			t.Errorf("起動が呼ばれた: %d 回", fake.calls.Load())
+		}
+	})
 }
 
 // TestLaunchApprovalDetailFields は承認詳細が全 14 キーを実値のまま返し、
