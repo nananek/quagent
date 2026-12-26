@@ -79,9 +79,31 @@ func (s *Server) filesSessionForMCP(sessionID string) (*Session, error) {
 	return sess, nil
 }
 
+// validateFilesRequest はファイル操作のパスを中継へ送る前に確かめる。
+func validateFilesRequest(req vmfiles.Request) error {
+	switch req.Op {
+	case "read_file", "list_dir", "pull_file":
+		return vmfiles.ValidatePath(req.Path)
+	}
+	return nil
+}
+
 func (s *Server) callSessionFiles(ctx context.Context, sess *Session, req vmfiles.Request) (vmfiles.Response, error) {
+	resp, err := s.callSessionFilesRaw(ctx, sess, req)
+	if err != nil {
+		return resp, err
+	}
+	if resp.Error != "" {
+		return resp, errors.New(resp.Error)
+	}
+	return resp, nil
+}
+
+// callSessionFilesRaw は files.sock へ要求を送り、ゲストの応答をそのまま返す。
+// ゲストが Error を返した場合も transport エラーとは分けて呼び出し側へ渡す。
+func (s *Server) callSessionFilesRaw(ctx context.Context, sess *Session, req vmfiles.Request) (vmfiles.Response, error) {
 	var resp vmfiles.Response
-	if err := vmfiles.ValidatePath(req.Path); err != nil {
+	if err := validateFilesRequest(req); err != nil {
 		return resp, err
 	}
 	var d net.Dialer
@@ -111,9 +133,6 @@ func (s *Server) callSessionFiles(ctx context.Context, sess *Session, req vmfile
 	}
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return resp, fmt.Errorf("ファイル中継の応答が不正: %w", err)
-	}
-	if resp.Error != "" {
-		return resp, errors.New(resp.Error)
 	}
 	return resp, nil
 }

@@ -285,7 +285,7 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 		"interrupt_opencode_session", "launch_run", "list_agents", "list_dir", "list_external_tools",
 		"list_opencode_sessions", "list_opencode_skills", "list_sessions", "prompt_opencode_session",
 		"pull_file", "read_file",
-		"terminate_session", "wait_approval", "wait_opencode_turn", "wait_startup",
+		"terminate_session", "wait_approval", "wait_opencode_turn", "wait_session_ready", "wait_startup",
 	}
 	got := make([]string, 0, len(toolsRes.Tools))
 	byName := map[string]*mcp.Tool{}
@@ -305,7 +305,7 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 	// 注釈: 読み取り系は read-only、terminate_session は破壊的、launch_run は
 	// どちらも付けない。
 	for _, name := range []string{
-		"list_sessions", "get_session", "get_startup_log", "wait_startup", "wait_approval",
+		"list_sessions", "get_session", "get_startup_log", "wait_startup", "wait_session_ready", "wait_approval",
 		"list_agents", "list_external_tools", "get_resources",
 		"list_opencode_sessions", "get_opencode_state", "get_opencode_messages", "list_opencode_skills",
 		"wait_opencode_turn", "read_file", "list_dir", "pull_file",
