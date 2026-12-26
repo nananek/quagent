@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"path"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -723,7 +724,8 @@ func (s *Server) fetchOpenCodeSessions(ctx context.Context, sess *Session) ([]op
 
 // parseOpenCodeSessionIDs はセッション一覧や実行中セッション集合の応答から
 // セッション ID を取り出す。data で包まれた配列と、ID 文字列または id を
-// 持つオブジェクトの配列を受け付ける。
+// 持つオブジェクトの配列、セッション ID をキーにしたオブジェクト
+// ({"data":{"ses_...":{...}}}) を受け付ける。
 func parseOpenCodeSessionIDs(body []byte) ([]string, error) {
 	trimmed := bytes.TrimSpace(body)
 	if len(trimmed) == 0 {
@@ -735,8 +737,9 @@ func parseOpenCodeSessionIDs(body []byte) ([]string, error) {
 			return nil, err
 		}
 		if raw, ok := obj["data"]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-			trimmed = bytes.TrimSpace(raw)
-		} else if raw, ok := obj["id"]; ok {
+			return parseOpenCodeSessionIDs(raw)
+		}
+		if raw, ok := obj["id"]; ok {
 			var id string
 			if err := json.Unmarshal(raw, &id); err != nil {
 				return nil, err
@@ -745,14 +748,26 @@ func parseOpenCodeSessionIDs(body []byte) ([]string, error) {
 				return nil, nil
 			}
 			return []string{id}, nil
-		} else {
-			for _, key := range []string{"items", "ids", "sessions", "active"} {
-				if raw, ok := obj[key]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-					return parseOpenCodeSessionIDs(raw)
-				}
-			}
-			return nil, fmt.Errorf("セッション一覧の形式が不正")
 		}
+		for _, key := range []string{"items", "ids", "sessions", "active"} {
+			if raw, ok := obj[key]; ok && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+				return parseOpenCodeSessionIDs(raw)
+			}
+		}
+		if len(obj) == 0 {
+			return nil, nil
+		}
+		ids := make([]string, 0, len(obj))
+		for key := range obj {
+			if strings.HasPrefix(key, "ses_") {
+				ids = append(ids, key)
+			}
+		}
+		if len(ids) > 0 {
+			sort.Strings(ids)
+			return ids, nil
+		}
+		return nil, fmt.Errorf("セッション一覧の形式が不正")
 	}
 	if len(trimmed) == 0 || trimmed[0] != '[' {
 		return nil, fmt.Errorf("セッション一覧の形式が不正")
