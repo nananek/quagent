@@ -150,18 +150,42 @@ func startFakeOpenCodeUpstream(t *testing.T, sock string) *http.Server {
 
 // fakeOpenCodeTurnUpstream は状態を切り替えられる opencode の状態 API。
 type fakeOpenCodeTurnUpstream struct {
-	mu      sync.Mutex
-	busy    int64
-	idle    int64
-	updated int64
-	outcome string
-	tokens  openCodeTokenUsage
-	reads   int
+	mu              sync.Mutex
+	busy            int64
+	idle            int64
+	updated         int64
+	outcome         string
+	tokens          openCodeTokenUsage
+	reads           int
+	descendants     map[string][]string
+	active          []string
+	failDescendants bool
 }
 
 func (f *fakeOpenCodeTurnUpstream) set(busy, idle, updated int64, outcome string) {
 	f.mu.Lock()
 	f.busy, f.idle, f.updated, f.outcome = busy, idle, updated, outcome
+	f.mu.Unlock()
+}
+
+func (f *fakeOpenCodeTurnUpstream) setDescendants(parent string, children ...string) {
+	f.mu.Lock()
+	if f.descendants == nil {
+		f.descendants = map[string][]string{}
+	}
+	f.descendants[parent] = append([]string(nil), children...)
+	f.mu.Unlock()
+}
+
+func (f *fakeOpenCodeTurnUpstream) setActive(ids ...string) {
+	f.mu.Lock()
+	f.active = append([]string(nil), ids...)
+	f.mu.Unlock()
+}
+
+func (f *fakeOpenCodeTurnUpstream) setDescendantsFailure(fail bool) {
+	f.mu.Lock()
+	f.failDescendants = fail
 	f.mu.Unlock()
 }
 
@@ -186,6 +210,40 @@ func startFakeOpenCodeTurnUpstream(t *testing.T, sock string) *fakeOpenCodeTurnU
 		tokens: openCodeTokenUsage{Input: 10, Output: 20},
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/session/active" && r.Method == http.MethodGet {
+			f.mu.Lock()
+			fail, active := f.failDescendants, append([]string(nil), f.active...)
+			f.mu.Unlock()
+			if fail {
+				http.Error(w, "failed", http.StatusServiceUnavailable)
+				return
+			}
+			items := make([]map[string]string, 0, len(active))
+			for _, id := range active {
+				items = append(items, map[string]string{"id": id})
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": items})
+			return
+		}
+		if r.URL.Path == "/api/session" && r.Method == http.MethodGet && r.URL.Query().Get("parentID") != "" {
+			parent := r.URL.Query().Get("parentID")
+			f.mu.Lock()
+			fail := f.failDescendants
+			children := append([]string(nil), f.descendants[parent]...)
+			f.mu.Unlock()
+			if fail {
+				http.Error(w, "failed", http.StatusServiceUnavailable)
+				return
+			}
+			items := make([]map[string]string, 0, len(children))
+			for _, id := range children {
+				items = append(items, map[string]string{"id": id})
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": items})
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/session/") {
 			rest := strings.TrimPrefix(r.URL.Path, "/api/session/")
 			id := rest
