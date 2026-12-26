@@ -343,3 +343,46 @@ func TestCleanMeta(t *testing.T) {
 		t.Errorf("truncate: %q", got)
 	}
 }
+
+// TestRegisterFilesSocket は files.sock のパスが登録時に検証され、セッションへ
+// 伝わることと、run の作業ディレクトリ外のパスを拒否することを確かめる。
+func TestRegisterFilesSocket(t *testing.T) {
+	console := testConsolePath(t, "r1")
+	filesSock := filepath.Join(filepath.Dir(console), paths.FilesSocketName)
+	sock := filepath.Join(t.TempDir(), "hub.sock")
+	s := newTestServer()
+	ln, err := s.listenRegister(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	reg, err := Register(sock, Request{
+		ID: "r1", Name: "repo", Repo: "/repo", Agent: "opencode",
+		Session: "quagent-r1", Console: console, Files: filesSock,
+	}, 2*time.Second)
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	defer reg.Close()
+	sess, ok := s.reg.get("r1")
+	if !ok {
+		t.Fatal("登録されていない")
+	}
+	if sess.Files != filesSock {
+		t.Errorf("Files = %q, want %q", sess.Files, filesSock)
+	}
+
+	// run の作業ディレクトリ外を指す files.sock は拒否される。
+	for _, bad := range []string{"/tmp/files.sock", filepath.Join(filepath.Dir(console), "other.sock")} {
+		if _, err := Register(sock, Request{
+			ID: "r2", Name: "repo", Repo: "/repo", Agent: "opencode",
+			Session: "quagent-r2", Console: console, Files: bad,
+		}, 2*time.Second); err == nil {
+			t.Errorf("Files=%q の登録が拒否されない", bad)
+		}
+	}
+	if _, ok := s.reg.get("r2"); ok {
+		t.Error("拒否した登録がセッションに残っている")
+	}
+}

@@ -79,7 +79,7 @@ func (rs *RunServer) handleConn(c net.Conn) {
 	msg := registerMsg{
 		Type: "register", ID: rs.req.ID, Name: rs.req.Name, Repo: rs.req.Repo,
 		Agent: rs.req.Agent, Remote: rs.req.Remote, Session: rs.req.Session, Console: rs.req.Console,
-		OpenCode: rs.req.OpenCode, ThemeFile: rs.req.ThemeFile, Version: rs.req.Version,
+		OpenCode: rs.req.OpenCode, Files: rs.req.Files, ThemeFile: rs.req.ThemeFile, Version: rs.req.Version,
 		Instance: rs.req.Instance,
 	}
 	if err := enc.Encode(msg); err != nil {

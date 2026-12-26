@@ -282,8 +282,9 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 	want := []string{
 		"create_opencode_session", "delete_opencode_session",
 		"get_opencode_messages", "get_opencode_state", "get_resources", "get_session", "get_startup_log",
-		"interrupt_opencode_session", "launch_run", "list_agents", "list_external_tools",
+		"interrupt_opencode_session", "launch_run", "list_agents", "list_dir", "list_external_tools",
 		"list_opencode_sessions", "list_opencode_skills", "list_sessions", "prompt_opencode_session",
+		"pull_file", "read_file",
 		"terminate_session", "wait_approval", "wait_opencode_turn", "wait_startup",
 	}
 	got := make([]string, 0, len(toolsRes.Tools))
@@ -307,7 +308,7 @@ func TestMCPToolsAndReadTools(t *testing.T) {
 		"list_sessions", "get_session", "get_startup_log", "wait_startup", "wait_approval",
 		"list_agents", "list_external_tools", "get_resources",
 		"list_opencode_sessions", "get_opencode_state", "get_opencode_messages", "list_opencode_skills",
-		"wait_opencode_turn",
+		"wait_opencode_turn", "read_file", "list_dir", "pull_file",
 	} {
 		tool := byName[name]
 		if tool == nil {
