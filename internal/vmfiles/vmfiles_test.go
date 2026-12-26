@@ -191,3 +191,63 @@ func TestRunGuestRoundTrip(t *testing.T) {
 		t.Fatal("path outside /work and /tmp must be rejected")
 	}
 }
+
+func TestAgentStatus(t *testing.T) {
+	proc := t.TempDir()
+	mkProc := func(pid, comm, state string) {
+		t.Helper()
+		dir := filepath.Join(proc, pid)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "comm"), []byte(comm+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(pid+" ("+comm+") "+state+" 1 2 3\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkProc("10", "claude", "S")
+	mkProc("11", "codex", "Z")
+	mkProc("12", "agy", "X")
+	h := &Handler{procDir: proc}
+
+	for _, tc := range []struct {
+		agent string
+		want  bool
+	}{
+		{"claude", true},
+		{"codex", false}, // ゾンビは生きていない
+		{"agy", false},   // 死んだプロセス
+		{"opencode", false},
+	} {
+		resp := h.Handle(Request{Op: OpAgentStatus, Agent: tc.agent})
+		if resp.Error != "" {
+			t.Fatalf("agent_status(%s) error: %s", tc.agent, resp.Error)
+		}
+		if resp.Running != tc.want {
+			t.Errorf("agent_status(%s) running = %v, want %v", tc.agent, resp.Running, tc.want)
+		}
+	}
+
+	// comm が一致しても stat を読めない (途中で消えた) プロセスは生きていない。
+	mkProc("13", "opencode", "S")
+	if err := os.Remove(filepath.Join(proc, "13", "stat")); err != nil {
+		t.Fatal(err)
+	}
+	if resp := h.Handle(Request{Op: OpAgentStatus, Agent: "opencode"}); resp.Error != "" || resp.Running {
+		t.Errorf("stat 無し = %+v, want not running", resp)
+	}
+
+	for _, bad := range []string{"", "../claude", "quagent-guest", "none"} {
+		if resp := h.Handle(Request{Op: OpAgentStatus, Agent: bad}); resp.Error == "" {
+			t.Errorf("agent_status(%q) がエラーにならない: %+v", bad, resp)
+		}
+	}
+
+	// /proc が読めなければエラー。
+	missing := &Handler{procDir: filepath.Join(t.TempDir(), "missing")}
+	if resp := missing.Handle(Request{Op: OpAgentStatus, Agent: "claude"}); resp.Error == "" {
+		t.Errorf("/proc 無しがエラーにならない: %+v", resp)
+	}
+}

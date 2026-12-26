@@ -1,10 +1,10 @@
-// Package vmfiles は VM 内の /work と /tmp 配下のファイルを読み出すための
-// 共通プロトコルと操作を提供する。
+// Package vmfiles は VM 内のファイル読み出しとエージェントのプロセス状態を
+// 確認するための共通プロトコルと操作を提供する。
 //
 // hub は run が host 側に用意した unix socket へ 1 行の JSON リクエストを送り、
 // run は vsock 7000 (guest.Exec) でゲスト内の隠しサブコマンドへ中継する。
-// ゲスト側の操作は os.Root を使い、.. や /work /tmp の外を指す symlink で
-// ルートの外へ出られないようにする。
+// ゲスト側のファイル操作は os.Root を使い、.. や /work /tmp の外を指す symlink
+// でルートの外へ出られないようにする。
 package vmfiles
 
 import (
@@ -20,8 +20,10 @@ import (
 )
 
 const (
-	// GuestCommand は VM 内でファイル操作を受け付ける隠しサブコマンド。
+	// GuestCommand は VM 内でファイル操作とプロセス確認を受け付ける隠しサブコマンド。
 	GuestCommand = "__files"
+	// OpAgentStatus はエージェント本体のプロセスが動いているかを確認する操作。
+	OpAgentStatus = "agent_status"
 	// GuestPath は VM 内に置かれる quagent バイナリのパス。
 	GuestPath = "/usr/local/bin/quagent-guest"
 
@@ -43,6 +45,8 @@ type Request struct {
 	Path   string `json:"path"`
 	Offset int64  `json:"offset,omitempty"`
 	Limit  int64  `json:"limit,omitempty"`
+	// Agent は OpAgentStatus で生存を確かめるエージェント名。
+	Agent string `json:"agent,omitempty"`
 }
 
 // Entry は list_dir が返す 1 件分の情報。
@@ -61,6 +65,7 @@ type Response struct {
 	Truncated bool    `json:"truncated,omitempty"`
 	Encoding  string  `json:"encoding,omitempty"`
 	Data      string  `json:"data,omitempty"`
+	Running   bool    `json:"running,omitempty"`
 	Error     string  `json:"error,omitempty"`
 }
 
@@ -72,9 +77,10 @@ type rootSpec struct {
 	dir    string
 }
 
-// Handler は 1 つのルート集合に対するファイル操作を実行する。
+// Handler は 1 つのルート集合に対するファイル操作とプロセス確認を実行する。
 type Handler struct {
-	roots []rootSpec
+	roots   []rootSpec
+	procDir string // 空なら /proc
 }
 
 // DefaultHandler は VM 内の /work と /tmp を対象にする Handler を返す。
@@ -128,6 +134,8 @@ func (h *Handler) Handle(req Request) Response {
 		return h.listDir(req)
 	case "pull_file":
 		return h.pullFile(req)
+	case OpAgentStatus:
+		return h.agentStatus(req)
 	default:
 		return Response{Error: fmt.Sprintf("不明な操作: %q", req.Op)}
 	}
@@ -304,6 +312,72 @@ func (h *Handler) pullFile(req Request) Response {
 		Encoding: "base64",
 		Data:     base64.StdEncoding.EncodeToString(data),
 	}
+}
+
+// agentProcessNames は生存確認の対象にするエージェント本体のプロセス名。
+// internal/guest の IsAgentProcess と同じ集合にする。
+var agentProcessNames = map[string]bool{
+	"opencode": true, "claude": true, "agy": true, "codex": true,
+}
+
+// agentStatus は /proc を走査し、指定したエージェント本体のプロセスが生きて
+// いるかを返す。ゾンビは生きていないものとして扱う。
+func (h *Handler) agentStatus(req Request) Response {
+	if !agentProcessNames[req.Agent] {
+		return Response{Error: fmt.Sprintf("エージェント名が不正: %q", req.Agent)}
+	}
+	dir := h.procDir
+	if dir == "" {
+		dir = "/proc"
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return Response{Error: fmt.Sprintf("プロセス一覧を読めない: %v", err)}
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !isNumeric(e.Name()) {
+			continue
+		}
+		comm, err := os.ReadFile(filepath.Join(dir, e.Name(), "comm"))
+		if err != nil || strings.TrimSpace(string(comm)) != req.Agent {
+			continue
+		}
+		if isDeadProc(dir, e.Name()) {
+			continue
+		}
+		return Response{Running: true}
+	}
+	return Response{Running: false}
+}
+
+func isNumeric(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// isDeadProc は /proc/<pid>/stat の状態がゾンビ (Z) または死んだ (X/x)
+// プロセスか、stat を読めない (既に消えた) かを返す。
+func isDeadProc(procDir, pid string) bool {
+	b, err := os.ReadFile(filepath.Join(procDir, pid, "stat"))
+	if err != nil {
+		return true
+	}
+	i := strings.LastIndexByte(string(b), ')')
+	if i < 0 || i+2 >= len(b) {
+		return true
+	}
+	switch b[i+2] {
+	case 'Z', 'X', 'x':
+		return true
+	}
+	return false
 }
 
 // RunGuest はゲスト内の隠しサブコマンド本体。標準入力の JSON を 1 件読み、
