@@ -450,6 +450,23 @@ func (s *Server) newMCPServer(tokenName string) *mcp.Server {
 	})
 
 	mcp.AddTool(srv, &mcp.Tool{
+		Name: "wait_session_ready",
+		Description: "Wait until the agent in a session is ready to accept work, blocking for up to timeout_s (default and maximum ~50s). " +
+			"Checks readiness per agent: opencode is ready once GET /api/session answers 200 (service.json is readable and the HTTP API responds); " +
+			"claude / codex / agy are ready once the agent process is running in the VM; none is ready immediately. " +
+			"Returns state=ready (with detail), state=failed (with reason when the startup log failed or the session/VM ended), " +
+			"or state=timeout when it is still not ready at the timeout; call wait_session_ready again to keep waiting. " +
+			"Unknown session ids and invalid timeout_s are errors.",
+		Annotations: readOnly,
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mcpWaitSessionReadyIn) (*mcp.CallToolResult, mcpWaitSessionReadyOut, error) {
+		out, err := s.waitSessionReadyOut(ctx, in.SessionID, in.TimeoutS)
+		if err != nil {
+			return nil, mcpWaitSessionReadyOut{}, err
+		}
+		return nil, out, nil
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_startup_log",
 		Description: "Get the startup log of a launch (launch_id) or a session (session id). status is starting / running / failed, or unavailable when the hub has no log for that id.",
 		Annotations: readOnly,
