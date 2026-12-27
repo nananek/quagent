@@ -195,7 +195,6 @@ exec /usr/local/bin/quagent-guest %s -- /home/%s/bin/dockerd "$@"
 `, sandbox.DockerBwrapCommand, vm.GuestUser)
 	proxyUnit := fmt.Sprintf(`[Unit]
 Description=quagent Docker API guard proxy
-After=default.target
 
 [Service]
 Type=simple
@@ -212,12 +211,21 @@ After=quagent-docker-proxy.service
 
 [Service]
 Environment=DOCKERD=/usr/local/bin/quagent-dockerd-bwrap
+ExecStartPre=/bin/rm -f /run/user/%d/docker.pid
 ExecStart=
 ExecStart=/home/%s/bin/dockerd-rootless.sh --host=unix:///run/user/%d/docker-real.sock --exec-opt native.cgroupdriver=cgroupfs
-`, vm.GuestUser, uid)
+ExecStopPost=/bin/rm -f /run/user/%d/docker.pid
+`, uid, vm.GuestUser, uid, uid)
 	return writeFileItem("/usr/local/bin/quagent-dockerd-bwrap", "0755", wrapper) + "\n" +
 		writeFileItem(fmt.Sprintf("/home/%s/.config/systemd/user/quagent-docker-proxy.service", vm.GuestUser), "0644", proxyUnit) + "\n" +
 		writeFileItem(fmt.Sprintf("/home/%s/.config/systemd/user/docker.service.d/quagent-bwrap.conf", vm.GuestUser), "0644", dropin)
+}
+
+// dockerGuardRuncmd は Docker のガード用ユニットを有効化して起動し直す runcmd。
+func dockerGuardRuncmd() string {
+	uid := vm.GuestUID
+	return fmt.Sprintf(`  - [sh, -c, "chown -R %s:%s /home/%s/.config/systemd/user 2>/dev/null; for i in $(seq 1 60); do [ -S /run/user/%d/bus ] && break; sleep 1; done; runuser -u %s -- env HOME=/home/%s USER=%s LOGNAME=%s XDG_RUNTIME_DIR=/run/user/%d DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus sh -c 'systemctl --user daemon-reload; systemctl --user reset-failed docker.service quagent-docker-proxy.service 2>/dev/null || true; systemctl --user enable quagent-docker-proxy.service; systemctl --user stop docker.service 2>/dev/null || true; rm -f /run/user/%d/docker.pid /run/user/%d/docker.sock /run/user/%d/docker-real.sock; systemctl --user restart quagent-docker-proxy.service; systemctl --user start docker.service'"]
+`, vm.GuestUser, vm.GuestUser, vm.GuestUser, uid, vm.GuestUser, vm.GuestUser, vm.GuestUser, vm.GuestUser, uid, uid, uid, uid, uid)
 }
 
 // subboxLauncherWriteFile は opencode の shell / terminal ツールが使う subbox の入口を置く。
@@ -775,8 +783,7 @@ func run(o runOpts) error {
 			sandboxFile += "\n" + subboxWrapperFiles()
 		}
 		sandboxFile += "\n" + dockerGuardWriteFiles()
-		dockerBwrapCmd = fmt.Sprintf(`  - [sh, -c, "chown -R %s:%s /home/%s/.config/systemd/user 2>/dev/null; for i in $(seq 1 60); do [ -S /run/user/%d/bus ] && break; sleep 1; done; runuser -u %s -- env HOME=/home/%s USER=%s LOGNAME=%s XDG_RUNTIME_DIR=/run/user/%d DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%d/bus sh -c 'systemctl --user daemon-reload; systemctl --user reset-failed docker.service quagent-docker-proxy.service 2>/dev/null || true; systemctl --user enable quagent-docker-proxy.service; systemctl --user stop docker.service 2>/dev/null || true; rm -f /run/user/%d/docker.sock /run/user/%d/docker-real.sock; systemctl --user restart quagent-docker-proxy.service; systemctl --user start docker.service'"]
-`, vm.GuestUser, vm.GuestUser, vm.GuestUser, vm.GuestUID, vm.GuestUser, vm.GuestUser, vm.GuestUser, vm.GuestUser, vm.GuestUID, vm.GuestUID, vm.GuestUID, vm.GuestUID)
+		dockerBwrapCmd = dockerGuardRuncmd()
 		note := ""
 		if sb.Landlock {
 			note = " + Landlock"

@@ -75,9 +75,27 @@ func TestDockerGuardWriteFiles(t *testing.T) {
 		"--host=unix:///run/user/1000/docker-real.sock",
 		"--exec-opt native.cgroupdriver=cgroupfs",
 		"Wants=quagent-docker-proxy.service",
+		"ExecStartPre=/bin/rm -f /run/user/1000/docker.pid",
+		"ExecStopPost=/bin/rm -f /run/user/1000/docker.pid",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("docker guard files are missing %q: %q", want, got)
+		}
+	}
+	if strings.Contains(got, "After=default.target") {
+		t.Errorf("docker proxy unit must not order after default.target: %q", got)
+	}
+}
+
+func TestDockerGuardRuncmd(t *testing.T) {
+	got := dockerGuardRuncmd()
+	for _, want := range []string{
+		"rm -f /run/user/1000/docker.pid /run/user/1000/docker.sock /run/user/1000/docker-real.sock",
+		"systemctl --user restart quagent-docker-proxy.service",
+		"systemctl --user start docker.service",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("docker guard runcmd is missing %q: %q", want, got)
 		}
 	}
 }
