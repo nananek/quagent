@@ -316,7 +316,7 @@ func (s *Server) handleSessionInfo(w http.ResponseWriter, r *http.Request) {
 // プロトコルのうち、判断に関わる種別だけを通す (ui / clipboard / quit は通さない)。
 func isDecision(t string) bool {
 	switch t {
-	case "decide", "relaxdecide", "prdecide", "dockerdecide", "batchdecide", "clipdecide":
+	case "decide", "relaxdecide", "prdecide", "dockerdecide", "batchdecide", "clipdecide", "noticeanswer":
 		return true
 	}
 	return false

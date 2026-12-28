@@ -121,6 +121,8 @@ func DecisionTypeFor(requestType string) (string, bool) {
 		return "batchdecide", true
 	case "clip":
 		return "clipdecide", true
+	case "notice":
+		return "noticeanswer", true
 	}
 	return "", false
 }

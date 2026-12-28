@@ -233,6 +233,134 @@
     });
   }
 
+  function noticeTitle(kind) {
+    switch (String(kind || "").trim()) {
+      case "question":
+        return "opencode: 質問";
+      case "websearch":
+        return "opencode: Web 検索の許可";
+      default:
+        return "opencode: 入力待ち";
+    }
+  }
+
+  function appendNoticeFields(card, fields) {
+    if (!Array.isArray(fields)) return;
+    for (const f of fields) {
+      if (!f) continue;
+      const label = String(f.label || "").trim();
+      const text = String(f.text || "");
+      const line = label ? label + ": " + text : text;
+      if (line.trim()) card.appendChild(el("div", "reason", line));
+    }
+  }
+
+  function noticeOptionValue(opt) {
+    const label = String((opt && opt.label) || "").trim();
+    const value = String((opt && opt.value) || "").trim();
+    return value || label;
+  }
+
+  function noticeOptionLabel(opt) {
+    const label = String((opt && opt.label) || "").trim();
+    const value = String((opt && opt.value) || "").trim();
+    return label || value;
+  }
+
+  // buildNoticeForm は NoticeInput の一覧から回答フォームを組み立て、送信時に
+  // 項目キー -> 入力文字列の map を onSubmit へ渡す。検証と型変換はサーバー側の
+  // console.ParseNoticeAnswer に任せ、ここでは入力部品だけを作る。
+  function buildNoticeForm(inputs, onSubmit) {
+    const form = el("form", "notice-form");
+    form.noValidate = true;
+    const getters = [];
+    for (const input of inputs || []) {
+      if (!input || !input.key) continue;
+      const key = String(input.key);
+      const field = el("label", "notice-field");
+      const labelText = String(input.label || key).trim() || key;
+      const requiredMark = input.required ? " *" : "";
+      field.appendChild(el("span", "notice-label", labelText + requiredMark));
+      const options = Array.isArray(input.options) ? input.options.filter((opt) => noticeOptionValue(opt) !== "") : [];
+      const typ = String(input.type || "string").trim() || "string";
+      let getter = null;
+
+      if (options.length > 0) {
+        const select = document.createElement("select");
+        select.name = key;
+        if (input.multiple) select.multiple = true;
+        if (!input.multiple) {
+          const blank = document.createElement("option");
+          blank.value = "";
+          blank.textContent = "選択してください";
+          select.appendChild(blank);
+        }
+        for (const opt of options) {
+          const o = document.createElement("option");
+          o.value = noticeOptionValue(opt);
+          o.textContent = noticeOptionLabel(opt);
+          select.appendChild(o);
+        }
+        field.appendChild(select);
+        let custom = null;
+        if (input.custom) {
+          custom = document.createElement("input");
+          custom.type = "text";
+          custom.name = key + "__custom";
+          custom.maxLength = 500;
+          custom.placeholder = input.multiple ? "自由入力 (カンマ区切り、任意)" : "自由入力 (任意)";
+          custom.setAttribute("aria-label", labelText + " 自由入力");
+          field.appendChild(custom);
+        }
+        getter = () => {
+          const selected = Array.from(select.selectedOptions || [])
+            .map((o) => String(o.value || "").trim())
+            .filter(Boolean);
+          const customText = custom ? String(custom.value || "").trim() : "";
+          if (input.multiple) {
+            const parts = selected.slice();
+            if (customText) {
+              const split = customText.split(/[,、\n\r]+/).map((x) => x.trim()).filter(Boolean);
+              parts.push(...split);
+            }
+            return parts.join(",");
+          }
+          if (customText) return customText;
+          return selected[0] || "";
+        };
+      } else {
+        const text = document.createElement("input");
+        text.type = "text";
+        text.name = key;
+        text.maxLength = 500;
+        text.setAttribute("aria-label", labelText);
+        if (typ === "boolean") text.placeholder = "true / false";
+        else if (typ === "number") text.placeholder = "数値";
+        else if (typ === "integer") text.placeholder = "整数";
+        else if (typ === "multiselect") text.placeholder = "カンマ区切りで入力";
+        else text.placeholder = "入力";
+        field.appendChild(text);
+        getter = () => String(text.value || "").trim();
+      }
+      form.appendChild(field);
+      getters.push({ key: key, get: getter });
+    }
+    const submit = el("button", "primary", "回答を送信");
+    submit.type = "submit";
+    const row = el("div", "row");
+    row.appendChild(submit);
+    form.appendChild(row);
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const raw = {};
+      for (const item of getters) {
+        raw[item.key] = item.get();
+      }
+      if (typeof onSubmit === "function") onSubmit(raw);
+    });
+    return form;
+  }
+
   window.quagentUI = {
     el,
     errorBody,
@@ -240,5 +368,8 @@
     postJSON,
     confirm: confirmDialog,
     wireCopyButton,
+    noticeTitle,
+    appendNoticeFields,
+    buildNoticeForm,
   };
 })();

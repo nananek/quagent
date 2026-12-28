@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -207,6 +208,7 @@ type Server struct {
 	notified      map[string]bool
 
 	mu         sync.Mutex
+	noticeMu   sync.Mutex
 	clients    map[*client]bool
 	shown      map[int]bool // UI に送った申請
 	shownRelax map[int]bool // UI に送った緩和申請
@@ -217,6 +219,12 @@ type Server struct {
 	// opencodeFormsSource は未回答フォームの現在値を返す (run 側の relay)。
 	// 登録時に現在値を送り、変更時は BroadcastOpenCodeForms で全 UI に配る。
 	openCodeFormsSource func() []OpenCodeForm
+
+	// notices は unanswered の通知 (opencode のフォームなど) を NoticeKey で覚える。
+	// 接続中の UI に配り、後から接続した UI にも未決着の通知を再送する。
+	notices map[string]Msg
+	// noticeAnswerer は noticeanswer を実際のフォーム中継 (opencodeNoticeRelay) へ渡す。
+	noticeAnswerer NoticeAnswerer
 
 	// PR の作成承認。access.Manager とは別に、この Server が直接待つ。
 	prMu      sync.Mutex
@@ -306,7 +314,7 @@ func NewServer(m *access.Manager, sock string, opts ...Option) (*Server, error) 
 	s := &Server{m: m, sock: sock, l: l, Quit: make(chan struct{}),
 		decisionTimeout: access.DecisionTimeout,
 		clients:         map[*client]bool{}, shown: map[int]bool{}, shownRelax: map[int]bool{},
-		notified: map[string]bool{}}
+		notified: map[string]bool{}, notices: map[string]Msg{}}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(s)
@@ -414,6 +422,13 @@ func (s *Server) serve(c net.Conn) {
 			s.settleDocker(msg.ID, msg.Status)
 		case "batchdecide":
 			s.settleBatch(msg.ID, msg.Status, msg.Kind, msg.BatchRevision)
+		case "noticeanswer":
+			applied, err := s.ApplyDecision(msg)
+			if err != nil {
+				s.Log("通知の回答を反映できない: " + err.Error())
+			} else if !applied {
+				s.Log("通知の回答は既に処理済みか対象が無い")
+			}
 		case "hubreissue":
 			s.reissueHubURL()
 		case "quit":
@@ -470,6 +485,76 @@ func (s *Server) BroadcastOpenCodeForms() {
 		forms = []OpenCodeForm{}
 	}
 	s.broadcast(Msg{Type: "opencodeforms", OpenCodeForms: forms})
+}
+
+// NoticeAnswerer は noticeanswer をフォームの中継へ渡す受け口。
+type NoticeAnswerer interface {
+	ApplyDecision(Msg) (bool, error)
+}
+
+// SetNoticeAnswerer は noticeanswer を渡す先 (opencodeNoticeRelay) を設定する。
+func (s *Server) SetNoticeAnswerer(a NoticeAnswerer) {
+	s.mu.Lock()
+	s.noticeAnswerer = a
+	s.mu.Unlock()
+}
+
+// Notify は未決着の通知を UI へ配る。同じ key の再送は表示を差し替え、
+// 後から接続した UI にも register で再送する。opencodeNoticeSink を満たす。
+func (s *Server) Notify(key string, msg Msg) {
+	if s == nil {
+		return
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return
+	}
+	if msg.Type == "" {
+		msg.Type = "notice"
+	}
+	msg.NoticeKey = key
+	s.noticeMu.Lock()
+	if s.notices == nil {
+		s.notices = map[string]Msg{}
+	}
+	s.notices[key] = msg
+	s.noticeMu.Unlock()
+	s.broadcast(msg)
+}
+
+// NotifySettled は決着した通知を未決着一覧から外し、UI へ決着を配る。
+// opencodeNoticeSink を満たす。
+func (s *Server) NotifySettled(key string, msg Msg) {
+	if s == nil {
+		return
+	}
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return
+	}
+	if msg.Type == "" {
+		msg.Type = "noticesettled"
+	}
+	msg.NoticeKey = key
+	s.noticeMu.Lock()
+	delete(s.notices, key)
+	s.noticeMu.Unlock()
+	s.broadcast(msg)
+}
+
+func (s *Server) pendingNoticesSnapshot() []Msg {
+	s.noticeMu.Lock()
+	defer s.noticeMu.Unlock()
+	keys := make([]string, 0, len(s.notices))
+	for key := range s.notices {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	out := make([]Msg, 0, len(keys))
+	for _, key := range keys {
+		out = append(out, s.notices[key])
+	}
+	return out
 }
 
 // SetApprovalObserver は承認の発生・更新・決着を受け取る外部フックを設定する。
@@ -583,6 +668,28 @@ func (s *Server) ApplyDecision(m Msg) (applied bool, err error) {
 			return false, fmt.Errorf("パッケージ取得の承認種別が不正: %q", m.Kind)
 		}
 		return s.settleBatch(m.ID, m.Status, m.Kind, m.BatchRevision), nil
+	case "noticeanswer":
+		key := strings.TrimSpace(m.NoticeKey)
+		if key == "" {
+			return false, fmt.Errorf("通知の回答にキーが無い")
+		}
+		s.noticeMu.Lock()
+		notice, ok := s.notices[key]
+		s.noticeMu.Unlock()
+		if ok && notice.NoticeInteractive && len(notice.NoticeInputs) > 0 {
+			answer, errText := NormalizeNoticeAnswer(notice.NoticeInputs, m.NoticeAnswer)
+			if errText != "" {
+				return false, fmt.Errorf("通知の回答が不正: %s", errText)
+			}
+			m.NoticeAnswer = answer
+		}
+		s.mu.Lock()
+		applier := s.noticeAnswerer
+		s.mu.Unlock()
+		if applier == nil {
+			return false, nil
+		}
+		return applier.ApplyDecision(m)
 	default:
 		return false, fmt.Errorf("不明な判断の種類: %q", m.Type)
 	}
@@ -656,6 +763,9 @@ func (s *Server) register(cl *client) {
 			forms = []OpenCodeForm{}
 		}
 		_ = s.send(cl, Msg{Type: "opencodeforms", OpenCodeForms: forms})
+	}
+	for _, notice := range s.pendingNoticesSnapshot() {
+		_ = s.send(cl, notice)
 	}
 	for _, r := range s.m.Pending() {
 		_ = s.send(cl, s.requestMsg(r))

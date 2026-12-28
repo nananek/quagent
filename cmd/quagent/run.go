@@ -951,9 +951,10 @@ runcmd:
 	}
 	defer con.Close()
 	con.SetNotifyCommand(cfg.NotifyCommand)
-	// opencode の未回答フォームは Discord の有無に関係なく hub が読めるように
-	// する。Discord が有効なときだけ通知の送り先 (Bridge) を差し込む。
-	opencodeRelay := newOpencodeNoticeRelay(nil)
+	// opencode の通知とフォームは承認コンソール (TUI / hub) に常に配り、回答も
+	// 受け付ける。Discord が有効なときは同じ通知を Bridge にも配る。
+	opencodeRelay := newOpencodeNoticeRelay(con)
+	con.SetNoticeAnswerer(opencodeRelay)
 	con.SetOpenCodeFormsSource(opencodeRelay.ActiveForms)
 	opencodeRelay.SetFormsObserver(func([]console.OpenCodeForm) { con.BroadcastOpenCodeForms() })
 	if cfg.Discord != nil && cfg.Discord.Configured() {
@@ -969,7 +970,7 @@ runcmd:
 			Socket: paths.DiscordHubSocket(),
 			Repo:   strings.Join(cardRepos, "\n"),
 		}, applier, func(s string) { logf("%s", s) })
-		opencodeRelay.SetSink(bridge)
+		opencodeRelay.AddSink(bridge)
 		con.SetApprovalObserver(bridge)
 		defer bridge.Close()
 		logf("Discord 承認: 有効 (hub 経由 socket=%s, channel=%s, api=%s)",

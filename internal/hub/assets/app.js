@@ -1255,6 +1255,14 @@
     consoleWS.send(JSON.stringify(body));
   }
 
+  function sendNoticeAnswer(noticeKey, answer) {
+    consoleWS.send(JSON.stringify({
+      type: "noticeanswer",
+      notice_key: noticeKey,
+      notice_answer: answer,
+    }));
+  }
+
   // --- 履歴 ---
   function targetOf(m) {
     switch (m.type) {
@@ -1276,11 +1284,17 @@
         return "[" + (m.batch_ecosystem || "") + "] " + ((m.batch_items || []).length) + " 個のパッケージ";
       case "clip":
         return "クリップボード (" + (m.size || 0) + " バイト)";
+      case "notice":
+        return ui.noticeTitle(m.notice_kind);
     }
     return "";
   }
 
   function resultOf(m, s) {
+    if (m.type === "notice") {
+      if (s.notice_status) return s.notice_status;
+      return s.status === "approved" ? "回答済み" : (s.status === "timeout" ? "期限切れ" : "決着");
+    }
     const kind = { once: "今回のみ", session: "このセッション", always: "以後確認しない" }[s.kind];
     if (s.status === "approved") {
       switch (m.type) {
@@ -1425,6 +1439,19 @@
         appendDecisionButtons(card, m);
         break;
       }
+      case "notice": {
+        const key = "notice:" + (m.notice_key || "");
+        const card = makeCard(key, m, ui.noticeTitle(m.notice_kind));
+        const interactive = !!m.notice_interactive && Array.isArray(m.notice_inputs) && m.notice_inputs.length > 0;
+        card.appendChild(el("div", "reason", interactive ? "回答待ち" : "通知 (回答不要)"));
+        ui.appendNoticeFields(card, m.notice_fields);
+        if (interactive) {
+          card.appendChild(ui.buildNoticeForm(m.notice_inputs, (answer) => {
+            sendNoticeAnswer(m.notice_key, answer);
+          }));
+        }
+        break;
+      }
       // 決着
       case "settled": settle("req:" + m.id, m); break;
       case "relaxsettled": settle("relax:" + m.id, m); break;
@@ -1432,6 +1459,7 @@
       case "dockersettled": settle("docker:" + m.id, m); break;
       case "batchsettled": settle("batch:" + m.id, m); break;
       case "clipsettled": settle("clip:" + m.id, m); break;
+      case "noticesettled": settle("notice:" + (m.notice_key || ""), m); break;
       // ログ
       case "log":
         appendLog(m.text);

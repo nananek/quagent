@@ -3,7 +3,6 @@ package notifyhub
 import (
 	"context"
 	"fmt"
-	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -289,196 +288,23 @@ func (s *Server) handleNoticeSelect(ctx context.Context, in notify.Interaction, 
 }
 
 func parseNoticeSelectAnswer(input console.NoticeInput, selected []string) (map[string]any, string) {
-	key := strings.TrimSpace(input.Key)
-	if key == "" {
-		return nil, "回答項目のキーが無い"
-	}
-	typ := strings.TrimSpace(input.Type)
-	if typ == "" {
-		typ = "string"
-	}
-	if typ != "string" && typ != "multiselect" {
-		return nil, "この項目には回答できません"
-	}
-	if len(input.Options) == 0 || len(input.Options) > 25 {
-		return nil, "この項目には回答できません"
-	}
-	if len(selected) == 0 {
-		return nil, "選択肢を選んでください"
-	}
-	if typ == "string" && len(selected) != 1 {
-		return nil, "選択肢は 1 つだけ選んでください"
-	}
-	values := make([]string, 0, len(selected))
-	seen := map[string]bool{}
-	for _, raw := range selected {
-		n, err := strconv.Atoi(strings.TrimSpace(raw))
-		if err != nil || n < 0 || n >= len(input.Options) {
-			return nil, "選択肢に無い値です"
-		}
-		val := strings.TrimSpace(input.Options[n].Value)
-		if val == "" {
-			val = strings.TrimSpace(input.Options[n].Label)
-		}
-		if val == "" {
-			return nil, "選択肢に無い値です"
-		}
-		if seen[val] {
-			continue
-		}
-		seen[val] = true
-		values = append(values, val)
-	}
-	if typ == "multiselect" {
-		return map[string]any{key: values}, ""
-	}
-	return map[string]any{key: values[0]}, ""
+	return console.ParseNoticeSelectAnswer(input, selected)
 }
 
 func parseNoticeFormAnswer(inputs []console.NoticeInput, in notify.Interaction) (map[string]any, string) {
-	values := map[string]string{}
+	raw := map[string]string{}
 	for _, row := range in.Data.Components {
 		for _, c := range row.Components {
-			if strings.HasPrefix(c.CustomID, "f") {
-				values[c.CustomID] = strings.TrimSpace(c.Value)
+			if !strings.HasPrefix(c.CustomID, "f") {
+				continue
 			}
-		}
-	}
-	answer := map[string]any{}
-	for i, input := range inputs {
-		key := strings.TrimSpace(input.Key)
-		if key == "" {
-			return nil, "回答項目のキーが無い"
-		}
-		label := strings.TrimSpace(input.Label)
-		if label == "" {
-			label = key
-		}
-		raw := values[fmt.Sprintf("f%d", i)]
-		if raw == "" {
-			if input.Required {
-				return nil, fmt.Sprintf("%s は必須です", label)
+			i, err := strconv.Atoi(strings.TrimPrefix(c.CustomID, "f"))
+			if err != nil || i < 0 || i >= len(inputs) {
+				continue
 			}
-			continue
-		}
-		if r := []rune(raw); len(r) > maxModalAnswerRunes {
-			raw = string(r[:maxModalAnswerRunes])
-		}
-		val, errText := parseNoticeInputValue(input, raw)
-		if errText != "" {
-			return nil, fmt.Sprintf("%s: %s", label, errText)
-		}
-		answer[key] = val
-	}
-	return answer, ""
-}
-
-func parseNoticeInputValue(input console.NoticeInput, raw string) (any, string) {
-	switch strings.TrimSpace(input.Type) {
-	case "", "string":
-		if len(input.Options) > 0 {
-			if val, ok := matchNoticeOption(raw, input.Options); ok {
-				return val, ""
-			}
-			if !input.Custom {
-				return nil, "選択肢に無い値です。値・ラベル・番号で入力してください"
-			}
-		}
-		return raw, ""
-	case "multiselect":
-		parts := splitNoticeList(raw)
-		if len(parts) == 0 {
-			if input.Required {
-				return nil, "1 つ以上入れてください"
-			}
-			return []string{}, ""
-		}
-		out := make([]string, 0, len(parts))
-		for _, part := range parts {
-			if len(input.Options) > 0 {
-				if val, ok := matchNoticeOption(part, input.Options); ok {
-					out = append(out, val)
-					continue
-				}
-				if !input.Custom {
-					return nil, "選択肢に無い値が含まれています: " + part
-				}
-			}
-			out = append(out, part)
-		}
-		return out, ""
-	case "boolean":
-		switch strings.ToLower(strings.TrimSpace(raw)) {
-		case "true", "1", "yes", "y", "on", "はい", "有効":
-			return true, ""
-		case "false", "0", "no", "n", "off", "いいえ", "無効":
-			return false, ""
-		default:
-			return nil, "true か false で入力してください"
-		}
-	case "number":
-		f, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
-		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
-			return nil, "数値で入力してください"
-		}
-		return f, ""
-	case "integer":
-		n, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
-		if err != nil {
-			return nil, "整数で入力してください"
-		}
-		return n, ""
-	default:
-		return nil, "この項目には回答できません"
-	}
-}
-
-func splitNoticeList(raw string) []string {
-	fields := strings.FieldsFunc(raw, func(r rune) bool {
-		return r == ',' || r == '、' || r == '\n' || r == '\r'
-	})
-	out := make([]string, 0, len(fields))
-	for _, part := range fields {
-		if s := strings.TrimSpace(part); s != "" {
-			out = append(out, s)
+			key := strings.TrimSpace(inputs[i].Key)
+			raw[key] = strings.TrimSpace(c.Value)
 		}
 	}
-	return out
-}
-
-func matchNoticeOption(raw string, opts []console.NoticeOption) (string, bool) {
-	trimmed := strings.TrimSpace(raw)
-	for _, opt := range opts {
-		val := strings.TrimSpace(opt.Value)
-		if val == "" {
-			val = strings.TrimSpace(opt.Label)
-		}
-		if val != "" && trimmed == val {
-			return val, true
-		}
-	}
-	for _, opt := range opts {
-		label := strings.TrimSpace(opt.Label)
-		val := strings.TrimSpace(opt.Value)
-		if val == "" {
-			val = label
-		}
-		if val == "" {
-			continue
-		}
-		if (label != "" && strings.EqualFold(trimmed, label)) ||
-			strings.EqualFold(trimmed, val) {
-			return val, true
-		}
-	}
-	if n, err := strconv.Atoi(trimmed); err == nil && n >= 1 && n <= len(opts) {
-		val := strings.TrimSpace(opts[n-1].Value)
-		if val == "" {
-			val = strings.TrimSpace(opts[n-1].Label)
-		}
-		if val != "" {
-			return val, true
-		}
-	}
-	return "", false
+	return console.ParseNoticeAnswer(inputs, raw)
 }

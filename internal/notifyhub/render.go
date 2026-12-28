@@ -14,7 +14,7 @@ const (
 	customIDPrefix      = "qg:v2:"
 	maxEmbedTitleRunes  = 250
 	maxEmbedDescription = 3900
-	maxModalAnswerRunes = 500
+	maxModalAnswerRunes = console.MaxNoticeAnswerRunes
 	// maxCardMessages は本文を分割して投稿するときの最大通数 (1 枚のカードは
 	// メイン + 続き 3 通まで)。分割を選ばなければ 1 通に収まるよう省略する。
 	maxCardMessages = 4

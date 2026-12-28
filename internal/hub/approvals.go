@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,6 +43,7 @@ var runRequestKinds = map[string]bool{
 	"dockerrequest": true,
 	"batchrequest":  true,
 	"clip":          true,
+	"notice":        true,
 }
 
 // runSettlementKinds は決着メッセージの種別 -> 申請の種別。決着で一覧から消す。
@@ -52,6 +54,7 @@ var runSettlementKinds = map[string]string{
 	"dockersettled": "dockerrequest",
 	"batchsettled":  "batchrequest",
 	"clipsettled":   "clip",
+	"noticesettled": "notice",
 }
 
 // approvalView は承認待ち一覧の 1 件。API の JSON の形でもある。
@@ -75,6 +78,7 @@ type runApprovalKey struct {
 	sessionID string
 	kind      string
 	msgID     int
+	noticeKey string
 }
 
 type runApproval struct {
@@ -119,6 +123,18 @@ func runApprovalID(sessionID, kind string, msgID int) string {
 	return fmt.Sprintf("run:%s:%s:%d", sessionID, kind, msgID)
 }
 
+// runNoticeApprovalID は ID を持たない通知を notice_key で一意にする ID。
+func runNoticeApprovalID(sessionID, noticeKey string) string {
+	return fmt.Sprintf("run:%s:notice:%s", sessionID, noticeKey)
+}
+
+func runApprovalKeyID(key runApprovalKey) string {
+	if key.kind == "notice" {
+		return runNoticeApprovalID(key.sessionID, key.noticeKey)
+	}
+	return runApprovalID(key.sessionID, key.kind, key.msgID)
+}
+
 // upsertRun は run の申請を登録する。同じ申請が再送されたら (合流で内容や版が
 // 変わったとき) 保存したメッセージと期限を最新にし、最初に見た時刻は保つ。
 func (r *approvalRegistry) upsertRun(sess *Session, msg console.Msg) {
@@ -126,6 +142,12 @@ func (r *approvalRegistry) upsertRun(sess *Session, msg console.Msg) {
 		return
 	}
 	key := runApprovalKey{sessionID: sess.ID, kind: msg.Type, msgID: msg.ID}
+	if msg.Type == "notice" {
+		key.noticeKey = strings.TrimSpace(msg.NoticeKey)
+		if key.noticeKey == "" {
+			return
+		}
+	}
 	now := time.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -145,8 +167,15 @@ func (r *approvalRegistry) settleRun(sessionID string, msg console.Msg) {
 	if !ok {
 		return
 	}
+	key := runApprovalKey{sessionID: sessionID, kind: kind, msgID: msg.ID}
+	if kind == "notice" {
+		key.noticeKey = strings.TrimSpace(msg.NoticeKey)
+		if key.noticeKey == "" {
+			return
+		}
+	}
 	r.mu.Lock()
-	delete(r.runs, runApprovalKey{sessionID: sessionID, kind: kind, msgID: msg.ID})
+	delete(r.runs, key)
 	r.mu.Unlock()
 }
 
@@ -166,7 +195,7 @@ func (r *approvalRegistry) runEntry(id string) (runApprovalRef, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for key, e := range r.runs {
-		if runApprovalID(key.sessionID, key.kind, key.msgID) == id {
+		if runApprovalKeyID(key) == id {
 			return runApprovalRef{SessionID: e.sessionID, Kind: e.kind, Msg: e.msg}, true
 		}
 	}
@@ -346,7 +375,7 @@ func (r *approvalRegistry) list() []approvalView {
 	out := make([]approvalView, 0, len(r.runs)+len(r.mcp))
 	for key, e := range r.runs {
 		out = append(out, approvalView{
-			ID:          runApprovalID(key.sessionID, key.kind, key.msgID),
+			ID:          runApprovalKeyID(key),
 			Source:      approvalSourceRun,
 			SessionID:   e.sessionID,
 			SessionName: e.sessionName,
@@ -435,6 +464,12 @@ func runApprovalSummary(m console.Msg) map[string]any {
 	case "clip":
 		s["size"] = m.Size
 		s["text"] = m.Text
+	case "notice":
+		s["notice_key"] = m.NoticeKey
+		s["notice_kind"] = m.NoticeKind
+		s["notice_fields"] = m.NoticeFields
+		s["notice_interactive"] = m.NoticeInteractive
+		s["notice_inputs"] = m.NoticeInputs
 	}
 	return s
 }

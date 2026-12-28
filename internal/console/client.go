@@ -49,6 +49,8 @@ const (
 	maxSettledHistory = 200
 )
 
+const defaultQuestionPlaceholder = "エージェントへの質問を入力 (空で取り消し)..."
+
 // パッケージ一括取得の承認ボタン。幅からマウスの当たり判定を出すため、
 // 表示と判定で同じ文字列を使う。
 const (
@@ -195,6 +197,12 @@ type model struct {
 	asking        bool
 	questionInput textinput.Model
 
+	// 通知フォームへの回答入力モード
+	noticeAnswering   bool
+	noticeAnswerMsg   Msg
+	noticeAnswerIndex int
+	noticeAnswerRaw   map[string]string
+
 	// 終了確認モーダル
 	quiting bool
 
@@ -228,7 +236,7 @@ type model struct {
 
 func newModel(sock string) model {
 	ti := textinput.New()
-	ti.Placeholder = "エージェントへの質問を入力 (空で取り消し)..."
+	ti.Placeholder = defaultQuestionPlaceholder
 	ti.CharLimit = 500
 
 	vp := viewport.New(80, 10)
@@ -393,6 +401,28 @@ func (m model) handleSocketMsg(msg Msg) model {
 		}
 		return m
 
+	case "notice":
+		for i, q := range m.pending {
+			if q.Type == "notice" && q.NoticeKey == msg.NoticeKey {
+				m.pending[i] = msg
+				if m.noticeAnswering && m.noticeAnswerMsg.NoticeKey == msg.NoticeKey {
+					m.noticeAnswerMsg = msg
+					m.updateNoticeAnswerPrompt()
+				}
+				return m
+			}
+		}
+		m.pending = append(m.pending, msg)
+		m.activeTab = tabPending
+		if !m.focused {
+			focusTmux()
+			m.focused = true
+		}
+		if m.selectedPending >= len(m.pending) {
+			m.selectedPending = 0
+		}
+		return m
+
 	case "hubreissued":
 		if msg.Error != "" {
 			return m.appendLog("hub のアクセス URL を再発行できない: " + msg.Error)
@@ -401,7 +431,7 @@ func (m model) handleSocketMsg(msg Msg) model {
 		m.showHubURL = true
 		return m.appendLog("hub のアクセス URL を再発行した: " + msg.URL)
 
-	case "settled", "clipsettled", "prsettled", "relaxsettled", "dockersettled", "batchsettled":
+	case "settled", "clipsettled", "prsettled", "relaxsettled", "dockersettled", "batchsettled", "noticesettled":
 		want := "request"
 		switch msg.Type {
 		case "clipsettled":
@@ -414,10 +444,19 @@ func (m model) handleSocketMsg(msg Msg) model {
 			want = "dockerrequest"
 		case "batchsettled":
 			want = "batchrequest"
+		case "noticesettled":
+			want = "notice"
 		}
 
 		for i, q := range m.pending {
-			if q.Type != want || q.ID != msg.ID {
+			if q.Type != want {
+				continue
+			}
+			if want == "notice" {
+				if q.NoticeKey != msg.NoticeKey {
+					continue
+				}
+			} else if q.ID != msg.ID {
 				continue
 			}
 
@@ -485,6 +524,12 @@ func (m model) handleSocketMsg(msg Msg) model {
 				default:
 					entry.Result = "拒否 (取得しなかった)"
 				}
+			case "notice":
+				entry.Target = noticeHistoryTarget(q)
+				entry.Result = msg.NoticeStatus
+				if entry.Result == "" {
+					entry.Result = statusText[msg.Status]
+				}
 			case "relaxrequest":
 				entry.Target = fmt.Sprintf("%s (%s)", q.RelaxHost, strings.Join(q.RelaxMethods, ","))
 				entry.Reason = q.Reason
@@ -509,6 +554,16 @@ func (m model) handleSocketMsg(msg Msg) model {
 				m.history = m.history[:maxSettledHistory]
 			}
 
+			// 回答中の通知が決着したら入力モードを閉じる。
+			if want == "notice" && m.noticeAnswering && m.noticeAnswerMsg.NoticeKey == q.NoticeKey {
+				m.noticeAnswering = false
+				m.noticeAnswerMsg = Msg{}
+				m.noticeAnswerRaw = nil
+				m.noticeAnswerIndex = 0
+				m.questionInput.Placeholder = defaultQuestionPlaceholder
+				m.questionInput.Blur()
+			}
+
 			// キューから削除
 			m.pending = append(m.pending[:i], m.pending[i+1:]...)
 			if m.selectedPending >= len(m.pending) && len(m.pending) > 0 {
@@ -517,6 +572,9 @@ func (m model) handleSocketMsg(msg Msg) model {
 
 			if len(m.pending) == 0 {
 				m.asking = false
+				m.noticeAnswering = false
+				m.questionInput.Placeholder = defaultQuestionPlaceholder
+				m.questionInput.Blur()
 				if m.focused {
 					unfocusTmux()
 					m.focused = false
@@ -588,6 +646,59 @@ func (m model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
+	// 通知フォームへの回答入力中の操作
+	if m.noticeAnswering {
+		switch key {
+		case "esc":
+			m.cancelNoticeAnswer()
+			return m, nil
+		case "enter":
+			inputs := m.noticeAnswerMsg.NoticeInputs
+			if m.noticeAnswerIndex < 0 || m.noticeAnswerIndex >= len(inputs) {
+				m.cancelNoticeAnswer()
+				return m, nil
+			}
+			input := inputs[m.noticeAnswerIndex]
+			if m.noticeAnswerRaw == nil {
+				m.noticeAnswerRaw = map[string]string{}
+			}
+			m.noticeAnswerRaw[strings.TrimSpace(input.Key)] = strings.TrimSpace(m.questionInput.Value())
+			if m.noticeAnswerIndex+1 < len(inputs) {
+				m.noticeAnswerIndex++
+				m.questionInput.Reset()
+				m.updateNoticeAnswerPrompt()
+				m.questionInput.Focus()
+				return m, textinput.Blink
+			}
+			answer, errText := ParseNoticeAnswer(inputs, m.noticeAnswerRaw)
+			if errText != "" {
+				m = m.appendLog("通知の回答が不正: " + errText)
+				m.noticeAnswerRaw = map[string]string{}
+				m.noticeAnswerIndex = 0
+				m.questionInput.Reset()
+				m.updateNoticeAnswerPrompt()
+				m.questionInput.Focus()
+				return m, textinput.Blink
+			}
+			msg := m.noticeAnswerMsg
+			m.noticeAnswering = false
+			m.noticeAnswerMsg = Msg{}
+			m.noticeAnswerRaw = nil
+			m.noticeAnswerIndex = 0
+			m.questionInput.Placeholder = defaultQuestionPlaceholder
+			m.questionInput.Blur()
+			m.decide(Msg{
+				Type: "noticeanswer", NoticeKey: msg.NoticeKey, Status: access.Approved,
+				NoticeKind: msg.NoticeKind, NoticeAnswer: answer,
+			})
+			return m, nil
+		default:
+			var cmd tea.Cmd
+			m.questionInput, cmd = m.questionInput.Update(msg)
+			return m, cmd
+		}
+	}
+
 	// グローバルキー
 	switch key {
 	case "ctrl+c":
@@ -650,6 +761,14 @@ func (m model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 		r := m.pending[m.selectedPending]
 		switch r.Type {
+		case "notice":
+			if r.NoticeInteractive && len(r.NoticeInputs) > 0 {
+				switch key {
+				case "a", "A", "q", "Q", "enter":
+					next, cmd := m.startNoticeAnswer(r)
+					return next, cmd
+				}
+			}
 		case "clip":
 			switch key {
 			case "y", "Y":
@@ -988,6 +1107,11 @@ func (m model) handlePendingClick(x, y int) (tea.Model, tea.Cmd) {
 
 	r := m.pending[m.selectedPending]
 	switch r.Type {
+	case "notice":
+		if r.NoticeInteractive && len(r.NoticeInputs) > 0 {
+			next, cmd := m.startNoticeAnswer(r)
+			return next, cmd
+		}
 	case "clip":
 		// [y] コピー許可    [n] 拒否
 		if x < 22 {
@@ -1106,6 +1230,8 @@ func (m model) View() string {
 		content = m.renderHelpModal(availHeight)
 	case m.showHubURL:
 		content = m.renderHubURLModal(availHeight)
+	case m.noticeAnswering:
+		content = m.renderNoticeAnswerCard(availHeight)
 	case m.asking:
 		content = m.renderAskingCard(availHeight)
 	case m.activeTab == tabPending:
@@ -1252,6 +1378,15 @@ func (m model) renderHeader() string {
 
 func (m model) renderActionButtons(r Msg, isHoverRow bool) string {
 	switch r.Type {
+	case "notice":
+		if r.NoticeInteractive && len(r.NoticeInputs) > 0 {
+			btn := "[a] 回答"
+			if isHoverRow {
+				return styleBtnHoverCyan.Render(btn)
+			}
+			return styleKey.Render(btn)
+		}
+		return styleDim("通知のみ (回答不要)")
 	case "clip":
 		// [y] コピー許可    [n] 拒否
 		btnY := "[y] コピー許可"
@@ -1440,6 +1575,13 @@ func (m model) renderPendingTab(availHeight int) string {
 
 	cardHeader := ""
 	switch r.Type {
+	case "notice":
+		state := "通知"
+		if r.NoticeInteractive && len(r.NoticeInputs) > 0 {
+			state = "回答待ち"
+		}
+		cardHeader = fmt.Sprintf(styleBadge.Foreground(colWarning).Render("━━ opencode: %s (%s) ━━"),
+			Sanitize(noticeKindLabel(r.NoticeKind)), state)
 	case "clip":
 		cardHeader = fmt.Sprintf(styleBadge.Foreground(colWarning).Render("━━ クリップボード書込 #%d (%d バイト) ━━ 期限: %s"), r.ID, r.Size, Sanitize(r.Deadline))
 	case "prrequest":
@@ -1460,6 +1602,24 @@ func (m model) renderPendingTab(availHeight int) string {
 	sb.WriteString(cardHeader + "\n")
 
 	switch r.Type {
+	case "notice":
+		for _, f := range r.NoticeFields {
+			text := Sanitize(f.Text)
+			if f.Label != "" {
+				sb.WriteString(fmt.Sprintf("%s %s\n", styleLabel.Render(Sanitize(f.Label)+":"), text))
+			} else {
+				sb.WriteString(text + "\n")
+			}
+		}
+		if r.NoticeInteractive && len(r.NoticeInputs) > 0 {
+			sb.WriteString(styleDim("回答項目:\n"))
+			for _, in := range r.NoticeInputs {
+				line := noticeInputSummary(in)
+				sb.WriteString("  - " + Sanitize(line) + "\n")
+			}
+		} else {
+			sb.WriteString(styleDim("この通知には回答しません。\n"))
+		}
 	case "clip":
 		sb.WriteString(Sanitize(r.Text) + "\n")
 	case "prrequest":
@@ -1611,6 +1771,206 @@ func (m model) renderHistoryTab(availHeight int) string {
 	return sb.String()
 }
 
+func noticeKindLabel(kind string) string {
+	switch strings.TrimSpace(kind) {
+	case "question":
+		return "質問"
+	case "websearch":
+		return "Web 検索の許可"
+	default:
+		return "入力待ち"
+	}
+}
+
+func noticeInputSummary(in NoticeInput) string {
+	label := strings.TrimSpace(in.Label)
+	if label == "" {
+		label = strings.TrimSpace(in.Key)
+	}
+	typ := strings.TrimSpace(in.Type)
+	if typ == "" {
+		typ = "string"
+	}
+	var parts []string
+	parts = append(parts, label+" ("+typ+")")
+	if in.Required {
+		parts = append(parts, "必須")
+	}
+	if in.Multiple {
+		parts = append(parts, "複数")
+	}
+	if len(in.Options) > 0 {
+		hints := make([]string, 0, len(in.Options))
+		for i, opt := range in.Options {
+			label := strings.TrimSpace(opt.Label)
+			val := strings.TrimSpace(opt.Value)
+			if label == "" {
+				label = val
+			}
+			if val == "" {
+				val = label
+			}
+			if label != "" && label != val {
+				hints = append(hints, fmt.Sprintf("%d:%s(%s)", i+1, label, val))
+			} else if val != "" {
+				hints = append(hints, fmt.Sprintf("%d:%s", i+1, val))
+			}
+		}
+		if len(hints) > 0 {
+			parts = append(parts, "選択肢: "+strings.Join(hints, " / "))
+		}
+	}
+	if in.Custom {
+		parts = append(parts, "自由入力可")
+	}
+	return strings.Join(parts, " ")
+}
+
+func noticeHistoryTarget(r Msg) string {
+	label := "opencode: " + noticeKindLabel(r.NoticeKind)
+	var parts []string
+	for _, f := range r.NoticeFields {
+		text := strings.TrimSpace(f.Text)
+		if text == "" {
+			continue
+		}
+		if f.Label != "" {
+			text = f.Label + ": " + text
+		}
+		parts = append(parts, text)
+		if len(parts) >= 2 {
+			break
+		}
+	}
+	if len(parts) == 0 {
+		return label
+	}
+	return label + " — " + strings.Join(parts, " / ")
+}
+
+func (m *model) updateNoticeAnswerPrompt() {
+	inputs := m.noticeAnswerMsg.NoticeInputs
+	if m.noticeAnswerIndex < 0 || m.noticeAnswerIndex >= len(inputs) {
+		m.questionInput.Placeholder = defaultQuestionPlaceholder
+		return
+	}
+	in := inputs[m.noticeAnswerIndex]
+	label := strings.TrimSpace(in.Label)
+	if label == "" {
+		label = strings.TrimSpace(in.Key)
+	}
+	hint := label
+	typ := strings.TrimSpace(in.Type)
+	switch {
+	case len(in.Options) > 0:
+		parts := make([]string, 0, len(in.Options))
+		for i, opt := range in.Options {
+			l := strings.TrimSpace(opt.Label)
+			v := strings.TrimSpace(opt.Value)
+			if l == "" {
+				l = v
+			}
+			if v == "" {
+				v = l
+			}
+			if l != "" && l != v {
+				parts = append(parts, fmt.Sprintf("%d:%s(%s)", i+1, l, v))
+			} else if v != "" {
+				parts = append(parts, fmt.Sprintf("%d:%s", i+1, v))
+			}
+		}
+		hint += " [" + strings.Join(parts, " / ") + "]"
+	case typ == "boolean":
+		hint += " (true / false)"
+	case typ == "number":
+		hint += " (数値)"
+	case typ == "integer":
+		hint += " (整数)"
+	case typ == "multiselect":
+		hint += " (カンマ区切り)"
+	}
+	if in.Required {
+		hint += " *"
+	}
+	hint = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(hint)
+	m.questionInput.Placeholder = truncateRunes(Sanitize(hint), 200)
+}
+
+func (m model) startNoticeAnswer(r Msg) (model, tea.Cmd) {
+	if r.Type != "notice" || !r.NoticeInteractive || len(r.NoticeInputs) == 0 {
+		return m, nil
+	}
+	m.noticeAnswering = true
+	m.noticeAnswerMsg = r
+	m.noticeAnswerIndex = 0
+	m.noticeAnswerRaw = map[string]string{}
+	m.questionInput.Reset()
+	m.updateNoticeAnswerPrompt()
+	m.questionInput.Focus()
+	return m, textinput.Blink
+}
+
+func (m *model) cancelNoticeAnswer() {
+	m.noticeAnswering = false
+	m.noticeAnswerMsg = Msg{}
+	m.noticeAnswerIndex = 0
+	m.noticeAnswerRaw = nil
+	m.questionInput.Reset()
+	m.questionInput.Placeholder = defaultQuestionPlaceholder
+	m.questionInput.Blur()
+}
+
+func (m model) renderNoticeAnswerCard(availHeight int) string {
+	var sb strings.Builder
+	inputs := m.noticeAnswerMsg.NoticeInputs
+	idx := m.noticeAnswerIndex
+	if idx < 0 {
+		idx = 0
+	}
+	sb.WriteString(styleTitle.Render(fmt.Sprintf("opencode に回答 (%d/%d)", min(idx+1, len(inputs)), len(inputs))) + "\n\n")
+	if idx < len(inputs) {
+		in := inputs[idx]
+		label := strings.TrimSpace(in.Label)
+		if label == "" {
+			label = strings.TrimSpace(in.Key)
+		}
+		sb.WriteString(styleLabel.Render(Sanitize(label)) + "\n")
+		if len(in.Options) > 0 {
+			for i, opt := range in.Options {
+				l := strings.TrimSpace(opt.Label)
+				v := strings.TrimSpace(opt.Value)
+				if l == "" {
+					l = v
+				}
+				if v == "" {
+					v = l
+				}
+				line := fmt.Sprintf("%d) %s", i+1, l)
+				if l != v {
+					line += " (" + v + ")"
+				}
+				if opt.Description != "" {
+					line += " — " + strings.TrimSpace(opt.Description)
+				}
+				sb.WriteString(styleDim(Sanitize(truncateRunes(line, 120))) + "\n")
+			}
+		}
+		sb.WriteString("\n")
+	}
+	sb.WriteString(m.questionInput.View() + "\n\n")
+	action := "次へ"
+	if idx+1 >= len(inputs) {
+		action = "送信"
+	}
+	sb.WriteString(styleDim(fmt.Sprintf("[Enter] %s    [Esc] キャンセル", action)))
+	padV := 0
+	if availHeight >= 7 {
+		padV = 1
+	}
+	modalWidth := max(24, m.width-6)
+	return styleModal.Padding(padV, 2).Width(max(10, modalWidth-6)).Render(sb.String())
+}
+
 func (m model) renderAskingCard(availHeight int) string {
 	var sb strings.Builder
 	sb.WriteString(styleTitle.Render("エージェントへの質問を入力") + "\n\n")
@@ -1660,6 +2020,7 @@ func (m model) renderHelpModal(availHeight int) string {
 	sb.WriteString("g / G             ログの先頭/末尾(最新)へジャンプ\n")
 	sb.WriteString("1, 2, 3, d, q     承認待ちの判断アクション\n")
 	sb.WriteString("y / n             クリップボード/PR/Docker の許可・拒否\n")
+	sb.WriteString("a                 通知フォームに回答\n")
 	sb.WriteString("s                 パッケージをこの run 中まとめて許可\n")
 	sb.WriteString("r                 hub のアクセス URL を再発行\n")
 	sb.WriteString("Q / Ctrl+C        VM を破棄して終了確認\n\n")
@@ -1701,7 +2062,7 @@ func (m model) renderFooter() string {
 	leftParts = append(leftParts, styleFooter.Render("[r] URL再発行"))
 
 	if m.activeTab == tabPending && len(m.pending) > 0 {
-		leftParts = append(leftParts, styleFooter.Render("[1/2/3/d/q/y/n] 判定"))
+		leftParts = append(leftParts, styleFooter.Render("[1/2/3/d/q/y/n/a] 判定・回答"))
 	} else if m.activeTab == tabLogs {
 		leftParts = append(leftParts, styleFooter.Render("[↑/↓/G] ログ閲覧"))
 	} else if m.activeTab == tabHistory {
