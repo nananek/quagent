@@ -77,6 +77,9 @@ func TestTUINoticeDisplayAndAnswer(t *testing.T) {
 	if m.noticeAnswering {
 		t.Fatal("送信後も回答入力モードが続いている")
 	}
+	if m.questionInput.Placeholder != defaultQuestionPlaceholder {
+		t.Errorf("送信後にプレースホルダーが戻っていない: %q", m.questionInput.Placeholder)
+	}
 	select {
 	case out := <-m.outChan:
 		if out.Type != "noticeanswer" || out.NoticeKey != "opencode:frm_tui" || out.Status != access.Approved {
@@ -161,5 +164,29 @@ func TestTUINoticeNonInteractiveAndInvalidAnswer(t *testing.T) {
 		}
 	default:
 		t.Fatal("再入力した回答が送信されない")
+	}
+}
+
+func TestTUINoticePlaceholderSanitizedAndRestored(t *testing.T) {
+	m := newModel("test.sock")
+	next, _ := m.Update(socketMsg(Msg{
+		Type: "notice", NoticeKey: "opencode:frm_escape", NoticeKind: "question",
+		NoticeInteractive: true,
+		NoticeInputs: []NoticeInput{{
+			Key: "q0", Label: "選\x1b[2J択", Type: "string",
+			Options: []NoticeOption{{Label: "A\x1b[31m", Value: "a"}},
+		}},
+	}))
+	m = next.(model)
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'a'}})
+	m = next.(model)
+	if strings.ContainsRune(m.questionInput.Placeholder, '\x1b') {
+		t.Errorf("プレースホルダーに制御文字が残る: %q", m.questionInput.Placeholder)
+	}
+	// Esc でキャンセルすると既定のプレースホルダーへ戻る。
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = next.(model)
+	if m.noticeAnswering || m.questionInput.Placeholder != defaultQuestionPlaceholder {
+		t.Errorf("キャンセル後の状態: answering=%v placeholder=%q", m.noticeAnswering, m.questionInput.Placeholder)
 	}
 }

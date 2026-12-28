@@ -9,7 +9,8 @@ import (
 )
 
 // maxApprovalAPIBody は承認の判断 API が受け取る JSON の上限。
-const maxApprovalAPIBody = 8 << 10
+// 通知フォーム (最大 5 項目 × 500 ルーン) の多バイト文字の回答を収める。
+const maxApprovalAPIBody = 64 << 10
 
 // approvalDecisionReq は POST /api/approvals/decide の本文。
 type approvalDecisionReq struct {

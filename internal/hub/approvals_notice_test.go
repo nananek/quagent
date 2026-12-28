@@ -223,3 +223,76 @@ func TestWebNoticeUIHooks(t *testing.T) {
 		}
 	}
 }
+
+func TestApprovalsDecideNoticeLargeMultibyteAnswer(t *testing.T) {
+	s := newOperatorTestServer(t, testOperatorAuth(t))
+	consoleSock := testConsolePath(t, "r1")
+	fc := newApprovalsConsole(t, consoleSock)
+
+	sock := filepath.Join(t.TempDir(), "hub.sock")
+	ln, err := s.listenRegister(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	reg, err := Register(sock, Request{
+		ID: "r1", Name: "alpha", Repo: "/repo/a", Agent: "opencode",
+		Session: "quagent-r1", Console: consoleSock, Version: ProtocolVersion,
+	}, 2*time.Second)
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	defer reg.Close()
+	fc.waitUI(t)
+
+	ts := httptest.NewServer(s.routes())
+	defer ts.Close()
+	rc := newJarClient(t)
+	if resp, body := loginWithPassword(t, rc, ts.URL, testOperatorUsername, testOperatorPassword); resp.StatusCode != http.StatusOK {
+		t.Fatalf("password login = %d: %s", resp.StatusCode, body)
+	}
+
+	inputs := make([]console.NoticeInput, 0, 5)
+	answer := map[string]any{}
+	long := strings.Repeat("😀", console.MaxNoticeAnswerRunes)
+	for i := 0; i < 5; i++ {
+		key := "q" + string(rune('0'+i))
+		inputs = append(inputs, console.NoticeInput{Key: key, Label: key, Type: "string"})
+		answer[key] = long
+	}
+	notice := console.Msg{
+		Type: "notice", NoticeKey: "opencode:frm_large", NoticeKind: "question",
+		NoticeFields:      []console.NoticeField{{Label: "質問", Text: "長文"}},
+		NoticeInteractive: true, NoticeInputs: inputs,
+	}
+	fc.send(t, notice)
+	id := "run:r1:notice:opencode:frm_large"
+	waitRegistered(t, "長文通知の反映", func() bool {
+		_, ok := s.approvals.runEntry(id)
+		return ok
+	})
+	payload, err := json.Marshal(map[string]any{
+		"id": id, "status": "approved", "notice_answer": answer,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(payload) <= 8<<10 {
+		t.Fatalf("テスト用の JSON が 8 KiB 以下で上限を検証できない: %d", len(payload))
+	}
+	resp, body := postJSON(t, rc, ts.URL+"/api/approvals/decide", payload, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"ok":true`) {
+		t.Fatalf("大きな回答の decide = %d: %s", resp.StatusCode, body)
+	}
+	select {
+	case m := <-fc.msgs:
+		if m.Type != "noticeanswer" || m.NoticeKey != "opencode:frm_large" {
+			t.Fatalf("コンソールへ届いた回答 = %+v", m)
+		}
+		if got, _ := m.NoticeAnswer["q0"].(string); len([]rune(got)) != console.MaxNoticeAnswerRunes {
+			t.Errorf("q0 の長さ = %d runes", len([]rune(got)))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("大きな回答が console.sock へ届かない")
+	}
+}

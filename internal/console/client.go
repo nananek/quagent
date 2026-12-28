@@ -49,6 +49,8 @@ const (
 	maxSettledHistory = 200
 )
 
+const defaultQuestionPlaceholder = "エージェントへの質問を入力 (空で取り消し)..."
+
 // パッケージ一括取得の承認ボタン。幅からマウスの当たり判定を出すため、
 // 表示と判定で同じ文字列を使う。
 const (
@@ -234,7 +236,7 @@ type model struct {
 
 func newModel(sock string) model {
 	ti := textinput.New()
-	ti.Placeholder = "エージェントへの質問を入力 (空で取り消し)..."
+	ti.Placeholder = defaultQuestionPlaceholder
 	ti.CharLimit = 500
 
 	vp := viewport.New(80, 10)
@@ -558,6 +560,7 @@ func (m model) handleSocketMsg(msg Msg) model {
 				m.noticeAnswerMsg = Msg{}
 				m.noticeAnswerRaw = nil
 				m.noticeAnswerIndex = 0
+				m.questionInput.Placeholder = defaultQuestionPlaceholder
 				m.questionInput.Blur()
 			}
 
@@ -570,6 +573,7 @@ func (m model) handleSocketMsg(msg Msg) model {
 			if len(m.pending) == 0 {
 				m.asking = false
 				m.noticeAnswering = false
+				m.questionInput.Placeholder = defaultQuestionPlaceholder
 				m.questionInput.Blur()
 				if m.focused {
 					unfocusTmux()
@@ -681,6 +685,7 @@ func (m model) handleKeyMsg(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.noticeAnswerMsg = Msg{}
 			m.noticeAnswerRaw = nil
 			m.noticeAnswerIndex = 0
+			m.questionInput.Placeholder = defaultQuestionPlaceholder
 			m.questionInput.Blur()
 			m.decide(Msg{
 				Type: "noticeanswer", NoticeKey: msg.NoticeKey, Status: access.Approved,
@@ -1846,7 +1851,7 @@ func noticeHistoryTarget(r Msg) string {
 func (m *model) updateNoticeAnswerPrompt() {
 	inputs := m.noticeAnswerMsg.NoticeInputs
 	if m.noticeAnswerIndex < 0 || m.noticeAnswerIndex >= len(inputs) {
-		m.questionInput.Placeholder = ""
+		m.questionInput.Placeholder = defaultQuestionPlaceholder
 		return
 	}
 	in := inputs[m.noticeAnswerIndex]
@@ -1887,7 +1892,8 @@ func (m *model) updateNoticeAnswerPrompt() {
 	if in.Required {
 		hint += " *"
 	}
-	m.questionInput.Placeholder = truncateRunes(hint, 200)
+	hint = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(hint)
+	m.questionInput.Placeholder = truncateRunes(Sanitize(hint), 200)
 }
 
 func (m model) startNoticeAnswer(r Msg) (model, tea.Cmd) {
@@ -1910,6 +1916,7 @@ func (m *model) cancelNoticeAnswer() {
 	m.noticeAnswerIndex = 0
 	m.noticeAnswerRaw = nil
 	m.questionInput.Reset()
+	m.questionInput.Placeholder = defaultQuestionPlaceholder
 	m.questionInput.Blur()
 }
 
