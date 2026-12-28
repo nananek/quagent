@@ -13,10 +13,11 @@ const maxApprovalAPIBody = 8 << 10
 
 // approvalDecisionReq は POST /api/approvals/decide の本文。
 type approvalDecisionReq struct {
-	ID       string `json:"id"`
-	Status   string `json:"status"`
-	Kind     string `json:"kind"`
-	Question string `json:"question"`
+	ID           string         `json:"id"`
+	Status       string         `json:"status"`
+	Kind         string         `json:"kind"`
+	Question     string         `json:"question"`
+	NoticeAnswer map[string]any `json:"notice_answer"`
 }
 
 // handleApprovalsPage は全セッションの承認待ちを並べる画面を返す。設定画面と
@@ -59,6 +60,10 @@ func (s *Server) handleApprovalDecision(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if ref, ok := s.approvals.runEntry(req.ID); ok {
+		if ref.Kind == "notice" {
+			s.decideNoticeApproval(w, ref, req)
+			return
+		}
 		s.decideRunApproval(w, ref, req)
 		return
 	}
@@ -121,6 +126,49 @@ func (s *Server) decideRunApproval(w http.ResponseWriter, ref runApprovalRef, re
 	if err := bridge.Send(msg); err != nil {
 		s.logf("承認の判断を送れない (%s): %v", ref.SessionID, err)
 		http.Error(w, "承認コンソールへ判断を送れない", http.StatusBadGateway)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}
+
+// decideNoticeApproval は opencode の通知フォームへの回答をそのセッションの
+// 常設中継から console.sock へ流す。検証と型変換はコンソールと同じ共通関数で行う。
+func (s *Server) decideNoticeApproval(w http.ResponseWriter, ref runApprovalRef, req approvalDecisionReq) {
+	if !ref.Msg.NoticeInteractive || len(ref.Msg.NoticeInputs) == 0 {
+		http.Error(w, "この通知には回答できない", http.StatusBadRequest)
+		return
+	}
+	if req.Kind != "" || req.Question != "" {
+		http.Error(w, "通知への回答に承認種別や質問は指定できない", http.StatusBadRequest)
+		return
+	}
+	switch req.Status {
+	case "", string(access.Approved):
+	default:
+		http.Error(w, "通知への回答のステータスが不正", http.StatusBadRequest)
+		return
+	}
+	if len(req.NoticeAnswer) == 0 {
+		http.Error(w, "回答が無い", http.StatusBadRequest)
+		return
+	}
+	answer, errText := console.NormalizeNoticeAnswer(ref.Msg.NoticeInputs, req.NoticeAnswer)
+	if errText != "" {
+		http.Error(w, errText, http.StatusBadRequest)
+		return
+	}
+	msg := console.Msg{
+		Type: "noticeanswer", NoticeKey: ref.Msg.NoticeKey,
+		Status: access.Approved, NoticeKind: ref.Msg.NoticeKind, NoticeAnswer: answer,
+	}
+	bridge := s.trackerFor(ref.SessionID)
+	if bridge == nil {
+		http.Error(w, "セッションの承認コンソールに繋がっていない", http.StatusBadGateway)
+		return
+	}
+	if err := bridge.Send(msg); err != nil {
+		s.logf("通知の回答を送れない (%s): %v", ref.SessionID, err)
+		http.Error(w, "承認コンソールへ回答を送れない", http.StatusBadGateway)
 		return
 	}
 	writeJSON(w, map[string]bool{"ok": true})

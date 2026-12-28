@@ -135,6 +135,8 @@
           ((s.batch_items || []).length) + " 件)";
       case "clip":
         return "クリップボードへの書き込み (" + (s.size || 0) + " バイト)";
+      case "notice":
+        return ui.noticeTitle(s.notice_kind);
       case "mcp_launch":
       case "mcp_terminate":
         return "MCP からの承認依頼 (" + (LABEL_ACTION[s.action] || s.action || "") + ")";
@@ -230,6 +232,17 @@
       case "clip": {
         appendReason(card, s.text);
         appendDecisions();
+        break;
+      }
+      case "notice": {
+        const interactive = !!s.notice_interactive && Array.isArray(s.notice_inputs) && s.notice_inputs.length > 0;
+        card.appendChild(el("div", "reason", interactive ? "回答待ち" : "通知 (回答不要)"));
+        ui.appendNoticeFields(card, s.notice_fields);
+        if (interactive) {
+          card.appendChild(ui.buildNoticeForm(s.notice_inputs, (answer) => {
+            sendDecision(card, entry, { status: "approved", notice_answer: answer });
+          }));
+        }
         break;
       }
       case "mcp_launch":
