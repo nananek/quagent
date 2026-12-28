@@ -19,4 +19,19 @@ func TestParsePathsRejectTraversal(t *testing.T) {
 			t.Errorf("parseCargoPath(%q) を通した", p)
 		}
 	}
+	for _, p := range []string{"/maven/google/../x.jar", "/maven/central/com/../../x.jar", "/maven/unknown/x.jar"} {
+		if _, _, _, ok := parseMavenPath(p); ok {
+			t.Errorf("parseMavenPath(%q) を通した", p)
+		}
+	}
+	for _, p := range []string{"/gradle/../x.zip", "/gradle/a/b.zip", "/gradle/x.jar"} {
+		if _, ok := parseGradlePath(p); ok {
+			t.Errorf("parseGradlePath(%q) を通した", p)
+		}
+	}
+	for _, p := range []string{"/pub/../x", "/pub/api/archives/../../x.tar.gz"} {
+		if _, _, _, _, ok := parsePubPath(p); ok {
+			t.Errorf("parsePubPath(%q) を通した", p)
+		}
+	}
 }

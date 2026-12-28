@@ -175,6 +175,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(p, "/pypi"):
 		s.handlePyPI(w, r)
 		return
+	case strings.HasPrefix(p, "/maven"):
+		s.handleMaven(w, r)
+		return
+	case strings.HasPrefix(p, "/gradle"):
+		s.handleGradle(w, r)
+		return
+	case strings.HasPrefix(p, "/pub"):
+		s.handlePub(w, r)
+		return
 	case strings.HasPrefix(p, "/v2"):
 		// Docker レジストリ処理
 		if p == "/v2" || p == "/v2/" {

@@ -43,7 +43,7 @@ func NewStorage(rootDir string, maxSizeGiB int) (*Storage, error) {
 		maxSizeGiB = 10
 	}
 
-	for _, sub := range []string{"docker/blobs/sha256", "docker/manifests", "go", "cargo", "npm", "pypi", "tmp"} {
+	for _, sub := range []string{"docker/blobs/sha256", "docker/manifests", "go", "cargo", "npm", "pypi", "maven", "gradle", "pub", "tmp"} {
 		if err := os.MkdirAll(filepath.Join(rootDir, sub), 0755); err != nil {
 			return nil, fmt.Errorf("キャッシュディレクトリ作成失敗: %w", err)
 		}
@@ -241,6 +241,9 @@ func (s *Storage) evictIfNeededLocked() {
 		filepath.Join(s.rootDir, "cargo"),
 		filepath.Join(s.rootDir, "npm"),
 		filepath.Join(s.rootDir, "pypi"),
+		filepath.Join(s.rootDir, "maven"),
+		filepath.Join(s.rootDir, "gradle"),
+		filepath.Join(s.rootDir, "pub"),
 	}
 
 	for _, dir := range scanDirs {

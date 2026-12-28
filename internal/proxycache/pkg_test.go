@@ -121,6 +121,7 @@ func TestCargoSparseIndexAndCrates(t *testing.T) {
 	// 1. config.json の dl 書き換え確認
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/cargo/index/config.json", nil)
+	req.Host = guest.GuestProxyCacheAddr
 	srv.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
@@ -183,6 +184,7 @@ func TestNPMMetadataAndTarball(t *testing.T) {
 	// 1. packument の tarball URL 書き換え確認
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/npm/express", nil)
+	req.Host = guest.GuestProxyCacheAddr
 	srv.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
@@ -240,6 +242,7 @@ func TestPyPISimpleAndPackages(t *testing.T) {
 	// 1. Simple API のリンク書き換え確認
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/pypi/simple/requests/", nil)
+	req.Host = guest.GuestProxyCacheAddr
 	srv.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusOK {
@@ -346,5 +349,248 @@ func TestMetadataConsentPrecedesUpstream(t *testing.T) {
 	defer mu.Unlock()
 	if len(events) < 1 || events[0] != "metadata-ask" {
 		t.Fatalf("メタデータの許可より先に上流へ出た: %v", events)
+	}
+}
+
+func TestMavenCacheMetadataAndApproval(t *testing.T) {
+	storage, err := NewStorage(t.TempDir(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var upstreamURIs []string
+	var asked []console.BatchDownloadInfo
+	client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		upstreamURIs = append(upstreamURIs, r.URL.String())
+		body := "artifact-bytes"
+		if strings.HasSuffix(r.URL.Path, ".pom") {
+			body = "<project/>"
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(body)),
+			Header:     http.Header{"Content-Type": []string{"application/octet-stream"}},
+		}, nil
+	})}
+	srv := NewServer(storage, nil, nil)
+	srv.client = client
+	srv.SetAskBatch(func(info console.BatchDownloadInfo) (access.Kind, error) {
+		asked = append(asked, info)
+		return access.Once, nil
+	})
+
+	// メタデータ (.pom) は AllowMetadata("maven") で取得できる
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/maven/google/com/android/tools/build/gradle/9.5.3/gradle-9.5.3.pom", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pom expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(asked) != 1 || !asked[0].Metadata || asked[0].Ecosystem != "maven" {
+		t.Fatalf("expected maven metadata approval, got %+v", asked)
+	}
+	if !strings.HasPrefix(upstreamURIs[0], "https://dl.google.com/dl/android/maven2/") {
+		t.Fatalf("unexpected google maven upstream: %s", upstreamURIs[0])
+	}
+
+	// 成果物 (.jar) は group:artifact と version で承認申請される
+	recJar := httptest.NewRecorder()
+	srv.ServeHTTP(recJar, httptest.NewRequest(http.MethodGet, "/maven/central/com/android/tools/build/gradle/9.5.3/gradle-9.5.3.jar", nil))
+	if recJar.Code != http.StatusOK {
+		t.Fatalf("jar expected 200, got %d", recJar.Code)
+	}
+	if len(asked) != 2 || asked[1].Metadata || len(asked[1].Items) != 1 {
+		t.Fatalf("expected maven artifact approval, got %+v", asked)
+	}
+	item := asked[1].Items[0]
+	if item.Ecosystem != "maven" || item.Name != "com.android.tools.build:gradle" || item.Version != "9.5.3" {
+		t.Fatalf("unexpected maven approval item: %+v", item)
+	}
+	last := upstreamURIs[len(upstreamURIs)-1]
+	if last != "https://repo1.maven.org/maven2/com/android/tools/build/gradle/9.5.3/gradle-9.5.3.jar" {
+		t.Fatalf("unexpected central upstream: %s", last)
+	}
+
+	// キャッシュヒットは承認も上流アクセスも不要
+	askedBefore := len(asked)
+	upstreamBefore := len(upstreamURIs)
+	recHit := httptest.NewRecorder()
+	srv.ServeHTTP(recHit, httptest.NewRequest(http.MethodGet, "/maven/central/com/android/tools/build/gradle/9.5.3/gradle-9.5.3.jar", nil))
+	if recHit.Code != http.StatusOK || recHit.Body.String() != "artifact-bytes" {
+		t.Fatalf("unexpected cached jar response: %d %q", recHit.Code, recHit.Body.String())
+	}
+	if len(asked) != askedBefore || len(upstreamURIs) != upstreamBefore {
+		t.Fatal("cache hit called approval or upstream")
+	}
+	if has, _ := storage.HasPkgFile("maven", "central/com/android/tools/build/gradle/9.5.3/gradle-9.5.3.jar"); !has {
+		t.Fatal("maven artifact not saved under maven/central/...")
+	}
+}
+
+func TestGradleDistributionCaching(t *testing.T) {
+	storage, err := NewStorage(t.TempDir(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var upstreamURI string
+	var asked []console.BatchDownloadInfo
+	client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		upstreamURI = r.URL.String()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader("gradle-zip-bytes")),
+		}, nil
+	})}
+	srv := NewServer(storage, nil, nil)
+	srv.client = client
+	srv.SetAskBatch(func(info console.BatchDownloadInfo) (access.Kind, error) {
+		asked = append(asked, info)
+		return access.Once, nil
+	})
+
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/gradle/gradle-8.7-bin.zip", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != "gradle-zip-bytes" {
+		t.Fatalf("unexpected gradle response: %d %q", rec.Code, rec.Body.String())
+	}
+	if upstreamURI != "https://services.gradle.org/distributions/gradle-8.7-bin.zip" {
+		t.Fatalf("unexpected gradle upstream: %s", upstreamURI)
+	}
+	if len(asked) != 1 || asked[0].Ecosystem != "gradle" || len(asked[0].Items) != 1 || asked[0].Items[0].Name != "gradle-8.7-bin.zip" {
+		t.Fatalf("unexpected gradle approval: %+v", asked)
+	}
+	if has, _ := storage.HasPkgFile("gradle", "gradle-8.7-bin.zip"); !has {
+		t.Fatal("gradle zip not saved under gradle/")
+	}
+}
+
+func TestPubMetadataAndArchive(t *testing.T) {
+	storage, err := NewStorage(t.TempDir(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var upstreamURIs []string
+	var asked []console.BatchDownloadInfo
+	client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		upstreamURIs = append(upstreamURIs, r.URL.String())
+		if strings.HasPrefix(r.URL.Path, "/api/packages/") {
+			raw := `{"name":"path","archive_url":"https://pub.dev/api/archives/path-1.9.0.tar.gz","versions":[{"archive_url":"https://pub.dev/api/archives/path-1.9.0.tar.gz"}]}`
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(raw)),
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader("pub-archive-bytes")),
+			Header:     http.Header{"Content-Type": []string{"application/gzip"}},
+		}, nil
+	})}
+	srv := NewServer(storage, nil, nil)
+	srv.client = client
+	srv.SetAskBatch(func(info console.BatchDownloadInfo) (access.Kind, error) {
+		asked = append(asked, info)
+		return access.Once, nil
+	})
+
+	// メタデータ JSON は Host 基準で書き換え、AllowMetadata("pub") を通す
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/pub/api/packages/path", nil)
+	req.Host = "10.0.2.2:51337"
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pub metadata expected 200, got %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "https://pub.dev/") {
+		t.Fatalf("pub metadata not rewritten: %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "http://10.0.2.2:51337/pub/api/archives/path-1.9.0.tar.gz") {
+		t.Fatalf("unexpected pub metadata body: %s", rec.Body.String())
+	}
+	if len(asked) != 1 || !asked[0].Metadata || asked[0].Ecosystem != "pub" {
+		t.Fatalf("expected pub metadata approval, got %+v", asked)
+	}
+	if upstreamURIs[0] != "https://pub.dev/api/packages/path" {
+		t.Fatalf("unexpected pub metadata upstream: %s", upstreamURIs[0])
+	}
+
+	// キャッシュ済みメタデータも別 Host に合わせて書き換える
+	recCached := httptest.NewRecorder()
+	reqCached := httptest.NewRequest(http.MethodGet, "/pub/api/packages/path", nil)
+	reqCached.Host = "10.0.2.2:51337"
+	srv.ServeHTTP(recCached, reqCached)
+	if recCached.Code != http.StatusOK || !strings.Contains(recCached.Body.String(), "http://10.0.2.2:51337/pub/") {
+		t.Fatalf("cached pub metadata rewrite failed: %d %s", recCached.Code, recCached.Body.String())
+	}
+	if len(upstreamURIs) != 1 || len(asked) != 1 {
+		t.Fatal("cached pub metadata called upstream or approval")
+	}
+
+	// アーカイブはパッケージ名で承認申請しファイルとしてキャッシュ
+	recArc := httptest.NewRecorder()
+	reqArc := httptest.NewRequest(http.MethodGet, "/pub/api/archives/path-1.9.0.tar.gz", nil)
+	srv.ServeHTTP(recArc, reqArc)
+	if recArc.Code != http.StatusOK || recArc.Body.String() != "pub-archive-bytes" {
+		t.Fatalf("unexpected pub archive response: %d %q", recArc.Code, recArc.Body.String())
+	}
+	if len(asked) != 2 || asked[1].Metadata || len(asked[1].Items) != 1 {
+		t.Fatalf("expected pub archive approval, got %+v", asked)
+	}
+	it := asked[1].Items[0]
+	if it.Ecosystem != "pub" || it.Name != "path" || it.Version != "1.9.0" {
+		t.Fatalf("unexpected pub archive approval item: %+v", it)
+	}
+	if upstreamURIs[len(upstreamURIs)-1] != "https://pub.dev/api/archives/path-1.9.0.tar.gz" {
+		t.Fatalf("unexpected pub archive upstream: %s", upstreamURIs[len(upstreamURIs)-1])
+	}
+}
+
+func TestURLRewritesUseRequestHost(t *testing.T) {
+	storage, err := NewStorage(t.TempDir(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		switch {
+		case r.URL.Host == "index.crates.io":
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"dl":"https://static.crates.io/crates/{crate}/{crate}-{version}.crate"}`))}, nil
+		case r.URL.Host == "registry.npmjs.org":
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"dist":{"tarball":"https://registry.npmjs.org/a/-/a-1.0.0.tgz"}}`))}, nil
+		case r.URL.Host == "pypi.org":
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`<a href="https://files.pythonhosted.org/packages/aa/bb/a-1.0.0.whl">a</a>`))}, nil
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(strings.NewReader("not found"))}, nil
+		}
+	})}
+	srv := NewServer(storage, nil, nil)
+	srv.client = client
+	srv.SetAskBatch(func(info console.BatchDownloadInfo) (access.Kind, error) { return access.Once, nil })
+
+	const host = "10.0.2.2:51337"
+	cases := []struct {
+		path string
+		want string
+	}{
+		{"/cargo/index/config.json", "http://" + host + "/cargo/crates/"},
+		{"/npm/%40scope/pkg", "http://" + host + "/npm/a/-/a-1.0.0.tgz"},
+		{"/pypi/simple/a/", "http://" + host + "/pypi/packages/aa/bb/a-1.0.0.whl"},
+	}
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.Host = host
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s expected 200, got %d", tc.path, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), tc.want) {
+			t.Errorf("%s: expected body to contain %q, got %s", tc.path, tc.want, rec.Body.String())
+		}
+	}
+}
+
+func TestRequestProxyBaseFallback(t *testing.T) {
+	r := &http.Request{Host: ""}
+	if got := requestProxyBase(r); got != "http://"+guest.GuestProxyCacheAddr {
+		t.Fatalf("fallback base = %q, want http://%s", got, guest.GuestProxyCacheAddr)
 	}
 }

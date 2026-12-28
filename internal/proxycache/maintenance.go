@@ -115,8 +115,8 @@ func InspectCache(rootDir string) (*CacheStats, error) {
 		})
 	}
 
-	// 3. 各言語パッケージの集計 (go, cargo, npm, pypi)
-	for _, eco := range []string{"go", "cargo", "npm", "pypi"} {
+	// 3. 各言語パッケージの集計 (go, cargo, npm, pypi, maven, gradle, pub)
+	for _, eco := range []string{"go", "cargo", "npm", "pypi", "maven", "gradle", "pub"} {
 		ecoDir := filepath.Join(rootDir, eco)
 		if _, err := os.Stat(ecoDir); err == nil {
 			var es EcosystemStats
@@ -141,7 +141,7 @@ func InspectCache(rootDir string) (*CacheStats, error) {
 
 // CleanCache はキャッシュされたすべてのファイル (Docker および言語パッケージ) を削除する。
 func CleanCache(rootDir string) error {
-	for _, sub := range []string{"docker", "go", "cargo", "npm", "pypi", "tmp"} {
+	for _, sub := range []string{"docker", "go", "cargo", "npm", "pypi", "maven", "gradle", "pub", "tmp"} {
 		dir := filepath.Join(rootDir, sub)
 		if err := os.RemoveAll(dir); err != nil && !os.IsNotExist(err) {
 			return err
@@ -155,7 +155,7 @@ func CleanCache(rootDir string) error {
 	return nil
 }
 
-// CleanEcosystemCache は指定されたエコシステム (docker, go, cargo, npm, pypi) のキャッシュのみを削除する。
+// CleanEcosystemCache は指定されたエコシステム (docker, go, cargo, npm, pypi, maven, gradle, pub) のキャッシュのみを削除する。
 func CleanEcosystemCache(rootDir, ecosystem string) error {
 	switch ecosystem {
 	case "docker":
@@ -164,12 +164,12 @@ func CleanEcosystemCache(rootDir, ecosystem string) error {
 		_ = os.MkdirAll(filepath.Join(dir, "blobs", "sha256"), 0755)
 		_ = os.MkdirAll(filepath.Join(dir, "manifests"), 0755)
 		return nil
-	case "go", "cargo", "npm", "pypi":
+	case "go", "cargo", "npm", "pypi", "maven", "gradle", "pub":
 		dir := filepath.Join(rootDir, ecosystem)
 		_ = os.RemoveAll(dir)
 		_ = os.MkdirAll(dir, 0755)
 		return nil
 	default:
-		return fmt.Errorf("未知のエコシステム: %s (docker, go, cargo, npm, pypi のいずれかを指定してください)", ecosystem)
+		return fmt.Errorf("未知のエコシステム: %s (docker, go, cargo, npm, pypi, maven, gradle, pub のいずれかを指定してください)", ecosystem)
 	}
 }
