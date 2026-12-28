@@ -91,6 +91,8 @@ type opencodeNoticeSink interface {
 	NotifySettled(key string, msg console.Msg)
 }
 
+var _ opencodeNoticeSink = (*console.Server)(nil)
+
 type opencodeActiveForm struct {
 	order       []string
 	labels      map[string]string
@@ -107,7 +109,7 @@ type opencodeActiveForm struct {
 // opencodeNoticeRelay は opencode のフォーム通知を Discord 向けの通知に変換する。
 // 回答の結果に質問文を添えられるよう、作成時の項目を key ごとに覚えておく。
 type opencodeNoticeRelay struct {
-	sink          opencodeNoticeSink
+	sinks         []opencodeNoticeSink
 	now           func() time.Time
 	mu            sync.Mutex
 	forms         map[string]*opencodeActiveForm
@@ -115,11 +117,14 @@ type opencodeNoticeRelay struct {
 }
 
 func newOpencodeNoticeRelay(sink opencodeNoticeSink) *opencodeNoticeRelay {
-	return &opencodeNoticeRelay{
-		sink:  sink,
+	r := &opencodeNoticeRelay{
 		now:   time.Now,
 		forms: map[string]*opencodeActiveForm{},
 	}
+	if sink != nil {
+		r.sinks = []opencodeNoticeSink{sink}
+	}
+	return r
 }
 
 // SetSink は通知の送り先を差し替える。run は Bridge を作る前に中継を作り、
@@ -130,16 +135,50 @@ func (r *opencodeNoticeRelay) hasSink() bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.sink != nil
+	return len(r.sinks) > 0
 }
 
+// SetSink は通知の送り先を 1 つだけに差し替える。
 func (r *opencodeNoticeRelay) SetSink(sink opencodeNoticeSink) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
-	r.sink = sink
+	if sink == nil {
+		r.sinks = nil
+	} else {
+		r.sinks = []opencodeNoticeSink{sink}
+	}
 	r.mu.Unlock()
+}
+
+// AddSink は通知の送り先を追加する (Discord Bridge と承認コンソールの両方へ配る)。
+func (r *opencodeNoticeRelay) AddSink(sink opencodeNoticeSink) {
+	if r == nil || sink == nil {
+		return
+	}
+	r.mu.Lock()
+	r.sinks = append(r.sinks, sink)
+	r.mu.Unlock()
+}
+
+func copyNoticeSinks(sinks []opencodeNoticeSink) []opencodeNoticeSink {
+	if len(sinks) == 0 {
+		return nil
+	}
+	return append([]opencodeNoticeSink(nil), sinks...)
+}
+
+func notifyNoticeSinks(sinks []opencodeNoticeSink, key string, msg console.Msg) {
+	for _, sink := range sinks {
+		sink.Notify(key, msg)
+	}
+}
+
+func notifyNoticeSettledSinks(sinks []opencodeNoticeSink, key string, msg console.Msg) {
+	for _, sink := range sinks {
+		sink.NotifySettled(key, msg)
+	}
 }
 
 // SetFormsObserver は未回答フォームの一覧が変わるたびに呼ぶ関数を設定する。
@@ -370,7 +409,7 @@ func (r *opencodeNoticeRelay) Created(key string, ev opencodeFormEvent) {
 	title := opencodeNoticeFormTitle(ev, kind)
 	interactive := opencodeNoticeInteractive(inputs)
 	r.mu.Lock()
-	sink := r.sink
+	sinks := copyNoticeSinks(r.sinks)
 	if interactive {
 		activeCount := 0
 		for _, f := range r.forms {
@@ -392,12 +431,10 @@ func (r *opencodeNoticeRelay) Created(key string, ev opencodeFormEvent) {
 		waiters: map[chan opencodeWaitResult]struct{}{},
 	}
 	r.mu.Unlock()
-	if sink != nil {
-		sink.Notify(key, console.Msg{
-			Type: "notice", NoticeKind: kind, NoticeFields: fields,
-			NoticeInteractive: interactive, NoticeInputs: inputs,
-		})
-	}
+	notifyNoticeSinks(sinks, key, console.Msg{
+		Type: "notice", NoticeKey: key, NoticeKind: kind, NoticeFields: fields,
+		NoticeInteractive: interactive, NoticeInputs: inputs,
+	})
 	r.notifyForms()
 }
 
@@ -423,7 +460,7 @@ func (r *opencodeNoticeRelay) Settled(key string, ev opencodeFormEvent) {
 		return
 	}
 	r.mu.Lock()
-	sink := r.sink
+	sinks := copyNoticeSinks(r.sinks)
 	active := r.forms[key]
 	if active != nil {
 		wakeOpencodeWaitersLocked(active, opencodeWaitResult{Status: "settled"})
@@ -433,7 +470,7 @@ func (r *opencodeNoticeRelay) Settled(key string, ev opencodeFormEvent) {
 	if active != nil {
 		r.notifyForms()
 	}
-	if sink == nil {
+	if len(sinks) == 0 {
 		return
 	}
 	kind := "form"
@@ -465,8 +502,8 @@ func (r *opencodeNoticeRelay) Settled(key string, ev opencodeFormEvent) {
 		return
 	}
 	statusText = truncateNoticeText(statusText, opencodeMaxStatusRunes)
-	sink.NotifySettled(key, console.Msg{
-		Type: "noticesettled", NoticeKind: kind, NoticeStatus: statusText, Status: status,
+	notifyNoticeSettledSinks(sinks, key, console.Msg{
+		Type: "noticesettled", NoticeKey: key, NoticeKind: kind, NoticeStatus: statusText, Status: status,
 	})
 }
 
@@ -478,7 +515,7 @@ func (r *opencodeNoticeRelay) Wait(ctx context.Context, key string, timeout time
 	}
 	ch := make(chan opencodeWaitResult, 1)
 	r.mu.Lock()
-	if r.sink == nil {
+	if len(r.sinks) == 0 {
 		r.mu.Unlock()
 		return opencodeWaitResult{Status: "unavailable"}, true
 	}

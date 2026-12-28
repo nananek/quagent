@@ -650,3 +650,31 @@ func TestOpencodeNoticeRelayActiveForms(t *testing.T) {
 		t.Errorf("決着後の observer = %+v", got)
 	}
 }
+
+func TestOpencodeNoticeRelayFanoutAndNoticeKey(t *testing.T) {
+	direct := &fakeNoticeSink{}
+	consoleSink := &fakeNoticeSink{}
+	relay := newOpencodeNoticeRelay(direct)
+	relay.AddSink(consoleSink)
+	relay.Created("opencode:frm_fanout", opencodeFormEvent{
+		Type: "form", Phase: "created", FormID: "frm_fanout", Kind: "question",
+		Fields: []opencodeFormField{{Key: "q0", Type: "string"}},
+	})
+	for name, sink := range map[string]*fakeNoticeSink{"直接": direct, "コンソール": consoleSink} {
+		got := sink.take(t)
+		if got.key != "opencode:frm_fanout" || got.msg.Type != "notice" ||
+			got.msg.NoticeKey != "opencode:frm_fanout" || got.settled {
+			t.Errorf("%s への通知 = %+v", name, got)
+		}
+	}
+	relay.Settled("opencode:frm_fanout", opencodeFormEvent{
+		Type: "form", Phase: "cancelled", FormID: "frm_fanout", Message: "やめた",
+	})
+	for name, sink := range map[string]*fakeNoticeSink{"直接": direct, "コンソール": consoleSink} {
+		got := sink.take(t)
+		if got.key != "opencode:frm_fanout" || got.msg.Type != "noticesettled" ||
+			got.msg.NoticeKey != "opencode:frm_fanout" || !got.settled {
+			t.Errorf("%s への決着 = %+v", name, got)
+		}
+	}
+}
