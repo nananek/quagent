@@ -39,7 +39,7 @@ write_files:
       pacman -Syu --noconfirm --needed --ignore linux \
         base-devel bubblewrap ca-certificates curl git jq unzip sqlite tmux \
         shadow slirp4netns fuse-overlayfs iptables-nft \
-        docker-compose opencode linux-hardened
+        docker-compose docker-buildx opencode linux-hardened
 
       # rootless docker 用の subuid/subgid
       grep -q "^$U:" /etc/subuid || usermod --add-subuids 100000-165535 "$U"
@@ -81,8 +81,10 @@ write_files:
       runuser -u "$U" -- env XDG_RUNTIME_DIR="/run/user/$UID_" \
         DOCKER_HOST="unix:///run/user/$UID_/docker.sock" \
         "/home/$U/bin/docker" info --format '{{"{{"}}.Driver{{"}}"}}' | grep -qx fuse-overlayfs
-      # compose プラグインは pacman の docker-compose (/usr/lib/docker/cli-plugins)
+      # compose / buildx プラグインは pacman の docker-compose / docker-buildx
+      # (/usr/lib/docker/cli-plugins。rootless docker CLI の既定探索先)
       runuser -l "$U" -c 'docker compose version'
+      runuser -l "$U" -c 'docker buildx version'
 
       # rootless dockerd を bwrap で包むため bubblewrap が要る
       test -x /usr/bin/bwrap
