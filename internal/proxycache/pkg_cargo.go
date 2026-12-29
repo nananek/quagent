@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-
-	"github.com/nananek/quagent/internal/guest"
 )
 
 func parseCargoPath(p string) (action, relPath, crate, version string, ok bool) {
@@ -114,7 +112,7 @@ func (s *Server) handleCargoIndex(w http.ResponseWriter, r *http.Request, relPat
 		// dl URL をローカルプロキシに書き換え
 		var cfg map[string]any
 		if err := json.Unmarshal(data, &cfg); err == nil {
-			cfg["dl"] = "http://" + guest.GuestProxyCacheAddr + "/cargo/crates/{crate}/{crate}-{version}.crate"
+			cfg["dl"] = requestProxyBase(r) + "/cargo/crates/{crate}/{crate}-{version}.crate"
 			if rewritten, err := json.Marshal(cfg); err == nil {
 				data = rewritten
 			}

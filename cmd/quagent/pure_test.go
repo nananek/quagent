@@ -64,6 +64,21 @@ func TestPkgCacheWriteFiles(t *testing.T) {
 		"sparse+http://" + addr + "/cargo/index/",
 		filepath.Join(home, ".npmrc"),
 		filepath.Join(home, ".config", "pip", "pip.conf"),
+		"/etc/quagent/gradle-init.d/quagent.gradle",
+		"permissions: '0644'",
+		"QUAGENT_PKG_PROXY",
+		"http://127.0.0.1:51337",
+		"'https://dl.google.com/dl/android/maven2': quagentBase + '/maven/google'",
+		"'https://maven.google.com': quagentBase + '/maven/google'",
+		"'https://repo1.maven.org/maven2': quagentBase + '/maven/central'",
+		"'https://repo.maven.apache.org/maven2': quagentBase + '/maven/central'",
+		"'https://plugins.gradle.org/m2': quagentBase + '/maven/plugins'",
+		"'https://storage.googleapis.com/download.flutter.io': quagentBase + '/maven/flutter'",
+		"allowInsecureProtocol = true",
+		"settings.pluginManagement.repositories.configureEach",
+		"settings.dependencyResolutionManagement.repositories.configureEach",
+		"buildscript.repositories.configureEach",
+		"repositories.configureEach",
 	} {
 		if !strings.Contains(files, want) {
 			t.Errorf("pkgCacheWriteFiles の files に %q が無い:\n%s", want, files)
@@ -71,6 +86,22 @@ func TestPkgCacheWriteFiles(t *testing.T) {
 	}
 	if !strings.Contains(cmd, filepath.Join(home, ".cargo")) || !strings.Contains(cmd, "mkdir -p") {
 		t.Errorf("pkgCacheWriteFiles の cmd が不正: %q", cmd)
+	}
+}
+
+func TestGradlePrefetchRuncmd(t *testing.T) {
+	got := gradlePrefetchRuncmd("vuser")
+	for _, want := range []string{
+		"/home/vuser/.gradle",
+		"/home/vuser/.quagent/gradle-prefetch.log",
+		"runuser -u vuser",
+		"GRADLE_USER_HOME=/home/vuser/.gradle",
+		"__gradlewrap /work",
+		">&",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("gradlePrefetchRuncmd に %q が無い: %s", want, got)
+		}
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/nananek/quagent/internal/config"
 	"github.com/nananek/quagent/internal/console"
 	"github.com/nananek/quagent/internal/dockerproxy"
+	"github.com/nananek/quagent/internal/gradlewrap"
 	"github.com/nananek/quagent/internal/guest"
 	"github.com/nananek/quagent/internal/guestcli"
 	"github.com/nananek/quagent/internal/hostsandbox"
@@ -37,7 +38,7 @@ const usage = `usage:
   quagent image rm IMAGE                       ベースイメージを消す
   quagent always ls | rm DOMAIN...              「以後確認しない」ドメインの一覧・取り消し
   quagent ctl list | watch | decide             承認の流れを読む・判断する (外部プロセス向け)
-  quagent cache ls | clean [docker|go|cargo|npm|pypi|all]  ローカルキャッシュの一覧・削除
+  quagent cache ls | clean [docker|go|cargo|npm|pypi|maven|gradle|pub|all]  ローカルキャッシュの一覧・削除
   quagent hub                                    Web 遠隔操作モードを起動 (Tailscale 越しにブラウザから操作)
   quagent hub set-password USERNAME              hub のパスワードログイン用ハッシュを設定 (パスワードは対話入力)
   quagent discord-hub                            Discord Bot の承認ハブを起動 (Bot トークンと Gateway 接続を集約)
@@ -90,6 +91,8 @@ func dispatch(args []string) error {
 			return fmt.Errorf("%s: spec のパスが必要", netns.ChildCommand)
 		}
 		return netns.RunChild(args[1])
+	case gradlewrap.GuestCommand:
+		return gradlewrap.Run(args[1:])
 	case guestCommand:
 		if len(args) < 2 {
 			return fmt.Errorf("%s: host の窓口のポートが必要", guestCommand)
@@ -379,7 +382,7 @@ func cmdCache(args []string) error {
 
 		fmt.Printf("キャッシュ状況 (%s):\n", cacheDir)
 		fmt.Printf("  docker: %d レイヤー (%s)\n", stats.TotalBlobs, proxycache.FormatSize(stats.TotalBlobBytes))
-		for _, eco := range []string{"go", "cargo", "npm", "pypi"} {
+		for _, eco := range []string{"go", "cargo", "npm", "pypi", "maven", "gradle", "pub"} {
 			if es, ok := stats.Packages[eco]; ok {
 				fmt.Printf("  %s: %d ファイル (%s)\n", eco, es.TotalFiles, proxycache.FormatSize(es.TotalBytes))
 			} else {
@@ -444,7 +447,7 @@ func cmdCache(args []string) error {
 		}
 		return nil
 	}
-	return fmt.Errorf("cache: ls または clean [docker|go|cargo|npm|pypi|all] を指定してください")
+	return fmt.Errorf("cache: ls または clean [docker|go|cargo|npm|pypi|maven|gradle|pub|all] を指定してください")
 }
 
 // consoleCommand は承認コンソール UI を動かす隠しサブコマンド名。

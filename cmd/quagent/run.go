@@ -30,6 +30,7 @@ import (
 	"github.com/nananek/quagent/internal/control"
 	"github.com/nananek/quagent/internal/dockerproxy"
 	"github.com/nananek/quagent/internal/exttool"
+	"github.com/nananek/quagent/internal/gradlewrap"
 	"github.com/nananek/quagent/internal/guest"
 	"github.com/nananek/quagent/internal/hostsvc"
 	"github.com/nananek/quagent/internal/hub"
@@ -256,7 +257,7 @@ exec /bin/sh "$@"`
 		indentBlock(shWrapper, "      "))
 }
 
-// pkgCacheWriteFiles は言語パッケージ (Go, Cargo, npm, PyPI) の透過キャッシュ設定を guest に置く write_files の断片。
+// pkgCacheWriteFiles は言語パッケージ (Go, Cargo, npm, PyPI, Maven/Gradle, pub) の透過キャッシュ設定を guest に置く write_files の断片。
 func pkgCacheWriteFiles(guestUser string) (string, string) {
 	proxy := guest.GuestProxyCacheAddr
 	files := fmt.Sprintf(`  - path: /etc/profile.d/quagent-pkgcache.sh
@@ -286,11 +287,69 @@ func pkgCacheWriteFiles(guestUser string) (string, string) {
       index-url = http://%s/pypi/simple/
       trusted-host = 127.0.0.1`,
 		proxy, proxy, proxy, guestUser, proxy, proxy, guestUser, proxy, guestUser, proxy)
+	files += "\n" + writeFileItem("/etc/quagent/gradle-init.d/quagent.gradle", "0644", gradleInitScript())
 
 	cmd := fmt.Sprintf("  - [sh, -c, \"mkdir -p /home/%s/.cargo /home/%s/.config/pip && chown -R %s:%s /home/%s/.cargo /home/%s/.npmrc /home/%s/.config 2>/dev/null || true\"]\n",
 		guestUser, guestUser, guestUser, guestUser, guestUser, guestUser, guestUser)
 
 	return files, cmd
+}
+
+// gradleInitScript は Gradle の Maven リポジトリ URL をローカルキャッシュへ書き換える init script。
+func gradleInitScript() string {
+	return `// quagent: Maven リポジトリの取得をローカルの pull-through キャッシュへ向ける。
+def quagentBase = System.getenv('QUAGENT_PKG_PROXY') ?: 'http://127.0.0.1:51337'
+quagentBase = quagentBase.replaceAll('/+$', '')
+
+def quagentRewrites = [
+    'https://dl.google.com/dl/android/maven2': quagentBase + '/maven/google',
+    'https://maven.google.com': quagentBase + '/maven/google',
+    'https://repo1.maven.org/maven2': quagentBase + '/maven/central',
+    'https://repo.maven.apache.org/maven2': quagentBase + '/maven/central',
+    'https://plugins.gradle.org/m2': quagentBase + '/maven/plugins',
+    'https://storage.googleapis.com/download.flutter.io': quagentBase + '/maven/flutter',
+]
+
+def quagentRewriteRepo = { repo ->
+    if (repo instanceof MavenArtifactRepository) {
+        def current = repo.url.toString()
+        for (entry in quagentRewrites) {
+            if (current.startsWith(entry.key)) {
+                repo.url = new URI(entry.value + current.substring(entry.key.length()))
+                repo.allowInsecureProtocol = true
+                break
+            }
+        }
+    }
+}
+
+settingsEvaluated { settings ->
+    settings.pluginManagement.repositories.configureEach { repo ->
+        quagentRewriteRepo(repo)
+    }
+    settings.dependencyResolutionManagement.repositories.configureEach { repo ->
+        quagentRewriteRepo(repo)
+    }
+}
+
+allprojects {
+    buildscript.repositories.configureEach { repo ->
+        quagentRewriteRepo(repo)
+    }
+    repositories.configureEach { repo ->
+        quagentRewriteRepo(repo)
+    }
+}
+`
+}
+
+// gradlePrefetchRuncmd は Gradle wrapper のディストリビューションを背景で取得する runcmd。
+// 起動をブロックしないよう待機と取得をサブシェルにまとめ、ログだけ残す。
+func gradlePrefetchRuncmd(guestUser string) string {
+	logPath := fmt.Sprintf("/home/%s/.quagent/gradle-prefetch.log", guestUser)
+	return fmt.Sprintf("  - [sh, -c, \"mkdir -p /home/%s/.gradle /home/%s/.quagent && touch %s && chown %s:%s /home/%s/.gradle /home/%s/.quagent %s; (for i in $(seq 1 120); do grep -q ':C889 ' /proc/net/tcp 2>/dev/null && break; sleep 1; done; runuser -u %s -- env HOME=/home/%s LOGNAME=%s USER=%s GRADLE_USER_HOME=/home/%s/.gradle /usr/local/bin/quagent-guest %s /work) >>%s 2>&1 </dev/null &\"]\n",
+		guestUser, guestUser, logPath, guestUser, guestUser, guestUser, guestUser, logPath,
+		guestUser, guestUser, guestUser, guestUser, guestUser, gradlewrap.GuestCommand, logPath)
 }
 
 // normalizePassthrough は TLS 終端しない行き先のパターンを検証・正規化する
@@ -801,9 +860,11 @@ func run(o runOpts) error {
 	}
 
 	pkgCacheCmd := ""
+	gradlePrefetchCmd := ""
 	if proxyCachePort != 0 {
 		pkgCacheFile, cmd := pkgCacheWriteFiles(vm.GuestUser)
 		pkgCacheCmd = cmd
+		gradlePrefetchCmd = gradlePrefetchRuncmd(vm.GuestUser)
 		if sandboxFile != "" {
 			sandboxFile += "\n" + pkgCacheFile
 		} else {
@@ -855,7 +916,7 @@ runcmd:
   - [sh, -c, "install -o %s -g %s -m 755 /entrypoint.sh %s && ln -sf %s /entrypoint.sh"]
 %s%s%s%s%s  - [sh, -c, "mkdir -p /run/quagent-seed && mount -o ro /dev/disk/by-label/cidata /run/quagent-seed && install -m 755 /run/quagent-seed/quagent-guest /usr/local/bin/quagent-guest && umount /run/quagent-seed"]
 %s%s  - [systemd-run, --unit=quagent-guest, --uid=%s, -p, Restart=always, /usr/local/bin/quagent-guest, %s, "%d", "%d"%s]
-`, indentBlock(entrypoint, "      "), extraFiles, sandboxFile, hostsvc.GuestHost, sshOffCmd, vm.GuestUser, vm.GuestUser, entrypointPath, entrypointPath, workCmd, trustCmd, tmpCmd, dockerSetupCmd, pkgCacheCmd, remoteCmd, dockerBwrapCmd, vm.GuestUser, guestCommand, svc.Port, proxyCachePort, remoteArg)
+%s`, indentBlock(entrypoint, "      "), extraFiles, sandboxFile, hostsvc.GuestHost, sshOffCmd, vm.GuestUser, vm.GuestUser, entrypointPath, entrypointPath, workCmd, trustCmd, tmpCmd, dockerSetupCmd, pkgCacheCmd, remoteCmd, dockerBwrapCmd, vm.GuestUser, guestCommand, svc.Port, proxyCachePort, remoteArg, gradlePrefetchCmd)
 
 	// 時刻の表示 (承認の期限やコミットの日時) を host とそろえる
 	if tz := hostTimezone(); tz != "" {

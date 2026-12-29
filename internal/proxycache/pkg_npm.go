@@ -8,8 +8,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-
-	"github.com/nananek/quagent/internal/guest"
 )
 
 // safePkgRelPath は上流 URL のパスに埋め込む相対パスとして安全かを返す
@@ -124,8 +122,8 @@ func (s *Server) handleNPMMetadata(w http.ResponseWriter, r *http.Request, relPa
 	}
 
 	// tarball URL をローカルプロキシに置換
-	// https://registry.npmjs.org/ -> http://<guest の中継アドレス>/npm/
-	rewritten := bytes.ReplaceAll(data, []byte("https://registry.npmjs.org/"), []byte("http://"+guest.GuestProxyCacheAddr+"/npm/"))
+	// https://registry.npmjs.org/ -> http://<リクエストの Host>/npm/
+	rewritten := bytes.ReplaceAll(data, []byte("https://registry.npmjs.org/"), []byte(requestProxyBase(r)+"/npm/"))
 
 	_, _ = s.storage.SavePkgFile("npm", cacheKey, bytes.NewReader(rewritten))
 
