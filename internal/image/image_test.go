@@ -109,6 +109,25 @@ func TestArchHardeningSettings(t *testing.T) {
 	}
 }
 
+// arch の焼き込みは docker compose / buildx プラグインを pacman で焼き込み、
+// rootless docker CLI から認識されることを確認する。
+func TestArchDockerPlugins(t *testing.T) {
+	r, err := FindRecipe("arch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"docker-compose",
+		"docker-buildx",
+		`runuser -l "$U" -c 'docker compose version'`,
+		`runuser -l "$U" -c 'docker buildx version'`,
+	} {
+		if !strings.Contains(r.userData, want) {
+			t.Errorf("arch の user-data に %q が無い", want)
+		}
+	}
+}
+
 // arch の焼き込みは、開始直後に serial-getty を止める。ttyS0 を getty が
 // 再初期化すると焼き込みの出力や完了マーカーが消え、ビルドが失敗扱いになる
 // (放置された VM が login プロンプトで止まって見えるのと同じ症状)。
