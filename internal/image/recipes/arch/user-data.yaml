@@ -37,7 +37,7 @@ write_files:
       # (モジュールが消えると docker が使えない)。
       # linux-hardened を追加でインストールし、セットアップ完了後に旧 linux を外す。
       pacman -Syu --noconfirm --needed --ignore linux \
-        base-devel bubblewrap ca-certificates curl git jq unzip sqlite tmux \
+        base-devel bubblewrap ca-certificates curl git jq unzip sqlite tmux python-uv \
         shadow slirp4netns fuse-overlayfs iptables-nft \
         docker-compose docker-buildx opencode linux-hardened
 
