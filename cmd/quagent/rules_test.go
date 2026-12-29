@@ -21,6 +21,12 @@ func TestGuestRulesContent(t *testing.T) {
 		"ドラフト PR",
 		"draft=true",
 		"draft=false",
+		"環境・ルールの不備",
+		"docker buildx",
+		"再現手順",
+		"エラーメッセージ",
+		"回避策",
+		"システムプロンプト",
 	}
 	for _, kw := range requiredKeywords {
 		if !strings.Contains(guestRulesContent, kw) {
