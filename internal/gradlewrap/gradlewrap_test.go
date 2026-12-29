@@ -91,20 +91,25 @@ func TestExtractZip(t *testing.T) {
 }
 
 func TestExtractZipRejectsTraversal(t *testing.T) {
-	var buf bytes.Buffer
-	zw := zip.NewWriter(&buf)
-	w, err := zw.Create("../escape.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.WriteString(w, "bad")
-	_ = zw.Close()
-	zipPath := filepath.Join(t.TempDir(), "bad.zip")
-	if err := os.WriteFile(zipPath, buf.Bytes(), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := ExtractZip(zipPath, t.TempDir()); err == nil {
-		t.Fatal("zip slip を拒否しなかった")
+	cases := []string{"../escape.txt", "a/../../x", "/abs/escape.txt"}
+	for _, name := range cases {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			zw := zip.NewWriter(&buf)
+			w, err := zw.Create(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.WriteString(w, "bad")
+			_ = zw.Close()
+			zipPath := filepath.Join(t.TempDir(), "bad.zip")
+			if err := os.WriteFile(zipPath, buf.Bytes(), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := ExtractZip(zipPath, t.TempDir()); err == nil {
+				t.Fatalf("zip slip を拒否しなかった: %q", name)
+			}
+		})
 	}
 }
 

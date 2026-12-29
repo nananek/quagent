@@ -149,9 +149,8 @@ func ExtractZip(zipPath, destDir string) error {
 	}
 
 	for _, f := range r.File {
-		name := filepath.FromSlash(f.Name)
-		clean := filepath.Clean(name)
-		if clean == "." || filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		clean := filepath.Clean(filepath.FromSlash(f.Name))
+		if clean == "." || !filepath.IsLocal(clean) {
 			return fmt.Errorf("zip に不正なパスが含まれる: %q", f.Name)
 		}
 		target := filepath.Join(base, clean)
