@@ -13,6 +13,7 @@ func TestGuestRulesContent(t *testing.T) {
 		"auto-memory",
 		"リポジトリの skill",
 		"~/.config/quagent/skills",
+		"~/.quagent/skills/<スキル名>/scripts/...",
 		"~/.ssh/quagent-mark",
 		"commit.gpgsign=true",
 		"rootless Docker",

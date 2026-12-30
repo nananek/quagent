@@ -20,6 +20,7 @@ const guestRulesTemplate = `# quagent VM 実行環境の制約と運用ルール
 - **メモリー機能の利用禁止**: Claude Code の auto-memory (~/.claude.json や CLAUDE.md 内メモリー等) などのセッション記憶に知識を溜め込まないでください。VM 破棄時にすべて消失します。
 - **プロジェクト知識の集約**: プロジェクトに必要な知識、ワークフロー、手順は、メモリーではなくリポジトリの skill (skills/<名前>/SKILL.md 等) やリポジトリ内のドキュメントとして作成し、コミット・PR化してください。
 - **グローバル規範の提案**: プロジェクトを問わずユーザーが共通して要求する行動規範やコーディング規約は、グローバルスキル (ホスト側 ~/.config/quagent/skills) への追加をユーザーに提案してください。
+- **スキルのスクリプト実行**: quagent 内では `~/.quagent/skills/` を見てください。スキル付属のスクリプトは `~/.quagent/skills/<スキル名>/scripts/...` を実行します。`~/.config/opencode/skills/` などはサンドボックスのシェルからは見えません。
 
 ## 2. コミットの署名（一時 SSH 鍵の必須利用）
 - **署名の必須**: コミットは必ず ~/.ssh/quagent-mark の一時 SSH 署名鍵 (Git 設定で commit.gpgsign=true として構成済み) で署名してください。--no-gpg-sign などで署名を省略してはいけません。
